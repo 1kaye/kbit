@@ -16,9 +16,19 @@ if [[ ! "$APP_NAME" =~ ^[a-z][a-z0-9_-]{0,47}$ ]]; then
     exit 2
 fi
 
-if [[ -e "$TARGET_DIR" ]] && [[ -n "$(ls -A "$TARGET_DIR" 2>/dev/null || true)" ]]; then
-    echo "Error: target directory '$TARGET_DIR' already exists and is not empty" >&2
+if [[ ( -e "$TARGET_DIR" || -L "$TARGET_DIR" ) && ! -d "$TARGET_DIR" ]]; then
+    echo "Error: target '$TARGET_DIR' already exists and is not a directory" >&2
     exit 1
+fi
+
+if [[ -d "$TARGET_DIR" ]]; then
+    EXISTING_ENTRIES="$(ls -A "$TARGET_DIR")"
+    while IFS= read -r entry; do
+        if [[ -n "$entry" && "$entry" != ".git" ]]; then
+            echo "Error: target directory '$TARGET_DIR' already exists and is not empty" >&2
+            exit 1
+        fi
+    done <<< "$EXISTING_ENTRIES"
 fi
 
 mkdir -p "$TARGET_DIR/src" "$TARGET_DIR/tests" "$TARGET_DIR/assets"
