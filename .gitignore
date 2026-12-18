@@ -1,0 +1,8 @@
+build/
+libkbit.a
+kbit.pc
+examples/counter
+examples/demo
+*.o
+*.a
+*.png
