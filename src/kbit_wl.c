@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <linux/input-event-codes.h>
 #include <poll.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -140,17 +141,21 @@ struct kbit_wl {
     bool dragging;
     uint32_t ptr_enter_serial;
     uint32_t last_btn_serial;
+    uint32_t last_input_serial;
     double ptr_lx;
     double ptr_ly;
     int ptr_px;
     int ptr_py;
     double scroll_accum;
 
-    /* Tracked data offers (clipboard + DnD) */
+    /* Tracked data offers (clipboard + DnD) & owned clipboard source */
     kbit_offer_node_t *offers;
     kbit_offer_node_t *sel_offer;
     kbit_offer_node_t *dnd_offer;
     uint32_t dnd_serial;
+    struct wl_data_source *sel_source;
+    char *sel_text;
+    size_t sel_len;
 
     /* Geometry & scaling */
     int init_w;
@@ -707,7 +712,7 @@ static void kbd_leave(void *data, struct wl_keyboard *kbd, uint32_t serial,
 
 static void kbd_key(void *data, struct wl_keyboard *kbd, uint32_t serial,
                     uint32_t time_ms, uint32_t key, uint32_t state) {
-    (void)kbd; (void)serial; (void)time_ms;
+    (void)kbd; (void)time_ms;
     kbit_wl_t *wl = data;
     uint32_t kc = key + 8;
 
@@ -716,6 +721,7 @@ static void kbd_key(void *data, struct wl_keyboard *kbd, uint32_t serial,
         return;
     }
     if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
+    wl->last_input_serial = serial;
 
     dispatch_keycode(wl, kc);
     if (wl->xkb_keymap && xkb_keymap_key_repeats(wl->xkb_keymap, kc) &&
@@ -832,7 +838,10 @@ static void ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
     (void)ptr; (void)time_ms;
     kbit_wl_t *wl = data;
     bool pressed = (state == WL_POINTER_BUTTON_STATE_PRESSED);
-    if (pressed) wl->last_btn_serial = serial;
+    if (pressed) {
+        wl->last_btn_serial = serial;
+        wl->last_input_serial = serial;
+    }
     if (button == BTN_LEFT && wl->cbs.on_pointer_drag) {
         wl->dragging = pressed;
         apply_cursor(wl, pressed ? KBIT_CURSOR_GRABBING : wl->want_cursor, false);
@@ -1134,6 +1143,72 @@ static const struct wl_data_device_listener dd_listener = {
     .selection = dd_selection,
 };
 
+static void clear_sel_source(kbit_wl_t *wl) {
+    if (!wl) return;
+    KBIT_D(wl->sel_source, wl_data_source_destroy);
+    wl->sel_source = NULL;
+    free(wl->sel_text);
+    wl->sel_text = NULL;
+    wl->sel_len = 0;
+}
+
+static void ds_target(void *data, struct wl_data_source *src, const char *mime) {
+    (void)data; (void)src; (void)mime;
+}
+
+static void ds_send(void *data, struct wl_data_source *src, const char *mime, int32_t fd) {
+    (void)src;
+    kbit_wl_t *wl = data;
+    if (wl && wl->sel_text && wl->sel_len > 0 && mime &&
+        (strcmp(mime, "text/plain;charset=utf-8") == 0 ||
+         strcmp(mime, "text/plain") == 0 ||
+         strcmp(mime, "UTF8_STRING") == 0 ||
+         strcmp(mime, "STRING") == 0)) {
+        struct sigaction ign, old_sa;
+        memset(&ign, 0, sizeof(ign));
+        ign.sa_handler = SIG_IGN;
+        sigemptyset(&ign.sa_mask);
+        bool swapped = (sigaction(SIGPIPE, &ign, &old_sa) == 0);
+
+        size_t off = 0;
+        while (off < wl->sel_len) {
+            ssize_t n = write(fd, wl->sel_text + off, wl->sel_len - off);
+            if (n > 0) off += (size_t)n;
+            else if (n < 0 && errno == EINTR) continue;
+            else break;
+        }
+
+        if (swapped) (void)sigaction(SIGPIPE, &old_sa, NULL);
+    }
+    close(fd);
+}
+
+static void ds_cancelled(void *data, struct wl_data_source *src) {
+    kbit_wl_t *wl = data;
+    if (wl && wl->sel_source == src) {
+        clear_sel_source(wl);
+    } else if (src) {
+        wl_data_source_destroy(src);
+    }
+}
+
+static void ds_noop_u32(void *data, struct wl_data_source *src, uint32_t v) {
+    (void)data; (void)src; (void)v;
+}
+
+static void ds_noop(void *data, struct wl_data_source *src) {
+    (void)data; (void)src;
+}
+
+static const struct wl_data_source_listener ds_listener = {
+    .target = ds_target,
+    .send = ds_send,
+    .cancelled = ds_cancelled,
+    .dnd_drop_performed = ds_noop,
+    .dnd_finished = ds_noop,
+    .action = ds_noop_u32,
+};
+
 static void ensure_data_device(kbit_wl_t *wl) {
     if (!wl->want_data_dev || wl->data_dev || !wl->data_dev_mgr || !wl->seat) {
         return;
@@ -1400,6 +1475,7 @@ void kbit_wl_destroy(kbit_wl_t *wl) {
         KBIT_D(wl->layers[i].surf, wl_surface_destroy);
     }
 
+    clear_sel_source(wl);
     while (wl->offers) offer_destroy(wl, wl->offers);
 
     KBIT_D(wl->empty_reg, wl_region_destroy);
@@ -1629,7 +1705,19 @@ void kbit_wl_set_cursor(kbit_wl_t *wl, kbit_cursor_t cursor) {
 
 bool kbit_wl_clipboard_read(kbit_wl_t *wl, char *buf, size_t cap,
                             size_t *out_len) {
-    if (!wl || !wl->sel_offer || !buf || cap < 2) {
+    if (!wl || !buf || cap < 2) {
+        if (out_len) *out_len = 0;
+        return false;
+    }
+    /* Avoid self-pipe deadlock if we currently own the clipboard selection */
+    if (wl->sel_source && wl->sel_text) {
+        size_t n = wl->sel_len < cap - 1 ? wl->sel_len : cap - 1;
+        memcpy(buf, wl->sel_text, n);
+        buf[n] = '\0';
+        if (out_len) *out_len = n;
+        return n > 0;
+    }
+    if (!wl->sel_offer) {
         if (out_len) *out_len = 0;
         return false;
     }
@@ -1643,6 +1731,40 @@ bool kbit_wl_clipboard_read(kbit_wl_t *wl, char *buf, size_t cap,
     }
     return read_offer_mime(wl, wl->sel_offer->offer, mime, buf, cap, out_len,
                            KBIT_WL_CLIP_TIMEOUT_MS);
+}
+
+bool kbit_wl_clipboard_write(kbit_wl_t *wl, const char *utf8) {
+    if (!wl || !wl->data_dev_mgr || !wl->data_dev) return false;
+    uint32_t serial = wl->last_input_serial ? wl->last_input_serial : wl->ptr_enter_serial;
+    if (serial == 0) return false;
+
+    clear_sel_source(wl);
+    if (!utf8 || !*utf8) {
+        wl_data_device_set_selection(wl->data_dev, NULL, serial);
+        return kbit_wl_flush(wl);
+    }
+
+    size_t len = strlen(utf8);
+    char *copy = malloc(len + 1);
+    if (!copy) return false;
+    memcpy(copy, utf8, len + 1);
+
+    struct wl_data_source *src = wl_data_device_manager_create_data_source(wl->data_dev_mgr);
+    if (!src) {
+        free(copy);
+        return false;
+    }
+    wl_data_source_offer(src, "text/plain;charset=utf-8");
+    wl_data_source_offer(src, "text/plain");
+    wl_data_source_offer(src, "UTF8_STRING");
+    wl_data_source_offer(src, "STRING");
+    wl_data_source_add_listener(src, &ds_listener, wl);
+
+    wl->sel_source = src;
+    wl->sel_text = copy;
+    wl->sel_len = len;
+    wl_data_device_set_selection(wl->data_dev, src, serial);
+    return kbit_wl_flush(wl);
 }
 
 static void exp_handle(void *data, struct zxdg_exported_v2 *exp, const char *h) {

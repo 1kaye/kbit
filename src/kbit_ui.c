@@ -35,6 +35,19 @@ static kbit_layout_t *cur_layout(kbit_ui_t *ui) {
     return &ui->stack[ui->stack_depth - 1];
 }
 
+static void set_focus_id(kbit_ui_t *ui, const char *id) {
+    if (!ui) return;
+    const char *nid = id ? id : "";
+    if (strcmp(ui->focus_id, nid) != 0) {
+        copy_str(ui->focus_id, sizeof(ui->focus_id), nid);
+        ui->text_select_all = false;
+    }
+}
+
+static bool is_enter_key(uint32_t sym) {
+    return sym == KBIT_KEY_RETURN || sym == KBIT_KEY_KP_ENTER;
+}
+
 static int add_node(kbit_ui_t *ui, const char *id, const char *label,
                     kbit_widget_kind_t kind, kbit_rect_t r, bool interactive) {
     if (ui->node_count >= KBIT_UI_MAX_NODES) return -1;
@@ -49,11 +62,13 @@ static int add_node(kbit_ui_t *ui, const char *id, const char *label,
     kbit_layout_t *lay = cur_layout(ui);
     n->parent_idx = lay ? lay->node_idx : -1;
     n->interactive = interactive;
+    n->layer = ui->modal_depth;
     return idx;
 }
 
 static bool hit_visible(const kbit_ui_t *ui, kbit_rect_t r) {
     if (!ui->mouse_in) return false;
+    if (ui->prev_modal_active && ui->modal_depth == 0) return false;
     kbit_rect_t vis = kbit_rect_intersect(r, ui->canvas.clip);
     return kbit_rect_contains(vis, ui->mouse_x, ui->mouse_y);
 }
@@ -70,6 +85,14 @@ void kbit_ui_set_theme(kbit_ui_t *ui, const kbit_theme_t *theme) {
     ui->theme = *theme;
 }
 
+void kbit_ui_set_clipboard(kbit_ui_t *ui, kbit_clip_read_cb read_cb,
+                           kbit_clip_write_cb write_cb, void *user) {
+    if (!ui) return;
+    ui->clip_read_cb = read_cb;
+    ui->clip_write_cb = write_cb;
+    ui->clip_user = user;
+}
+
 void kbit_ui_begin(kbit_ui_t *ui, kbit_canvas_t canvas, int64_t now_ms) {
     if (!ui) return;
     ui->canvas = canvas;
@@ -79,6 +102,19 @@ void kbit_ui_begin(kbit_ui_t *ui, kbit_canvas_t canvas, int64_t now_ms) {
     ui->stack_depth = 0;
     ui->node_count = 0;
     ui->auto_id_seq = 0;
+    ui->modal_depth = 0;
+    ui->modal_active = false;
+    ui->modal_input_stashed = false;
+
+    if (ui->prev_modal_active) {
+        ui->stash_mouse_pressed = ui->mouse_pressed;
+        ui->stash_has_key = ui->has_key;
+        ui->stash_scroll_delta = ui->scroll_delta;
+        ui->mouse_pressed = false;
+        ui->has_key = false;
+        ui->scroll_delta = 0.0;
+        ui->modal_input_stashed = true;
+    }
 
     kbit_draw_clear(&ui->canvas, ui->theme.bg);
 
@@ -96,11 +132,19 @@ void kbit_ui_begin(kbit_ui_t *ui, kbit_canvas_t canvas, int64_t now_ms) {
 
 static void cycle_focus(kbit_ui_t *ui, bool reverse) {
     int indices[KBIT_UI_MAX_NODES];
+    int top_layer = 0;
+    for (int i = 0; i < ui->node_count; i++) {
+        if (ui->nodes[i].interactive && !ui->nodes[i].disabled &&
+            ui->nodes[i].kind != KBIT_W_LIST_ITEM) {
+            if (ui->nodes[i].layer > top_layer) top_layer = ui->nodes[i].layer;
+        }
+    }
     int n = 0;
     int cur = -1;
     for (int i = 0; i < ui->node_count; i++) {
         if (ui->nodes[i].interactive && !ui->nodes[i].disabled &&
-            ui->nodes[i].kind != KBIT_W_SCROLL_LIST) {
+            ui->nodes[i].kind != KBIT_W_LIST_ITEM &&
+            ui->nodes[i].layer == top_layer) {
             if (ui->focus_id[0] && strcmp(ui->nodes[i].id, ui->focus_id) == 0) {
                 cur = n;
             }
@@ -114,7 +158,7 @@ static void cycle_focus(kbit_ui_t *ui, bool reverse) {
     } else {
         next = reverse ? ((cur - 1 + n) % n) : ((cur + 1) % n);
     }
-    copy_str(ui->focus_id, sizeof(ui->focus_id), ui->nodes[indices[next]].id);
+    set_focus_id(ui, ui->nodes[indices[next]].id);
     ui->caret_pos = INT_MAX;
     ui->wants_redraw = true;
 }
@@ -133,6 +177,10 @@ void kbit_ui_end(kbit_ui_t *ui) {
 
     /* Draw toast on top if active */
     kbit_toast_draw(ui);
+
+    ui->prev_modal_active = ui->modal_active;
+    ui->modal_input_stashed = false;
+    ui->modal_depth = 0;
 
     if (ui->mouse_released) {
         ui->active_id[0] = '\0';
@@ -195,7 +243,7 @@ void kbit_ui_key(kbit_ui_t *ui, uint32_t keysym, uint32_t mods, const char *utf8
 
 void kbit_ui_set_focus(kbit_ui_t *ui, const char *id) {
     if (!ui) return;
-    copy_str(ui->focus_id, sizeof(ui->focus_id), id ? id : "");
+    set_focus_id(ui, id ? id : "");
     ui->caret_pos = INT_MAX;
     ui->wants_redraw = true;
 }
@@ -207,6 +255,7 @@ const char *kbit_ui_focused_id(const kbit_ui_t *ui) {
 void kbit_ui_clear_focus(kbit_ui_t *ui) {
     if (!ui) return;
     ui->focus_id[0] = '\0';
+    ui->text_select_all = false;
     ui->wants_redraw = true;
 }
 
@@ -351,6 +400,25 @@ void kbit_statusbar_begin(kbit_ui_t *ui, const char *id, int h_log) {
 
 void kbit_statusbar_end(kbit_ui_t *ui) { pop_box(ui); }
 
+void kbit_body_begin(kbit_ui_t *ui, const char *id, int reserve_bottom_log,
+                     int pad_log, int gap_log) {
+    kbit_layout_t *lay = cur_layout(ui);
+    if (!lay) return;
+    int reserve = sc_px(ui, reserve_bottom_log > 0 ? reserve_bottom_log : 0);
+    int avail_h = (lay->bounds.y + lay->bounds.h - lay->pad) - lay->cur_y - reserve;
+    if (avail_h < 1) avail_h = 1;
+    push_box(ui, id, 0, avail_h, pad_log, gap_log, 0, false, 0, false, 0);
+}
+
+void kbit_body_end(kbit_ui_t *ui) { pop_box(ui); }
+
+void kbit_row_begin(kbit_ui_t *ui, const char *id, int h_log, int gap_log) {
+    int h = sc_px(ui, h_log > 0 ? h_log : 28);
+    push_box(ui, id, 0, h, 0, gap_log, 1, false, 0, false, 0);
+}
+
+void kbit_row_end(kbit_ui_t *ui) { pop_box(ui); }
+
 void kbit_panel_begin(kbit_ui_t *ui, const char *id, int w, int h, int pad, int gap,
                       uint32_t bg, uint32_t bdr) {
     uint32_t fill = bg ? bg : ui->theme.panel_bg;
@@ -429,6 +497,31 @@ void kbit_spacer(kbit_ui_t *ui, int size_log) {
     else lay->cur_x += px;
 }
 
+void kbit_spacer_flex(kbit_ui_t *ui, int reserve_tail_px) {
+    kbit_layout_t *lay = cur_layout(ui);
+    if (!lay) return;
+    if (reserve_tail_px < 0) reserve_tail_px = 0;
+    if (lay->dir == 1) {
+        int target_x = (lay->bounds.x + lay->bounds.w - lay->pad) - reserve_tail_px;
+        if (target_x > lay->cur_x) lay->cur_x = target_x;
+    } else {
+        int target_y = (lay->bounds.y + lay->bounds.h - lay->pad) - reserve_tail_px;
+        if (target_y > lay->cur_y) lay->cur_y = target_y;
+    }
+}
+
+int kbit_measure_button_w(const kbit_ui_t *ui, const char *label) {
+    int sc = ui ? ui->canvas.scale : 1;
+    if (sc < 1) sc = 1;
+    return kbit_font_text_width(label ? label : "", sc) + sc * 20;
+}
+
+int kbit_measure_badge_w(const kbit_ui_t *ui, const char *text) {
+    int sc = ui ? ui->canvas.scale : 1;
+    if (sc < 1) sc = 1;
+    return kbit_font_text_width(text ? text : "", sc) + sc * 14;
+}
+
 void kbit_divider(kbit_ui_t *ui) {
     kbit_layout_t *lay = cur_layout(ui);
     if (!lay) return;
@@ -454,7 +547,7 @@ int kbit_register_custom(kbit_ui_t *ui, const char *id, const char *label,
         ui->cursor = KBIT_CURSOR_POINTER;
         if (ui->mouse_pressed) {
             clk = true;
-            if (idx >= 0) copy_str(ui->focus_id, sizeof(ui->focus_id), ui->nodes[idx].id);
+            if (idx >= 0) set_focus_id(ui, ui->nodes[idx].id);
         }
     }
     if (idx >= 0) {
@@ -488,6 +581,26 @@ void kbit_label(kbit_ui_t *ui, const char *id, const char *text, uint32_t color)
     }
 }
 
+void kbit_label_centered(kbit_ui_t *ui, const char *id, const char *text, uint32_t color) {
+    if (!text) text = "";
+    int sc = ui->canvas.scale;
+    int tw = kbit_font_text_width(text, sc);
+    int th = KBIT_FONT_H * sc;
+    kbit_layout_t *lay = cur_layout(ui);
+    int avail_w = lay ? (lay->bounds.x + lay->bounds.w - lay->pad - lay->cur_x) : tw;
+    int rw = (lay && lay->dir == 0) ? avail_w : (tw < avail_w ? tw : avail_w);
+    if (rw < 0) rw = 0;
+
+    kbit_rect_t r = kbit_alloc_rect(ui, rw, th);
+    uint32_t col = color ? color : ui->theme.text_pri;
+    int dx = (tw < r.w) ? (r.x + (r.w - tw) / 2) : r.x;
+    kbit_draw_text_clipped(&ui->canvas, dx, r.y, r.w, text, col);
+    int idx = add_node(ui, id, text, KBIT_W_LABEL, r, false);
+    if (idx >= 0) {
+        ui->nodes[idx].clipped_label = (tw > r.w && r.w > 0);
+    }
+}
+
 bool kbit_badge(kbit_ui_t *ui, const char *id, const char *text,
                 uint32_t fg, uint32_t bg, uint32_t bdr, bool clickable) {
     if (!text) text = "";
@@ -509,11 +622,11 @@ bool kbit_badge(kbit_ui_t *ui, const char *id, const char *text,
         ui->cursor = KBIT_CURSOR_POINTER;
         if (ui->mouse_pressed) {
             clicked = true;
-            if (idx >= 0) copy_str(ui->focus_id, sizeof(ui->focus_id), ui->nodes[idx].id);
+            if (idx >= 0) set_focus_id(ui, ui->nodes[idx].id);
         }
     }
     if (focused && ui->has_key &&
-        (ui->key_sym == KBIT_KEY_RETURN || ui->key_sym == KBIT_KEY_SPACE)) {
+        (is_enter_key(ui->key_sym) || ui->key_sym == KBIT_KEY_SPACE)) {
         clicked = true;
         ui->has_key = false;
     }
@@ -555,11 +668,11 @@ bool kbit_button(kbit_ui_t *ui, const char *id, const char *label, kbit_btn_styl
         ui->cursor = KBIT_CURSOR_POINTER;
         if (ui->mouse_pressed) {
             clicked = true;
-            if (idx >= 0) copy_str(ui->focus_id, sizeof(ui->focus_id), ui->nodes[idx].id);
+            if (idx >= 0) set_focus_id(ui, ui->nodes[idx].id);
         }
     }
     if (focused && ui->has_key &&
-        (ui->key_sym == KBIT_KEY_RETURN || ui->key_sym == KBIT_KEY_SPACE)) {
+        (is_enter_key(ui->key_sym) || ui->key_sym == KBIT_KEY_SPACE)) {
         clicked = true;
         ui->has_key = false;
     }
@@ -623,11 +736,11 @@ bool kbit_toggle(kbit_ui_t *ui, const char *id, const char *label, bool *val) {
         if (ui->mouse_pressed) {
             *val = !*val;
             changed = true;
-            if (idx >= 0) copy_str(ui->focus_id, sizeof(ui->focus_id), ui->nodes[idx].id);
+            if (idx >= 0) set_focus_id(ui, ui->nodes[idx].id);
         }
     }
     if (focused && ui->has_key &&
-        (ui->key_sym == KBIT_KEY_RETURN || ui->key_sym == KBIT_KEY_SPACE)) {
+        (is_enter_key(ui->key_sym) || ui->key_sym == KBIT_KEY_SPACE)) {
         *val = !*val;
         changed = true;
         ui->has_key = false;
@@ -681,11 +794,11 @@ bool kbit_checkbox(kbit_ui_t *ui, const char *id, const char *label, bool *val) 
         if (ui->mouse_pressed) {
             *val = !*val;
             changed = true;
-            if (idx >= 0) copy_str(ui->focus_id, sizeof(ui->focus_id), ui->nodes[idx].id);
+            if (idx >= 0) set_focus_id(ui, ui->nodes[idx].id);
         }
     }
     if (focused && ui->has_key &&
-        (ui->key_sym == KBIT_KEY_RETURN || ui->key_sym == KBIT_KEY_SPACE)) {
+        (is_enter_key(ui->key_sym) || ui->key_sym == KBIT_KEY_SPACE)) {
         *val = !*val;
         changed = true;
         ui->has_key = false;
@@ -741,11 +854,11 @@ bool kbit_radio(kbit_ui_t *ui, const char *id, const char *label, int *val, int 
                 selected = true;
                 changed = true;
             }
-            if (idx >= 0) copy_str(ui->focus_id, sizeof(ui->focus_id), ui->nodes[idx].id);
+            if (idx >= 0) set_focus_id(ui, ui->nodes[idx].id);
         }
     }
     if (focused && ui->has_key &&
-        (ui->key_sym == KBIT_KEY_RETURN || ui->key_sym == KBIT_KEY_SPACE)) {
+        (is_enter_key(ui->key_sym) || ui->key_sym == KBIT_KEY_SPACE)) {
         if (!selected) {
             *val = option_val;
             selected = true;
@@ -818,11 +931,11 @@ static bool draw_choice_strip(kbit_ui_t *ui, const char *id, const char *const *
                     sel = true;
                     changed = true;
                 }
-                if (idx >= 0) copy_str(ui->focus_id, sizeof(ui->focus_id), ui->nodes[idx].id);
+                if (idx >= 0) set_focus_id(ui, ui->nodes[idx].id);
             }
         }
         if (focused && ui->has_key) {
-            if (ui->key_sym == KBIT_KEY_RETURN || ui->key_sym == KBIT_KEY_SPACE) {
+            if (is_enter_key(ui->key_sym) || ui->key_sym == KBIT_KEY_SPACE) {
                 if (*active_idx != i) {
                     *active_idx = i;
                     sel = true;
@@ -832,14 +945,18 @@ static bool draw_choice_strip(kbit_ui_t *ui, const char *id, const char *const *
             } else if (ui->key_sym == KBIT_KEY_RIGHT && i + 1 < count) {
                 *active_idx = i + 1;
                 changed = true;
-                snprintf(ui->focus_id, sizeof(ui->focus_id), "%s_%d",
+                char next_id[KBIT_UI_ID_MAX];
+                snprintf(next_id, sizeof(next_id), "%s_%d",
                          (id && *id) ? id : (is_tabs ? "tab" : "pill"), i + 1);
+                set_focus_id(ui, next_id);
                 ui->has_key = false;
             } else if (ui->key_sym == KBIT_KEY_LEFT && i > 0) {
                 *active_idx = i - 1;
                 changed = true;
-                snprintf(ui->focus_id, sizeof(ui->focus_id), "%s_%d",
+                char prev_id[KBIT_UI_ID_MAX];
+                snprintf(prev_id, sizeof(prev_id), "%s_%d",
                          (id && *id) ? id : (is_tabs ? "tab" : "pill"), i - 1);
+                set_focus_id(ui, prev_id);
                 ui->has_key = false;
             }
         }
@@ -880,6 +997,252 @@ bool kbit_pills(kbit_ui_t *ui, const char *id, const char *const *labels, int co
     return draw_choice_strip(ui, id, labels, count, active_idx, false);
 }
 
+bool kbit_select(kbit_ui_t *ui, const char *id, const char *label,
+                 const char *const *options, int count, int *idx) {
+    if (!ui || !options || count <= 0 || !idx) return false;
+    if (*idx < 0) *idx = 0;
+    if (*idx >= count) *idx = count - 1;
+
+    int sc = ui->canvas.scale;
+    int pad_x = sc_px(ui, 10);
+    int pad_y = sc_px(ui, 4);
+    int h = KBIT_FONT_H * sc + pad_y * 2;
+
+    int max_opt_w = 0;
+    for (int i = 0; i < count; i++) {
+        int ow = kbit_font_text_width(options[i] ? options[i] : "", sc);
+        if (ow > max_opt_w) max_opt_w = ow;
+    }
+    int arrow_w = kbit_font_text_width("< ", sc) + kbit_font_text_width(" >", sc);
+    int box_w = max_opt_w + arrow_w + pad_x * 2;
+
+    const char *lbl = label ? label : "";
+    int lbl_w = lbl[0] ? kbit_font_text_width(lbl, sc) : 0;
+    int gap = lbl_w > 0 ? sc_px(ui, 10) : 0;
+
+    kbit_layout_t *lay = cur_layout(ui);
+    int req_w = (lay && lay->dir == 0) ? 0 : (lbl_w + gap + box_w);
+    kbit_rect_t r = kbit_alloc_rect(ui, req_w, h);
+    if (box_w > r.w) box_w = r.w;
+    kbit_rect_t box = (lay && lay->dir == 0)
+        ? (kbit_rect_t){ r.x + r.w - box_w, r.y, box_w, r.h }
+        : (kbit_rect_t){ r.x + lbl_w + gap, r.y, box_w, r.h };
+    if (box.x < r.x) {
+        box.x = r.x;
+        box.w = r.w;
+    }
+
+    int nidx = add_node(ui, id, lbl, KBIT_W_SELECT, box, true);
+    const char *nid = (nidx >= 0) ? ui->nodes[nidx].id : "";
+    bool hov = hit_visible(ui, box);
+    bool focused = (ui->focus_id[0] && nid[0] && strcmp(ui->focus_id, nid) == 0);
+    bool changed = false;
+
+    if (hov) {
+        ui->cursor = KBIT_CURSOR_POINTER;
+        if (ui->mouse_pressed) {
+            *idx = (*idx + 1) % count;
+            changed = true;
+            set_focus_id(ui, nid);
+            focused = true;
+        }
+    }
+    if (focused && ui->has_key) {
+        if (is_enter_key(ui->key_sym) || ui->key_sym == KBIT_KEY_SPACE ||
+            ui->key_sym == KBIT_KEY_RIGHT) {
+            *idx = (*idx + 1) % count;
+            changed = true;
+            ui->has_key = false;
+        } else if (ui->key_sym == KBIT_KEY_LEFT) {
+            *idx = (*idx - 1 + count) % count;
+            changed = true;
+            ui->has_key = false;
+        }
+    }
+
+    if (lbl_w > 0 && box.x > r.x + sc_px(ui, 4)) {
+        int ty = r.y + (r.h - KBIT_FONT_H * sc) / 2;
+        kbit_draw_text_clipped(&ui->canvas, r.x, ty, box.x - r.x - sc_px(ui, 6),
+                               lbl, ui->theme.text_pri);
+    }
+
+    const char *cur_opt = options[*idx] ? options[*idx] : "";
+    kbit_draw_rect(&ui->canvas, box, hov ? ui->theme.pill_hover : ui->theme.pill_bg);
+    kbit_draw_rect_outline(&ui->canvas, box,
+                           focused ? ui->theme.accent : ui->theme.pill_bdr, sc);
+    int ty = box.y + (box.h - KBIT_FONT_H * sc) / 2;
+    kbit_draw_text(&ui->canvas, box.x + pad_x, ty, "<", ui->theme.text_sec);
+    int rarrow_x = box.x + box.w - pad_x - KBIT_FONT_W * sc;
+    kbit_draw_text(&ui->canvas, rarrow_x, ty, ">", ui->theme.text_sec);
+
+    int opt_area_x = box.x + pad_x + KBIT_FONT_W * sc * 2;
+    int opt_area_w = rarrow_x - opt_area_x - KBIT_FONT_W * sc;
+    int cur_tw = kbit_font_text_width(cur_opt, sc);
+    if (opt_area_w > 0) {
+        int ox = (cur_tw < opt_area_w) ? (opt_area_x + (opt_area_w - cur_tw) / 2) : opt_area_x;
+        kbit_draw_text_clipped(&ui->canvas, ox, ty, opt_area_w, cur_opt, ui->theme.text_pri);
+    }
+
+    if (nidx >= 0) {
+        ui->nodes[nidx].hovered = hov;
+        ui->nodes[nidx].focused = focused;
+        ui->nodes[nidx].active = changed;
+        ui->nodes[nidx].clipped_label = (opt_area_w > 0 && cur_tw > opt_area_w);
+        copy_str(ui->nodes[nidx].value, sizeof(ui->nodes[nidx].value), cur_opt);
+    }
+    return changed;
+}
+
+bool kbit_kv_row(kbit_ui_t *ui, const char *id, const char *key,
+                 const char *val, uint32_t val_color, bool clickable) {
+    if (!ui) return false;
+    if (!key) key = "";
+    if (!val) val = "";
+    int sc = ui->canvas.scale;
+    int pad_x = sc_px(ui, 8);
+    int h = KBIT_FONT_H * sc + sc_px(ui, 8);
+    kbit_rect_t r = kbit_alloc_rect(ui, 0, h);
+
+    int nidx = add_node(ui, id, key, KBIT_W_KV_ROW, r, clickable);
+    const char *nid = (nidx >= 0) ? ui->nodes[nidx].id : "";
+    bool hov = clickable && hit_visible(ui, r);
+    bool focused = clickable && ui->focus_id[0] && nid[0] && strcmp(ui->focus_id, nid) == 0;
+    bool clicked = false;
+
+    if (hov) {
+        ui->cursor = KBIT_CURSOR_POINTER;
+        if (ui->mouse_pressed) {
+            clicked = true;
+            set_focus_id(ui, nid);
+            focused = true;
+        }
+    }
+    if (focused && ui->has_key &&
+        (is_enter_key(ui->key_sym) || ui->key_sym == KBIT_KEY_SPACE)) {
+        clicked = true;
+        ui->has_key = false;
+    }
+
+    if (hov) kbit_draw_rect(&ui->canvas, r, ui->theme.row_hover);
+    if (focused) kbit_draw_rect_outline(&ui->canvas, r, ui->theme.accent, sc);
+    kbit_draw_hline(&ui->canvas, r.x, r.y + r.h - sc, r.w, ui->theme.row_sep, sc);
+
+    int ty = r.y + (r.h - KBIT_FONT_H * sc) / 2;
+    int inner_w = r.w - pad_x * 2;
+    int gap = sc_px(ui, 12);
+    int kw = kbit_font_text_width(key, sc);
+    int vw = kbit_font_text_width(val, sc);
+    int max_val_w = inner_w > gap ? (inner_w - gap) : inner_w;
+    int use_vw = vw < max_val_w ? vw : max_val_w;
+    int max_key_w = inner_w - use_vw - gap;
+    if (max_key_w < inner_w / 3 && kw > 0) {
+        max_key_w = inner_w / 3;
+        use_vw = inner_w - max_key_w - gap;
+        if (use_vw < 0) use_vw = 0;
+    }
+
+    if (max_key_w > 0 && key[0]) {
+        kbit_draw_text_clipped(&ui->canvas, r.x + pad_x, ty, max_key_w, key,
+                               hov ? ui->theme.text_pri : ui->theme.text_sec);
+    }
+    if (use_vw > 0 && val[0]) {
+        int draw_vw = vw < use_vw ? vw : use_vw;
+        kbit_draw_text_clipped(&ui->canvas, r.x + r.w - pad_x - draw_vw, ty, use_vw, val,
+                               val_color ? val_color : ui->theme.text_pri);
+    }
+
+    if (nidx >= 0) {
+        ui->nodes[nidx].hovered = hov;
+        ui->nodes[nidx].focused = focused;
+        ui->nodes[nidx].active = clicked;
+        ui->nodes[nidx].clipped_label = (max_key_w > 0 && kw > max_key_w);
+        copy_str(ui->nodes[nidx].value, sizeof(ui->nodes[nidx].value), val);
+    }
+    return clicked;
+}
+
+void kbit_modal_begin(kbit_ui_t *ui, const char *id, const char *title,
+                      int w_log, int h_log) {
+    if (!ui || ui->stack_depth >= KBIT_UI_MAX_STACK) return;
+    ui->modal_active = true;
+    ui->modal_depth++;
+    if (ui->modal_input_stashed) {
+        ui->mouse_pressed = ui->stash_mouse_pressed;
+        ui->has_key = ui->stash_has_key;
+        ui->scroll_delta = ui->stash_scroll_delta;
+        ui->modal_input_stashed = false;
+    }
+
+    /* Dim backdrop by 50% (zero-malloc integer shift) */
+    if (ui->canvas.px && ui->canvas.w > 0 && ui->canvas.h > 0 && ui->canvas.stride > 0) {
+        for (int y = 0; y < ui->canvas.h; y++) {
+            uint32_t *row = ui->canvas.px + (size_t)y * (size_t)ui->canvas.stride;
+            for (int x = 0; x < ui->canvas.w; x++) {
+                row[x] = 0xFF000000u | ((row[x] >> 1) & 0x007F7F7Fu);
+            }
+        }
+    }
+
+    int sc = ui->canvas.scale;
+    int mw = sc_px(ui, w_log > 0 ? w_log : 380);
+    int mh = sc_px(ui, h_log > 0 ? h_log : 220);
+    int max_w = ui->canvas.w - sc_px(ui, 24);
+    int max_h = ui->canvas.h - sc_px(ui, 24);
+    if (max_w > 0 && mw > max_w) mw = max_w;
+    if (max_h > 0 && mh > max_h) mh = max_h;
+    if (mw < 1) mw = 1;
+    if (mh < 1) mh = 1;
+    kbit_rect_t r = { (ui->canvas.w - mw) / 2, (ui->canvas.h - mh) / 2, mw, mh };
+    if (r.x < 0) r.x = 0;
+    if (r.y < 0) r.y = 0;
+
+    kbit_rect_t prev_clip = ui->canvas.clip;
+    ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
+
+    kbit_draw_rect(&ui->canvas, r, ui->theme.panel_bg);
+    kbit_draw_rect_outline(&ui->canvas, r, ui->theme.accent, sc);
+
+    int nidx = add_node(ui, id, title ? title : "", KBIT_W_MODAL, r, false);
+    if (nidx >= 0) {
+        ui->nodes[nidx].parent_idx = -1;
+        ui->nodes[nidx].layer = ui->modal_depth;
+    }
+
+    int pad = sc_px(ui, 12);
+    int gap = sc_px(ui, 10);
+    int content_top = r.y + pad;
+    if (title && *title) {
+        int hdr_h = KBIT_FONT_H * sc + sc_px(ui, 12);
+        kbit_rect_t hdr = { r.x + sc, r.y + sc, r.w - sc * 2, hdr_h };
+        kbit_draw_rect(&ui->canvas, hdr, ui->theme.bar_bg);
+        kbit_draw_hline(&ui->canvas, r.x + sc, r.y + sc + hdr_h, r.w - sc * 2,
+                        ui->theme.hairline, sc);
+        int ty = hdr.y + (hdr.h - KBIT_FONT_H * sc) / 2;
+        kbit_draw_text_clipped(&ui->canvas, r.x + pad, ty, r.w - pad * 2,
+                               title, ui->theme.accent);
+        content_top = r.y + sc + hdr_h + gap;
+    }
+
+    (void)kbit_canvas_clip(&ui->canvas, r);
+    kbit_layout_t *lay = &ui->stack[ui->stack_depth++];
+    memset(lay, 0, sizeof(*lay));
+    lay->bounds = r;
+    lay->clip = ui->canvas.clip;
+    lay->prev_clip = prev_clip;
+    lay->pad = pad;
+    lay->gap = gap;
+    lay->cur_x = r.x + pad;
+    lay->cur_y = content_top;
+    lay->dir = 0;
+    lay->node_idx = nidx;
+}
+
+void kbit_modal_end(kbit_ui_t *ui) {
+    if (!ui) return;
+    pop_box(ui);
+    if (ui->modal_depth > 0) ui->modal_depth--;
+}
+
 static bool slider_core(kbit_ui_t *ui, const char *id, const char *label,
                         float *norm, const char *val_text, int width_log, float step_norm) {
     int sc = ui->canvas.scale;
@@ -901,7 +1264,7 @@ static bool slider_core(kbit_ui_t *ui, const char *id, const char *label,
     }
     if (hov && ui->mouse_pressed) {
         copy_str(ui->active_id, sizeof(ui->active_id), nid);
-        copy_str(ui->focus_id, sizeof(ui->focus_id), nid);
+        set_focus_id(ui, nid);
         dragging = true;
         focused = true;
     }
@@ -1045,6 +1408,55 @@ static int utf8_next_byte(const char *s, int len, int pos) {
     return pos;
 }
 
+static int utf8_prev_word(const char *s, int pos) {
+    while (pos > 0 && isspace((unsigned char)s[pos - 1])) pos--;
+    while (pos > 0 && !isspace((unsigned char)s[pos - 1])) pos = utf8_prev_byte(s, pos);
+    return pos;
+}
+
+static int utf8_next_word(const char *s, int len, int pos) {
+    while (pos < len && !isspace((unsigned char)s[pos])) pos = utf8_next_byte(s, len, pos);
+    while (pos < len && isspace((unsigned char)s[pos])) pos++;
+    return pos;
+}
+
+static int text_caret_px(const char *buf, int byte_pos, int sc) {
+    int chars = 0;
+    const char *p = buf;
+    while (p < buf + byte_pos && kbit_utf8_next(&p) != 0) chars++;
+    return chars * KBIT_FONT_W * sc;
+}
+
+static int text_byte_for_px(const char *buf, int len, int target_px, int sc) {
+    int adv = KBIT_FONT_W * sc;
+    if (target_px <= 0 || adv <= 0) return 0;
+    int target_chars = (target_px + adv / 2) / adv;
+    int chars = 0;
+    const char *p = buf;
+    while (p < buf + len && chars < target_chars) {
+        if (kbit_utf8_next(&p) == 0) break;
+        chars++;
+    }
+    return (int)(p - buf);
+}
+
+static bool text_insert_utf8(char *buf, size_t cap, int *len, int *caret,
+                             const char *src, size_t slen) {
+    if (!src || slen == 0 || (size_t)(*len) + 1 >= cap) return false;
+    size_t avail = cap - 1 - (size_t)(*len);
+    size_t take = slen <= avail ? slen : avail;
+    /* Do not split a multi-byte UTF-8 sequence */
+    while (take > 0 && take < slen && (((unsigned char)src[take] & 0xC0u) == 0x80u)) {
+        take--;
+    }
+    if (take == 0) return false;
+    memmove(buf + *caret + take, buf + *caret, (size_t)(*len - *caret + 1));
+    memcpy(buf + *caret, src, take);
+    *caret += (int)take;
+    *len += (int)take;
+    return true;
+}
+
 bool kbit_text_input(kbit_ui_t *ui, const char *id, char *buf, size_t cap,
                      const char *placeholder, int width_log, bool *out_submitted) {
     if (out_submitted) *out_submitted = false;
@@ -1059,46 +1471,134 @@ bool kbit_text_input(kbit_ui_t *ui, const char *id, char *buf, size_t cap,
     int idx = add_node(ui, id, placeholder ? placeholder : "", KBIT_W_TEXT_INPUT, r, true);
     const char *nid = (idx >= 0) ? ui->nodes[idx].id : "";
     bool hov = hit_visible(ui, r);
-    bool focused = (ui->focus_id[0] && nid[0] && strcmp(ui->focus_id, nid) == 0);
+    bool was_focused = (ui->focus_id[0] && nid[0] && strcmp(ui->focus_id, nid) == 0);
+    bool focused = was_focused;
     bool edited = false;
+
+    int len = (int)strlen(buf);
+    kbit_rect_t inner = { r.x + pad_x, r.y + pad_y, r.w - pad_x * 2, r.h - pad_y * 2 };
 
     if (hov) {
         ui->cursor = KBIT_CURSOR_TEXT;
         if (ui->mouse_pressed) {
-            copy_str(ui->focus_id, sizeof(ui->focus_id), nid);
+            int prev_scroll = 0;
+            if (was_focused && inner.w > 0) {
+                int cp_clamped = ui->caret_pos < 0 ? 0 : (ui->caret_pos > len ? len : ui->caret_pos);
+                int cpx = text_caret_px(buf, cp_clamped, sc);
+                if (cpx > inner.w - sc * 4) prev_scroll = cpx - (inner.w - sc * 4);
+            }
+            set_focus_id(ui, nid);
             focused = true;
-            ui->caret_pos = (int)strlen(buf);
+            ui->text_select_all = false;
+            ui->caret_pos = text_byte_for_px(buf, len, (ui->mouse_x - inner.x) + prev_scroll, sc);
         }
     }
 
-    int len = (int)strlen(buf);
     if (focused) {
         if (ui->caret_pos < 0) ui->caret_pos = 0;
         if (ui->caret_pos > len) ui->caret_pos = len;
 
         if (ui->has_key) {
             uint32_t sym = ui->key_sym;
-            if (sym == KBIT_KEY_RETURN) {
+            bool ctrl = (ui->key_mods & KBIT_MOD_CTRL) != 0;
+            bool alt = (ui->key_mods & KBIT_MOD_ALT) != 0;
+
+            if (is_enter_key(sym)) {
                 if (out_submitted) *out_submitted = true;
                 ui->has_key = false;
             } else if (sym == KBIT_KEY_ESCAPE) {
                 ui->focus_id[0] = '\0';
+                ui->text_select_all = false;
                 focused = false;
                 ui->has_key = false;
+            } else if (ctrl && (sym == 'a' || sym == 'A')) {
+                ui->text_select_all = (len > 0);
+                ui->caret_pos = len;
+                ui->has_key = false;
+            } else if (ctrl && (sym == 'c' || sym == 'C')) {
+                if (ui->clip_write_cb && len > 0) {
+                    (void)ui->clip_write_cb(ui->clip_user, buf);
+                }
+                ui->has_key = false;
+            } else if (ctrl && (sym == 'v' || sym == 'V')) {
+                if (ui->clip_read_cb) {
+                    char clip[2048];
+                    size_t clen = 0;
+                    if (ui->clip_read_cb(ui->clip_user, clip, sizeof(clip), &clen) && clen > 0) {
+                        while (clen > 0 && (clip[clen - 1] == '\n' || clip[clen - 1] == '\r')) {
+                            clen--;
+                        }
+                        char clean[2048];
+                        size_t o = 0;
+                        for (size_t i = 0; i < clen && o + 1 < sizeof(clean); i++) {
+                            unsigned char ch = (unsigned char)clip[i];
+                            if (ch == '\r' || ch == '\n' || ch == '\t') clean[o++] = ' ';
+                            else if (ch >= 0x20u && ch != 0x7Fu) clean[o++] = (char)ch;
+                        }
+                        clean[o] = '\0';
+                        if (ui->text_select_all) {
+                            buf[0] = '\0';
+                            len = 0;
+                            ui->caret_pos = 0;
+                            ui->text_select_all = false;
+                            edited = true;
+                        }
+                        if (text_insert_utf8(buf, cap, &len, &ui->caret_pos, clean, o)) {
+                            edited = true;
+                        }
+                    }
+                }
+                ui->has_key = false;
+            } else if (ctrl && (sym == 'u' || sym == 'U')) {
+                if (len > 0) {
+                    buf[0] = '\0';
+                    len = 0;
+                    ui->caret_pos = 0;
+                    edited = true;
+                }
+                ui->text_select_all = false;
+                ui->has_key = false;
+            } else if (ctrl && (sym == 'w' || sym == 'W')) {
+                if (ui->text_select_all) {
+                    buf[0] = '\0';
+                    len = 0;
+                    ui->caret_pos = 0;
+                    ui->text_select_all = false;
+                    edited = true;
+                } else if (ui->caret_pos > 0) {
+                    int prev = utf8_prev_word(buf, ui->caret_pos);
+                    memmove(buf + prev, buf + ui->caret_pos, (size_t)(len - ui->caret_pos + 1));
+                    len -= (ui->caret_pos - prev);
+                    ui->caret_pos = prev;
+                    edited = true;
+                }
+                ui->has_key = false;
             } else if (sym == KBIT_KEY_LEFT) {
-                ui->caret_pos = utf8_prev_byte(buf, ui->caret_pos);
+                ui->text_select_all = false;
+                ui->caret_pos = ctrl ? utf8_prev_word(buf, ui->caret_pos)
+                                     : utf8_prev_byte(buf, ui->caret_pos);
                 ui->has_key = false;
             } else if (sym == KBIT_KEY_RIGHT) {
-                ui->caret_pos = utf8_next_byte(buf, len, ui->caret_pos);
+                ui->text_select_all = false;
+                ui->caret_pos = ctrl ? utf8_next_word(buf, len, ui->caret_pos)
+                                     : utf8_next_byte(buf, len, ui->caret_pos);
                 ui->has_key = false;
             } else if (sym == KBIT_KEY_HOME) {
+                ui->text_select_all = false;
                 ui->caret_pos = 0;
                 ui->has_key = false;
             } else if (sym == KBIT_KEY_END) {
+                ui->text_select_all = false;
                 ui->caret_pos = len;
                 ui->has_key = false;
             } else if (sym == KBIT_KEY_BACKSPACE) {
-                if (ui->caret_pos > 0) {
+                if (ui->text_select_all) {
+                    buf[0] = '\0';
+                    len = 0;
+                    ui->caret_pos = 0;
+                    ui->text_select_all = false;
+                    edited = true;
+                } else if (ui->caret_pos > 0) {
                     int prev = utf8_prev_byte(buf, ui->caret_pos);
                     memmove(buf + prev, buf + ui->caret_pos, (size_t)(len - ui->caret_pos + 1));
                     len -= (ui->caret_pos - prev);
@@ -1107,23 +1607,31 @@ bool kbit_text_input(kbit_ui_t *ui, const char *id, char *buf, size_t cap,
                 }
                 ui->has_key = false;
             } else if (sym == KBIT_KEY_DELETE) {
-                if (ui->caret_pos < len) {
+                if (ui->text_select_all) {
+                    buf[0] = '\0';
+                    len = 0;
+                    ui->caret_pos = 0;
+                    ui->text_select_all = false;
+                    edited = true;
+                } else if (ui->caret_pos < len) {
                     int next = utf8_next_byte(buf, len, ui->caret_pos);
                     memmove(buf + ui->caret_pos, buf + next, (size_t)(len - next + 1));
                     len -= (next - ui->caret_pos);
                     edited = true;
                 }
                 ui->has_key = false;
-            } else if (ui->key_utf8[0] && !(ui->key_mods & (KBIT_MOD_CTRL | KBIT_MOD_ALT))) {
+            } else if (ui->key_utf8[0] && !ctrl && !alt) {
                 unsigned char c0 = (unsigned char)ui->key_utf8[0];
                 if (c0 >= 0x20u && c0 != 0x7Fu) {
-                    size_t ilen = strlen(ui->key_utf8);
-                    if ((size_t)len + ilen < cap) {
-                        memmove(buf + ui->caret_pos + ilen, buf + ui->caret_pos,
-                                (size_t)(len - ui->caret_pos + 1));
-                        memcpy(buf + ui->caret_pos, ui->key_utf8, ilen);
-                        ui->caret_pos += (int)ilen;
-                        len += (int)ilen;
+                    if (ui->text_select_all) {
+                        buf[0] = '\0';
+                        len = 0;
+                        ui->caret_pos = 0;
+                        ui->text_select_all = false;
+                        edited = true;
+                    }
+                    if (text_insert_utf8(buf, cap, &len, &ui->caret_pos,
+                                         ui->key_utf8, strlen(ui->key_utf8))) {
                         edited = true;
                     }
                     ui->has_key = false;
@@ -1136,20 +1644,22 @@ bool kbit_text_input(kbit_ui_t *ui, const char *id, char *buf, size_t cap,
     kbit_draw_rect_outline(&ui->canvas, r,
                            focused ? ui->theme.input_focus : ui->theme.input_bdr, sc);
 
-    kbit_rect_t inner = { r.x + pad_x, r.y + pad_y, r.w - pad_x * 2, r.h - pad_y * 2 };
     kbit_rect_t prev_clip = kbit_canvas_clip(&ui->canvas, inner);
     int tx = inner.x;
     if (len == 0 && placeholder && *placeholder && !focused) {
         kbit_draw_text_clipped(&ui->canvas, tx, inner.y, inner.w, placeholder, ui->theme.text_dim);
     } else {
         /* Scroll text horizontally to keep caret visible */
-        int caret_chars = 0;
-        const char *p = buf;
-        while (p < buf + ui->caret_pos && kbit_utf8_next(&p) != 0) caret_chars++;
-        int caret_px = caret_chars * KBIT_FONT_W * sc;
+        int caret_px = text_caret_px(buf, ui->caret_pos, sc);
         int scroll_x = 0;
         if (focused && inner.w > 0 && caret_px > inner.w - sc * 4) {
             scroll_x = caret_px - (inner.w - sc * 4);
+        }
+        if (focused && ui->text_select_all && len > 0) {
+            int full_w = kbit_font_text_width(buf, sc);
+            kbit_draw_rect(&ui->canvas,
+                           (kbit_rect_t){ tx - scroll_x, inner.y, full_w, KBIT_FONT_H * sc },
+                           ui->theme.pill_hover);
         }
         kbit_draw_text(&ui->canvas, tx - scroll_x, inner.y, buf, ui->theme.text_pri);
         if (focused) {
@@ -1179,16 +1689,20 @@ void kbit_scroll_list_begin(kbit_ui_t *ui, const char *id, kbit_scroll_state_t *
     st->view_h = r.h;
     st->list_rect = r;
 
-    int total_h = (st->item_count > 0 && ih > 0 && st->item_count <= INT_MAX / ih)
-                      ? st->item_count * ih
-                      : 0;
-    int max_scroll = total_h > r.h ? (total_h - r.h) : 0;
+    int64_t total_h64 = (st->item_count > 0 && ih > 0)
+                            ? ((int64_t)st->item_count * (int64_t)ih)
+                            : 0;
+    int64_t max_scroll64 = total_h64 > (int64_t)r.h ? (total_h64 - (int64_t)r.h) : 0;
+    int max_scroll = max_scroll64 > (int64_t)INT_MAX ? INT_MAX : (int)max_scroll64;
 
     bool hov = hit_visible(ui, r);
     if (hov && ui->scroll_delta != 0.0) {
-        int step = (int)(ui->scroll_delta * (double)ih * 1.5);
+        int64_t step = (int64_t)(ui->scroll_delta * (double)ih * 1.5);
         if (step == 0) step = ui->scroll_delta > 0 ? ih : -ih;
-        st->scroll_px += step;
+        int64_t sp = (int64_t)st->scroll_px + step;
+        if (sp < 0) sp = 0;
+        if (sp > max_scroll) sp = max_scroll;
+        st->scroll_px = (int)sp;
     }
 
     int idx = add_node(ui, id, "", KBIT_W_SCROLL_LIST, r, true);
@@ -1196,45 +1710,70 @@ void kbit_scroll_list_begin(kbit_ui_t *ui, const char *id, kbit_scroll_state_t *
     const char *nid = (idx >= 0) ? ui->nodes[idx].id : "";
     bool focused = (ui->focus_id[0] && nid[0] && strcmp(ui->focus_id, nid) == 0);
 
+    if (hov && ui->mouse_pressed && nid[0]) {
+        set_focus_id(ui, nid);
+        focused = true;
+    }
+
     if (focused && ui->has_key && st->item_count > 0) {
-        int page = r.h / ih;
+        int page = (ih > 0) ? (r.h / ih) : 1;
         if (page < 1) page = 1;
+        bool nav_moved = false;
         if (ui->key_sym == KBIT_KEY_DOWN) {
-            if (st->selected_idx + 1 < st->item_count) st->selected_idx++;
+            if (st->selected_idx < 0) st->selected_idx = 0;
+            else if (st->selected_idx + 1 < st->item_count) st->selected_idx++;
+            nav_moved = true;
             ui->has_key = false;
         } else if (ui->key_sym == KBIT_KEY_UP) {
-            if (st->selected_idx > 0) st->selected_idx--;
+            if (st->selected_idx < 0) st->selected_idx = st->item_count - 1;
+            else if (st->selected_idx > 0) st->selected_idx--;
+            nav_moved = true;
             ui->has_key = false;
         } else if (ui->key_sym == KBIT_KEY_PAGE_DOWN) {
-            st->selected_idx += page;
-            if (st->selected_idx >= st->item_count) st->selected_idx = st->item_count - 1;
+            if (st->selected_idx < 0) st->selected_idx = 0;
+            else st->selected_idx = (st->selected_idx <= st->item_count - 1 - page)
+                                        ? (st->selected_idx + page)
+                                        : (st->item_count - 1);
+            nav_moved = true;
             ui->has_key = false;
         } else if (ui->key_sym == KBIT_KEY_PAGE_UP) {
-            st->selected_idx -= page;
             if (st->selected_idx < 0) st->selected_idx = 0;
+            else st->selected_idx = (st->selected_idx > page) ? (st->selected_idx - page) : 0;
+            nav_moved = true;
             ui->has_key = false;
         } else if (ui->key_sym == KBIT_KEY_HOME) {
             st->selected_idx = 0;
+            nav_moved = true;
             ui->has_key = false;
         } else if (ui->key_sym == KBIT_KEY_END) {
             st->selected_idx = st->item_count - 1;
+            nav_moved = true;
             ui->has_key = false;
         }
-        /* Keep selected item in view */
-        int sel_top = st->selected_idx * ih;
-        int sel_bot = sel_top + ih;
-        if (sel_top < st->scroll_px) st->scroll_px = sel_top;
-        if (sel_bot > st->scroll_px + r.h) st->scroll_px = sel_bot - r.h;
+        /* Keep selected item in view using int64_t */
+        if (nav_moved && st->selected_idx >= 0) {
+            int64_t sel_top = (int64_t)st->selected_idx * (int64_t)ih;
+            int64_t sel_bot = sel_top + (int64_t)ih;
+            int64_t sp = (int64_t)st->scroll_px;
+            if (sel_top < sp) sp = sel_top;
+            if (sel_bot > sp + (int64_t)r.h) sp = sel_bot - (int64_t)r.h;
+            if (sp < 0) sp = 0;
+            if (sp > max_scroll) sp = max_scroll;
+            st->scroll_px = (int)sp;
+        }
     }
 
     if (st->scroll_px < 0) st->scroll_px = 0;
     if (st->scroll_px > max_scroll) st->scroll_px = max_scroll;
     if (st->selected_idx >= st->item_count) st->selected_idx = st->item_count - 1;
 
-    st->visible_first = (ih > 0) ? (st->scroll_px / ih) : 0;
-    st->visible_last = (ih > 0) ? ((st->scroll_px + r.h + ih - 1) / ih) : 0;
-    if (st->visible_first < 0) st->visible_first = 0;
-    if (st->visible_last > st->item_count) st->visible_last = st->item_count;
+    int64_t vf = (ih > 0) ? ((int64_t)st->scroll_px / (int64_t)ih) : 0;
+    int64_t vl = (ih > 0) ? (((int64_t)st->scroll_px + (int64_t)r.h + (int64_t)ih - 1) / (int64_t)ih) : 0;
+    if (vf < 0) vf = 0;
+    if (vl > (int64_t)st->item_count) vl = (int64_t)st->item_count;
+    if (vf > vl) vf = vl;
+    st->visible_first = (int)vf;
+    st->visible_last = (int)vl;
 
     if (idx >= 0) {
         ui->nodes[idx].hovered = hov;
@@ -1251,12 +1790,16 @@ bool kbit_scroll_list_item(kbit_ui_t *ui, kbit_scroll_state_t *st, int idx,
     if (!ui || !st || idx < st->visible_first || idx >= st->visible_last) return false;
 
     int sc = ui->canvas.scale;
-    int total_h = st->item_count * st->item_h;
-    int sb_w = (total_h > st->view_h) ? sc_px(ui, 6) : 0;
+    int64_t total_h64 = (int64_t)st->item_count * (int64_t)st->item_h;
+    int sb_w = (total_h64 > (int64_t)st->view_h) ? sc_px(ui, 6) : 0;
+
+    int64_t y64 = (int64_t)st->list_rect.y + (int64_t)idx * (int64_t)st->item_h - (int64_t)st->scroll_px;
+    if (y64 < INT_MIN / 2) y64 = INT_MIN / 2;
+    if (y64 > INT_MAX / 2) y64 = INT_MAX / 2;
 
     kbit_rect_t r = {
         st->list_rect.x,
-        st->list_rect.y + idx * st->item_h - st->scroll_px,
+        (int)y64,
         st->list_rect.w - sb_w,
         st->item_h
     };
@@ -1272,7 +1815,7 @@ bool kbit_scroll_list_item(kbit_ui_t *ui, kbit_scroll_state_t *st, int idx,
             sel = true;
             clicked = true;
             if (st->list_node_idx >= 0) {
-                copy_str(ui->focus_id, sizeof(ui->focus_id), ui->nodes[st->list_node_idx].id);
+                set_focus_id(ui, ui->nodes[st->list_node_idx].id);
             }
         }
     }
@@ -1301,8 +1844,8 @@ bool kbit_scroll_list_item(kbit_ui_t *ui, kbit_scroll_state_t *st, int idx,
 void kbit_scroll_list_end(kbit_ui_t *ui, kbit_scroll_state_t *st) {
     if (!ui || !st) return;
     int sc = ui->canvas.scale;
-    int total_h = st->item_count * st->item_h;
-    if (total_h > st->view_h) {
+    int64_t total_h64 = (int64_t)st->item_count * (int64_t)st->item_h;
+    if (total_h64 > (int64_t)st->view_h && st->view_h > 0) {
         int sb_w = sc_px(ui, 3);
         kbit_rect_t trk = {
             st->list_rect.x + st->list_rect.w - sb_w - sc,
@@ -1310,7 +1853,15 @@ void kbit_scroll_list_end(kbit_ui_t *ui, kbit_scroll_state_t *st) {
             sb_w,
             st->list_rect.h - sc * 4
         };
-        kbit_draw_scrollbar(&ui->canvas, trk, total_h, st->view_h, st->scroll_px,
+        int64_t tot = total_h64;
+        int64_t view = st->view_h;
+        int64_t scr = st->scroll_px;
+        while (tot > INT_MAX) {
+            tot >>= 1;
+            view = view > 1 ? (view >> 1) : 1;
+            scr >>= 1;
+        }
+        kbit_draw_scrollbar(&ui->canvas, trk, (int)tot, (int)view, (int)scr,
                             ui->theme.scroll_trk, ui->theme.scroll_thm);
     }
     kbit_canvas_unclip(&ui->canvas, st->prev_clip);
@@ -1356,7 +1907,11 @@ void kbit_toast_draw(kbit_ui_t *ui) {
     kbit_draw_rect_outline(&ui->canvas, r, ui->theme.pill_bdr, sc);
     kbit_draw_text_clipped(&ui->canvas, r.x + pad_x, r.y + pad_y, r.w - pad_x * 2,
                            ui->toast_msg, ui->theme.text_pri);
-    (void)add_node(ui, "_toast", ui->toast_msg, KBIT_W_TOAST, r, false);
+    int tidx = add_node(ui, "_toast", ui->toast_msg, KBIT_W_TOAST, r, false);
+    if (tidx >= 0) {
+        ui->nodes[tidx].parent_idx = -1;
+        ui->nodes[tidx].layer = ui->modal_active ? 2 : 1;
+    }
     ui->canvas.clip = prev;
 }
 

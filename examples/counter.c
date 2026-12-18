@@ -51,39 +51,33 @@ static void on_close(void *ud) {
 
 static void draw_ui(kbit_ui_t *ui, void *ud) {
     app_t *a = ud;
-    if (kbit_wl_uses_csd(a->wl)) {
-        kbit_csd_action_t act = kbit_csd_titlebar(ui, "kbit counter", kbit_wl_is_maximized(a->wl));
-        if (act == KBIT_CSD_CLOSE) kbit_loop_quit(&a->loop);
-        else if (act == KBIT_CSD_MAXIMIZE) kbit_wl_toggle_maximize(a->wl);
-        else if (act == KBIT_CSD_MINIMIZE) kbit_wl_minimize(a->wl);
-        else if (act == KBIT_CSD_MOVE) kbit_wl_start_move(a->wl);
-    }
+    kbit_ui_handle_csd(ui, a->wl, &a->loop, "kbit counter");
 
     kbit_topbar_begin(ui, "topbar", 34);
     kbit_label(ui, "brand", "kbit counter", ui->theme.accent);
-    kbit_spacer(ui, 12);
+    kbit_spacer_flex(ui, kbit_measure_badge_w(ui, a->dark_badge ? "ACTIVE" : "READY"));
     kbit_badge(ui, "mode_badge", a->dark_badge ? "ACTIVE" : "READY",
                a->dark_badge ? ui->theme.green : ui->theme.text_sec,
                a->dark_badge ? ui->theme.green_bg : ui->theme.pill_bg,
                a->dark_badge ? ui->theme.green_bdr : ui->theme.pill_bdr, false);
     kbit_topbar_end(ui);
 
-    kbit_vbox_begin(ui, "body", 0, 0, 16, 12);
+    kbit_body_begin(ui, "body", 24, 16, 12);
     char msg[64];
     snprintf(msg, sizeof(msg), "Count: %d", a->count);
     kbit_label(ui, "count_lbl", msg, ui->theme.text_pri);
 
-    kbit_hbox_begin(ui, "controls", 0, 32 * ui->canvas.scale, 0, 8);
+    kbit_row_begin(ui, "controls", 32, 8);
     if (kbit_button(ui, "btn_dec", "- Decrement", KBIT_BTN_NORMAL)) a->count--;
     if (kbit_button(ui, "btn_inc", "+ Increment", KBIT_BTN_PRIMARY)) a->count++;
     if (kbit_button(ui, "btn_reset", "Reset", KBIT_BTN_DANGER)) {
         a->count = 0;
         kbit_toast_show(ui, "Counter reset to 0", 2000, ui->now_ms);
     }
-    kbit_hbox_end(ui);
+    kbit_row_end(ui);
 
     kbit_toggle(ui, "tog_active", "Highlight status badge", &a->dark_badge);
-    kbit_vbox_end(ui);
+    kbit_body_end(ui);
 
     kbit_statusbar_begin(ui, "status", 24);
     kbit_label(ui, "hint", "Tab: focus  Enter/Space: activate  Esc/q: quit", ui->theme.text_sec);

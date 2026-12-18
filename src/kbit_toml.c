@@ -213,6 +213,20 @@ void kbit_expand_tilde(const char *in, char *out, size_t cap) {
     snprintf(out, cap, "%s", in);
 }
 
+bool kbit_config_path(const char *app_name, const char *filename, char *out, size_t cap) {
+    if (!app_name || !*app_name || !filename || !*filename || !out || cap == 0) return false;
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    int n;
+    if (xdg && *xdg) {
+        n = snprintf(out, cap, "%s/%s/%s", xdg, app_name, filename);
+    } else {
+        const char *home = getenv("HOME");
+        if (!home || !*home) return false;
+        n = snprintf(out, cap, "%s/.config/%s/%s", home, app_name, filename);
+    }
+    return n > 0 && (size_t)n < cap;
+}
+
 bool kbit_toml_bootstrap(const char *user_path, const char *system_path,
                          const char *fallback_content) {
     if (!user_path || !*user_path) return false;

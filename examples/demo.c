@@ -12,9 +12,11 @@ typedef struct {
     int                  active_tab;
     int                  quality_pill;
     int                  radio_mode;
+    int                  sort_mode;
     bool                 enable_tor;
     bool                 strict_privacy;
     bool                 auto_route;
+    bool                 show_modal;
     float                gain;
     int                  concurrency;
     char                 search[128];
@@ -25,9 +27,16 @@ typedef struct {
 static void on_key(void *ud, uint32_t sym, uint32_t utf32, uint32_t mods, const char *utf8) {
     (void)utf32;
     demo_t *d = ud;
-    if (sym == KBIT_KEY_ESCAPE && !kbit_ui_focused_id(&d->ui)[0]) {
-        kbit_loop_quit(&d->loop);
-        return;
+    if (sym == KBIT_KEY_ESCAPE) {
+        if (d->show_modal) {
+            d->show_modal = false;
+            kbit_loop_mark_dirty(&d->loop);
+            return;
+        }
+        if (!kbit_ui_focused_id(&d->ui)[0]) {
+            kbit_loop_quit(&d->loop);
+            return;
+        }
     }
     if ((mods & KBIT_MOD_CTRL) && (sym == 'q' || sym == 'Q')) {
         kbit_loop_quit(&d->loop);
@@ -75,13 +84,7 @@ static void draw_demo(kbit_ui_t *ui, void *ud) {
     demo_t *d = ud;
     int sc = ui->canvas.scale;
 
-    if (d->wl && kbit_wl_uses_csd(d->wl)) {
-        kbit_csd_action_t act = kbit_csd_titlebar(ui, "kbit UI demo", kbit_wl_is_maximized(d->wl));
-        if (act == KBIT_CSD_CLOSE) kbit_loop_quit(&d->loop);
-        else if (act == KBIT_CSD_MAXIMIZE) kbit_wl_toggle_maximize(d->wl);
-        else if (act == KBIT_CSD_MINIMIZE) kbit_wl_minimize(d->wl);
-        else if (act == KBIT_CSD_MOVE) kbit_wl_start_move(d->wl);
-    }
+    kbit_ui_handle_csd(ui, d->wl, &d->loop, "kbit UI demo");
 
     /* Topbar */
     kbit_topbar_begin(ui, "topbar", 34);
@@ -99,13 +102,14 @@ static void draw_demo(kbit_ui_t *ui, void *ud) {
     kbit_spacer(ui, 12);
     static const char *const tab_labels[] = { "Controls", "List", "About" };
     kbit_tabs(ui, "main_tabs", tab_labels, 3, &d->active_tab);
+    kbit_spacer_flex(ui, kbit_measure_button_w(ui, "Modal"));
+    if (kbit_button(ui, "btn_open_modal", "Modal", KBIT_BTN_NORMAL)) {
+        d->show_modal = true;
+    }
     kbit_topbar_end(ui);
 
     /* Main content area reserving 26px bottom statusbar */
-    int content_h = ui->canvas.h - (ui->stack[0].cur_y) - 26 * sc;
-    if (content_h < 40 * sc) content_h = 40 * sc;
-
-    kbit_vbox_begin(ui, "content", 0, content_h, 14, 10);
+    kbit_body_begin(ui, "content", 26, 14, 10);
 
     if (d->active_tab == 0) {
         kbit_split_begin(ui, "main_split", false, 0.52f, 12);
@@ -115,7 +119,7 @@ static void draw_demo(kbit_ui_t *ui, void *ud) {
         kbit_label(ui, "sec_controls", "CONTROLS & INPUTS", ui->theme.text_sec);
         kbit_divider(ui);
 
-        kbit_hbox_begin(ui, "btn_row", 0, 28 * sc, 0, 8);
+        kbit_row_begin(ui, "btn_row", 28, 8);
         if (kbit_button(ui, "btn_primary", "Trigger Toast", KBIT_BTN_PRIMARY)) {
             d->clicks++;
             char tmsg[64];
@@ -126,27 +130,31 @@ static void draw_demo(kbit_ui_t *ui, void *ud) {
             d->gain = 0.65f;
             d->concurrency = 3;
             d->quality_pill = 0;
+            d->sort_mode = 0;
             d->search[0] = '\0';
         }
         kbit_button(ui, "btn_disabled", "Disabled", KBIT_BTN_DISABLED);
-        kbit_hbox_end(ui);
+        kbit_row_end(ui);
 
         kbit_toggle(ui, "tog_tor", "Route traffic through Tor", &d->enable_tor);
         kbit_checkbox(ui, "chk_strict", "Fail-closed strict privacy", &d->strict_privacy);
         kbit_checkbox(ui, "chk_route", "Auto-route by extension", &d->auto_route);
 
-        kbit_hbox_begin(ui, "radio_row", 0, 22 * sc, 0, 14);
+        kbit_row_begin(ui, "radio_row", 22, 14);
         kbit_radio(ui, "rad_auto", "Auto", &d->radio_mode, 0);
         kbit_radio(ui, "rad_media", "Media", &d->radio_mode, 1);
         kbit_radio(ui, "rad_file", "File", &d->radio_mode, 2);
-        kbit_hbox_end(ui);
+        kbit_row_end(ui);
 
         static const char *const quals[] = { "Best", "1080p", "720p", "Audio" };
         kbit_pills(ui, "qual_pills", quals, 4, &d->quality_pill);
 
+        static const char *const sorts[] = { "Newest", "Name", "Size" };
+        kbit_select(ui, "sel_sort", "Sort Order", sorts, 3, &d->sort_mode);
+
         bool submitted = false;
         kbit_text_input(ui, "txt_search", d->search, sizeof(d->search),
-                        "Type filter or URL and press Enter...", 280, &submitted);
+                        "Type filter or URL (Ctrl+U/W/A/C/V)...", 0, &submitted);
         if (submitted) {
             kbit_toast_show(ui, d->search[0] ? d->search : "Empty input submitted",
                             2500, ui->now_ms);
@@ -213,16 +221,14 @@ static void draw_demo(kbit_ui_t *ui, void *ud) {
         kbit_panel_begin(ui, "about_panel", 0, 0, 14, 8, ui->theme.panel_bg, ui->theme.hairline);
         kbit_label(ui, "about_title", "kbit - Ultra-Low-RAM Native Wayland UI Micro-Framework",
                    ui->theme.accent);
-        kbit_label(ui, "about_1", "- Pure C11, Threads=1, zero OpenGL/EGL/GTK/Qt/Cairo/Pango",
-                   ui->theme.text_pri);
-        kbit_label(ui, "about_2", "- Zero malloc per frame, 0.0% idle CPU, minimal RSS",
-                   ui->theme.text_pri);
-        kbit_label(ui, "about_3", "- Headless kbit_test harness, automatic layout linter & PNG writer",
-                   ui->theme.text_pri);
+        kbit_divider(ui);
+        kbit_kv_row(ui, "kv_lang", "Language", "Pure C11, Threads=1, zero -pthread", ui->theme.text_pri, false);
+        kbit_kv_row(ui, "kv_mem", "Memory", "Zero malloc/frame, ~6 MB RSS, 0 idle CPU", ui->theme.green, false);
+        kbit_kv_row(ui, "kv_test", "Testing", "Headless kbit_test, layout lint, PNG snap", ui->theme.text_pri, false);
         kbit_panel_end(ui);
     }
 
-    kbit_vbox_end(ui);
+    kbit_body_end(ui);
 
     kbit_statusbar_begin(ui, "statusbar", 26);
     char status[128];
@@ -231,6 +237,20 @@ static void draw_demo(kbit_ui_t *ui, void *ud) {
              d->list.selected_idx + 1);
     kbit_label(ui, "status_text", status, ui->theme.text_sec);
     kbit_statusbar_end(ui);
+
+    if (d->show_modal) {
+        kbit_modal_begin(ui, "demo_modal", "Modal Dialog", 360, 170);
+        kbit_label(ui, "modal_msg", "Background input is isolated while open.", ui->theme.text_pri);
+        kbit_label(ui, "modal_hint", "Press Escape or click Close to dismiss.", ui->theme.text_sec);
+        kbit_spacer_flex(ui, 30 * sc);
+        kbit_row_begin(ui, "modal_btns", 28, 8);
+        kbit_spacer_flex(ui, kbit_measure_button_w(ui, "Close"));
+        if (kbit_button(ui, "btn_modal_close", "Close", KBIT_BTN_PRIMARY)) {
+            d->show_modal = false;
+        }
+        kbit_row_end(ui);
+        kbit_modal_end(ui);
+    }
 }
 
 int main(void) {

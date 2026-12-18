@@ -1,6 +1,7 @@
 CC         ?= gcc
 AR         ?= ar
 PREFIX     ?= /usr/local
+BINDIR     ?= $(PREFIX)/bin
 LIBDIR     ?= $(PREFIX)/lib
 INCLUDEDIR ?= $(PREFIX)/include
 PKGCONFDIR ?= $(LIBDIR)/pkgconfig
@@ -151,12 +152,22 @@ install: libkbit.a kbit.pc
 	install -Dm644 include/kbit.h $(DESTDIR)$(INCLUDEDIR)/kbit.h
 	install -Dm644 include/kbit_wl.h $(DESTDIR)$(INCLUDEDIR)/kbit_wl.h
 	install -Dm644 kbit.pc $(DESTDIR)$(PKGCONFDIR)/kbit.pc
+	install -Dm755 tools/kbit-new.sh $(DESTDIR)$(BINDIR)/kbit-new
+	install -Dm755 tools/kbit-verify.sh $(DESTDIR)$(BINDIR)/kbit-verify
+	@if [ -z "$(DESTDIR)" ] && [ -d /usr/lib/pkgconfig ] && [ "$(PKGCONFDIR)" != "/usr/lib/pkgconfig" ]; then \
+		ln -sf "$(PKGCONFDIR)/kbit.pc" /usr/lib/pkgconfig/kbit.pc; \
+	fi
 
 uninstall:
 	rm -f $(DESTDIR)$(LIBDIR)/libkbit.a \
 	      $(DESTDIR)$(INCLUDEDIR)/kbit.h \
 	      $(DESTDIR)$(INCLUDEDIR)/kbit_wl.h \
-	      $(DESTDIR)$(PKGCONFDIR)/kbit.pc
+	      $(DESTDIR)$(PKGCONFDIR)/kbit.pc \
+	      $(DESTDIR)$(BINDIR)/kbit-new \
+	      $(DESTDIR)$(BINDIR)/kbit-verify
+	@if [ -z "$(DESTDIR)" ] && [ -L /usr/lib/pkgconfig/kbit.pc ]; then \
+		rm -f /usr/lib/pkgconfig/kbit.pc; \
+	fi
 
 clean:
 	rm -rf build libkbit.a kbit.pc examples/counter examples/demo

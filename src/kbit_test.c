@@ -156,6 +156,18 @@ bool kbit_test_init(kbit_test_t *t, int w, int h, int scale) {
     return true;
 }
 
+bool kbit_test_resize(kbit_test_t *t, int w, int h, int scale) {
+    if (!t || w <= 0 || h <= 0 || w > 16384 || h > 16384) return false;
+    uint32_t *npx = calloc((size_t)w * (size_t)h, sizeof(uint32_t));
+    if (!npx) return false;
+    free(t->px);
+    t->px = npx;
+    t->w = w;
+    t->h = h;
+    t->scale = kbit_font_clamp_scale(scale);
+    return true;
+}
+
 void kbit_test_free(kbit_test_t *t) {
     if (!t) return;
     free(t->px);
@@ -195,6 +207,9 @@ static const char *widget_kind_name(kbit_widget_kind_t k) {
         case KBIT_W_DIVIDER:     return "divider";
         case KBIT_W_TOAST:       return "toast";
         case KBIT_W_CUSTOM:      return "custom";
+        case KBIT_W_KV_ROW:      return "kv_row";
+        case KBIT_W_SELECT:      return "select";
+        case KBIT_W_MODAL:       return "modal";
         default:                 return "unknown";
     }
 }
@@ -248,9 +263,9 @@ size_t kbit_test_tree_json(const kbit_ui_t *ui, char *buf, size_t cap) {
         json_append(buf, cap, &pos, ",\"value\":");
         json_append_escaped(buf, cap, &pos, n->value);
         snprintf(tmp, sizeof(tmp),
-                 ",\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,"
+                 ",\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"layer\":%d,"
                  "\"interactive\":%s,\"hovered\":%s,\"focused\":%s,\"active\":%s}",
-                 n->rect.x, n->rect.y, n->rect.w, n->rect.h,
+                 n->rect.x, n->rect.y, n->rect.w, n->rect.h, n->layer,
                  n->interactive ? "true" : "false",
                  n->hovered ? "true" : "false",
                  n->focused ? "true" : "false",
@@ -404,7 +419,7 @@ int kbit_test_lint(const kbit_ui_t *ui, kbit_lint_issue_t *out, int max_issues) 
                      a->rect.x, a->rect.y, a->rect.w, a->rect.h, vw, vh);
             record_issue(out, max_issues, &issues, KBIT_LINT_OOB, a->id, NULL, msg);
         } else if (a->parent_idx >= 0 && a->parent_idx < ui->node_count &&
-                   a->kind != KBIT_W_TOAST) {
+                   a->kind != KBIT_W_TOAST && a->kind != KBIT_W_MODAL) {
             const kbit_node_t *p = &ui->nodes[a->parent_idx];
             if (a->rect.x < p->rect.x || a->rect.y < p->rect.y ||
                 a->rect.x + a->rect.w > p->rect.x + p->rect.w ||
@@ -432,6 +447,7 @@ int kbit_test_lint(const kbit_ui_t *ui, kbit_lint_issue_t *out, int max_issues) 
                 record_issue(out, max_issues, &issues, KBIT_LINT_DUP_ID,
                              a->id, b->id, "duplicate interactive widget id");
             }
+            if (a->layer != b->layer) continue;
             if (is_ancestor(ui, i, j) || is_ancestor(ui, j, i)) continue;
             kbit_rect_t inter = kbit_rect_intersect(a->rect, b->rect);
             if (inter.w > 0 && inter.h > 0) {

@@ -132,6 +132,7 @@ void kbit_wl_start_resize(kbit_wl_t *wl, kbit_resize_edge_t edge);
 void kbit_wl_set_cursor(kbit_wl_t *wl, kbit_cursor_t cursor);
 bool kbit_wl_clipboard_read(kbit_wl_t *wl, char *buf, size_t cap,
                             size_t *out_len);
+bool kbit_wl_clipboard_write(kbit_wl_t *wl, const char *utf8);
 bool kbit_wl_export_toplevel(kbit_wl_t *wl, char *out, size_t out_sz);
 void kbit_wl_unexport_toplevel(kbit_wl_t *wl);
 

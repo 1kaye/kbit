@@ -78,11 +78,20 @@ static void inspect_close(kbit_loop_t *loop) {
 static void write_all_fd(int fd, const char *data, size_t len) {
     size_t off = 0;
     while (off < len) {
-        ssize_t n = write(fd, data + off, len - off);
+        ssize_t n = send(fd, data + off, len - off, MSG_NOSIGNAL);
         if (n > 0) off += (size_t)n;
         else if (n < 0 && errno == EINTR) continue;
         else break;
     }
+}
+
+static void inspect_dummy_frame(kbit_loop_t *loop) {
+    if (!loop->ui || !loop->draw_cb) return;
+    kbit_canvas_t dummy = loop->ui->canvas;
+    dummy.px = NULL;
+    kbit_ui_begin(loop->ui, dummy, kbit_now_ms());
+    loop->draw_cb(loop->ui, loop->draw_user);
+    kbit_ui_end(loop->ui);
 }
 
 static void handle_inspect_client(kbit_loop_t *loop, int cfd) {
@@ -103,6 +112,20 @@ static void handle_inspect_client(kbit_loop_t *loop, int cfd) {
             write_all_fd(cfd, jbuf, jlen);
             free(jbuf);
         }
+    } else if (strcmp(cmd, "LINT") == 0 && loop->ui) {
+        kbit_lint_issue_t issues[32];
+        int total = kbit_test_lint(loop->ui, issues, 32);
+        char out[8192];
+        size_t pos = (size_t)snprintf(out, sizeof(out), "{\"count\":%d,\"issues\":[", total);
+        int show = total < 32 ? total : 32;
+        for (int i = 0; i < show && pos + 64 < sizeof(out); i++) {
+            pos += (size_t)snprintf(out + pos, sizeof(out) - pos,
+                                    "%s{\"kind\":%d,\"a\":\"%s\",\"b\":\"%s\",\"detail\":\"%s\"}",
+                                    i > 0 ? "," : "", (int)issues[i].kind,
+                                    issues[i].id_a, issues[i].id_b, issues[i].detail);
+        }
+        pos += (size_t)snprintf(out + pos, sizeof(out) - pos, "]}\n");
+        write_all_fd(cfd, out, pos < sizeof(out) ? pos : sizeof(out) - 1);
     } else if (strncmp(cmd, "CLICK ", 6) == 0 && loop->ui) {
         const char *arg = cmd + 6;
         int x = 0, y = 0;
@@ -120,18 +143,37 @@ static void handle_inspect_client(kbit_loop_t *loop, int cfd) {
         if (ok) {
             kbit_ui_mouse_move(loop->ui, x, y);
             kbit_ui_mouse_button(loop->ui, x, y, KBIT_BTN_LEFT, true);
-            if (loop->draw_cb) {
-                kbit_canvas_t dummy = loop->ui->canvas;
-                dummy.px = NULL;
-                kbit_ui_begin(loop->ui, dummy, kbit_now_ms());
-                loop->draw_cb(loop->ui, loop->draw_user);
-                kbit_ui_end(loop->ui);
-            }
+            inspect_dummy_frame(loop);
             kbit_ui_mouse_button(loop->ui, x, y, KBIT_BTN_LEFT, false);
             loop->dirty = true;
             write_all_fd(cfd, "OK\n", 3);
         } else {
             write_all_fd(cfd, "ERR not_found\n", 14);
+        }
+    } else if (strncmp(cmd, "SCROLL ", 7) == 0 && loop->ui) {
+        const char *arg = cmd + 7;
+        int x = 0, y = 0;
+        double delta = 0.0;
+        char idbuf[KBIT_UI_ID_MAX];
+        bool ok = false;
+        if (sscanf(arg, "%d %d %lf", &x, &y, &delta) == 3) {
+            ok = true;
+        } else if (sscanf(arg, "%63s %lf", idbuf, &delta) == 2) {
+            const kbit_node_t *node = kbit_ui_find_node(loop->ui, idbuf);
+            if (node) {
+                x = node->rect.x + node->rect.w / 2;
+                y = node->rect.y + node->rect.h / 2;
+                ok = true;
+            }
+        }
+        if (ok) {
+            kbit_ui_mouse_move(loop->ui, x, y);
+            kbit_ui_scroll(loop->ui, delta);
+            inspect_dummy_frame(loop);
+            loop->dirty = true;
+            write_all_fd(cfd, "OK\n", 3);
+        } else {
+            write_all_fd(cfd, "ERR bad_scroll\n", 15);
         }
     } else if (strncmp(cmd, "KEY ", 4) == 0 && loop->ui) {
         unsigned int sym = 0, mods = 0;
@@ -143,7 +185,19 @@ static void handle_inspect_client(kbit_loop_t *loop, int cfd) {
             write_all_fd(cfd, "ERR bad_key\n", 12);
         }
     } else if (strncmp(cmd, "TYPE ", 5) == 0 && loop->ui) {
-        kbit_ui_key(loop->ui, 0, 0, cmd + 5);
+        const char *p = cmd + 5;
+        while (*p) {
+            const char *start = p;
+            uint32_t cp = kbit_utf8_next(&p);
+            if (cp == 0) break;
+            size_t clen = (size_t)(p - start);
+            char ch[8];
+            if (clen >= sizeof(ch)) continue;
+            memcpy(ch, start, clen);
+            ch[clen] = '\0';
+            kbit_ui_key(loop->ui, cp, 0, ch);
+            inspect_dummy_frame(loop);
+        }
         loop->dirty = true;
         write_all_fd(cfd, "OK\n", 3);
     } else if (strncmp(cmd, "SNAP ", 5) == 0 && loop->ui && loop->draw_cb) {
@@ -216,6 +270,10 @@ void kbit_loop_unwatch_fd(kbit_loop_t *loop, int fd) {
     }
 }
 
+void kbit_loop_clear_fds(kbit_loop_t *loop) {
+    if (loop) loop->fd_count = 0;
+}
+
 int kbit_loop_add_timer(kbit_loop_t *loop, int64_t delay_ms, int64_t interval_ms,
                         kbit_timer_cb cb, void *user) {
     if (!loop || !cb || delay_ms < 0) return -1;
@@ -252,11 +310,36 @@ void kbit_loop_set_sigchld(kbit_loop_t *loop, kbit_sigchld_cb cb, void *user) {
     loop->sigchld_user = user;
 }
 
+static bool wl_clip_read_bridge(void *user, char *buf, size_t cap, size_t *out_len) {
+    return kbit_wl_clipboard_read((kbit_wl_t *)user, buf, cap, out_len);
+}
+
+static bool wl_clip_write_bridge(void *user, const char *utf8) {
+    return kbit_wl_clipboard_write((kbit_wl_t *)user, utf8);
+}
+
 void kbit_loop_set_ui(kbit_loop_t *loop, kbit_ui_t *ui, kbit_draw_cb draw_cb, void *draw_user) {
     if (!loop) return;
     loop->ui = ui;
     loop->draw_cb = draw_cb;
     loop->draw_user = draw_user;
+    if (ui && loop->wl && !ui->clip_read_cb && !ui->clip_write_cb) {
+        kbit_ui_set_clipboard(ui, wl_clip_read_bridge, wl_clip_write_bridge, loop->wl);
+    }
+}
+
+void kbit_ui_handle_csd(kbit_ui_t *ui, kbit_wl_t *wl, kbit_loop_t *loop, const char *title) {
+    if (!ui || !wl || !kbit_wl_uses_csd(wl)) return;
+    kbit_csd_action_t act = kbit_csd_titlebar(ui, title ? title : "", kbit_wl_is_maximized(wl));
+    if (act == KBIT_CSD_CLOSE) {
+        if (loop) kbit_loop_quit(loop);
+    } else if (act == KBIT_CSD_MAXIMIZE) {
+        kbit_wl_toggle_maximize(wl);
+    } else if (act == KBIT_CSD_MINIMIZE) {
+        kbit_wl_minimize(wl);
+    } else if (act == KBIT_CSD_MOVE) {
+        kbit_wl_start_move(wl);
+    }
 }
 
 void kbit_loop_mark_dirty(kbit_loop_t *loop) {
@@ -451,7 +534,7 @@ int kbit_loop_run(kbit_loop_t *loop) {
     g_quit_flag = 0;
     g_sigchld_flag = 0;
 
-    struct sigaction sa_term, sa_chld, old_term, old_int, old_chld;
+    struct sigaction sa_term, sa_chld, sa_pipe, old_term, old_int, old_chld, old_pipe;
     memset(&sa_term, 0, sizeof(sa_term));
     sa_term.sa_handler = on_term_sig;
     sigemptyset(&sa_term.sa_mask);
@@ -463,6 +546,11 @@ int kbit_loop_run(kbit_loop_t *loop) {
     sigemptyset(&sa_chld.sa_mask);
     sa_chld.sa_flags = SA_NOCLDSTOP;
     sigaction(SIGCHLD, &sa_chld, &old_chld);
+
+    memset(&sa_pipe, 0, sizeof(sa_pipe));
+    sa_pipe.sa_handler = SIG_IGN;
+    sigemptyset(&sa_pipe.sa_mask);
+    sigaction(SIGPIPE, &sa_pipe, &old_pipe);
 
     int rc = 0;
     while (loop->running && !g_quit_flag) {
@@ -477,5 +565,6 @@ int kbit_loop_run(kbit_loop_t *loop) {
     sigaction(SIGTERM, &old_term, NULL);
     sigaction(SIGINT, &old_int, NULL);
     sigaction(SIGCHLD, &old_chld, NULL);
+    sigaction(SIGPIPE, &old_pipe, NULL);
     return rc;
 }
