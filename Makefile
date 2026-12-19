@@ -26,14 +26,20 @@ PROTOS := \
 	$(PROTO_DIR)/fractional-scale-v1-client-protocol.c \
 	$(PROTO_DIR)/tablet-unstable-v2-client-protocol.c \
 	$(PROTO_DIR)/cursor-shape-v1-client-protocol.c \
-	$(PROTO_DIR)/xdg-foreign-unstable-v2-client-protocol.c
+	$(PROTO_DIR)/xdg-foreign-unstable-v2-client-protocol.c \
+	$(PROTO_DIR)/primary-selection-unstable-v1-client-protocol.c
 
 PROTO_HDRS := $(PROTOS:.c=.h)
 
 CORE_SRCS := \
 	src/kbit_font.c \
 	src/kbit_draw.c \
-	src/kbit_ui.c \
+	src/kbit_ui_core.c \
+	src/kbit_ui_layout.c \
+	src/kbit_ui_widgets.c \
+	src/kbit_ui_text.c \
+	src/kbit_ui_scroll.c \
+	src/kbit_ui_overlay.c \
 	src/kbit_proc.c \
 	src/kbit_picker.c \
 	src/kbit_ipc.c \
@@ -103,6 +109,14 @@ $(PROTO_DIR)/xdg-foreign-unstable-v2-client-protocol.h: $(WL_PROTO)/unstable/xdg
 	wayland-scanner client-header $< $@
 
 $(PROTO_DIR)/xdg-foreign-unstable-v2-client-protocol.c: $(WL_PROTO)/unstable/xdg-foreign/xdg-foreign-unstable-v2.xml
+	@mkdir -p $(PROTO_DIR)
+	wayland-scanner private-code $< $@
+
+$(PROTO_DIR)/primary-selection-unstable-v1-client-protocol.h: $(WL_PROTO)/unstable/primary-selection/primary-selection-unstable-v1.xml
+	@mkdir -p $(PROTO_DIR)
+	wayland-scanner client-header $< $@
+
+$(PROTO_DIR)/primary-selection-unstable-v1-client-protocol.c: $(WL_PROTO)/unstable/primary-selection/primary-selection-unstable-v1.xml
 	@mkdir -p $(PROTO_DIR)
 	wayland-scanner private-code $< $@
 

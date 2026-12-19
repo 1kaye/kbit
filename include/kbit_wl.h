@@ -28,7 +28,12 @@ typedef enum {
     KBIT_CURSOR_EW_RESIZE,
     KBIT_CURSOR_NS_RESIZE,
     KBIT_CURSOR_NWSE_RESIZE,
-    KBIT_CURSOR_NESW_RESIZE
+    KBIT_CURSOR_NESW_RESIZE,
+    KBIT_CURSOR_GRAB,
+    KBIT_CURSOR_COL_RESIZE,
+    KBIT_CURSOR_ROW_RESIZE,
+    KBIT_CURSOR_CROSSHAIR,
+    KBIT_CURSOR_NOT_ALLOWED
 } kbit_cursor_t;
 
 typedef enum {
@@ -69,9 +74,13 @@ typedef struct {
     void (*on_pointer_move)(void *ud, int px, int py);
     void (*on_pointer_button)(void *ud, int px, int py,
                               uint32_t button, bool pressed);
+    void (*on_pointer_button_time)(void *ud, int px, int py,
+                                   uint32_t button, bool pressed, uint32_t time_ms);
     void (*on_pointer_leave)(void *ud);
     void (*on_pointer_drag)(void *ud, double dx_phys, double dy_phys);
     void (*on_scroll)(void *ud, double delta_y, double px, double py);
+    void (*on_scroll_xy)(void *ud, double delta_x, double delta_y,
+                         double px, double py);
     void (*on_resize)(void *ud, int phys_w, int phys_h,
                       int scale_120, int ui_scale);
     void (*on_drop)(void *ud, const char *data, size_t len);
@@ -133,6 +142,9 @@ void kbit_wl_set_cursor(kbit_wl_t *wl, kbit_cursor_t cursor);
 bool kbit_wl_clipboard_read(kbit_wl_t *wl, char *buf, size_t cap,
                             size_t *out_len);
 bool kbit_wl_clipboard_write(kbit_wl_t *wl, const char *utf8);
+bool kbit_wl_primary_read(kbit_wl_t *wl, char *buf, size_t cap,
+                          size_t *out_len);
+bool kbit_wl_primary_write(kbit_wl_t *wl, const char *utf8);
 bool kbit_wl_export_toplevel(kbit_wl_t *wl, char *out, size_t out_sz);
 void kbit_wl_unexport_toplevel(kbit_wl_t *wl);
 
