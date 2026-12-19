@@ -1193,7 +1193,9 @@ bool kbit_accordion_begin(kbit_ui_t *ui, const char *id, const char *title, bool
     lay->cur_x = body.x + body_pad;
     lay->cur_y = body.y + body_pad;
     lay->dir = 0;
-    lay->node_idx = nidx;
+    /* Keep parent_idx pointing at the enclosing container so layout lint checks
+     * expanded body children against the panel rather than the header bar rect. */
+    lay->node_idx = parent ? parent->node_idx : -1;
     return true;
 }
 

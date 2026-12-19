@@ -240,6 +240,163 @@ static void prop_png_dimensions(void) {
     }
 }
 
+/* 8. Font wrap & x/byte inverse properties over arbitrary UTF-8 and widths */
+static void prop_font_wrap_and_metrics(void) {
+    for (int tc = 0; tc < 1500; tc++) {
+        char buf[97];
+        int len = rng_range(0, 96);
+        for (int i = 0; i < len; i++) {
+            int r = rng_range(0, 9);
+            if (r == 0) buf[i] = '\n';
+            else if (r == 1) buf[i] = '\r';
+            else if (r == 2) buf[i] = ' ';
+            else if (r == 3) buf[i] = '\t';
+            else if (r < 7) buf[i] = (char)rng_range('a', 'z');
+            else buf[i] = (char)rng_range(1, 255);
+        }
+        buf[len] = '\0';
+        int scale = rng_range(0, 6);
+        int max_w = rng_range(-4, 160);
+
+        size_t off = 0;
+        int iters = 0;
+        while (off < (size_t)len) {
+            size_t before = off;
+            size_t llen = 0;
+            bool ok = kbit_font_wrap_next(buf, (size_t)len, max_w, scale, &off, &llen);
+            assert(ok);
+            assert(off > before);
+            assert(off <= (size_t)len);
+            assert(before + llen <= off);
+            iters++;
+            assert(iters <= len + 2);
+        }
+        size_t dummy = 0;
+        assert(!kbit_font_wrap_next(buf, (size_t)len, max_w, scale, &off, &dummy));
+
+        int total_w = kbit_font_text_width(buf, scale);
+        int b0 = kbit_font_byte_for_x(buf, -100, scale);
+        int b1 = kbit_font_byte_for_x(buf, total_w + 100, scale);
+        assert(b0 == 0 && b1 == len);
+        int rx = rng_range(0, total_w + 20);
+        int bp = kbit_font_byte_for_x(buf, rx, scale);
+        assert(bp >= 0 && bp <= len);
+        int x_rt = kbit_font_x_for_byte(buf, bp, scale);
+        assert(x_rt >= 0 && x_rt <= total_w);
+    }
+}
+
+/* 9. Extended v0.3 interactive widget fuzz (split, text_view, table, stepper, chip, dropdown, canvas) */
+typedef struct {
+    float split_r;
+    int   step_v;
+    bool  chip_sel;
+    bool  chip_rem;
+    bool  acc_open;
+    bool  dd_open;
+    int   dd_idx;
+    bool  pop_open;
+    char  inp[48];
+    int   tv_scroll;
+    int   tbl_scroll;
+    kbit_table_col_t cols[2];
+    kbit_table_sort_t sort;
+} fuzz_v3_t;
+
+static void draw_fuzz_v3(kbit_ui_t *ui, void *ud) {
+    fuzz_v3_t *s = ud;
+    kbit_split_begin_drag(ui, "sp", false, &s->split_r, 0.2f, 0.8f, 6);
+    kbit_vbox_begin(ui, "l", 0, 0, 4, 4);
+    kbit_stepper_i(ui, "st", "N", &s->step_v, -10, 10, 2);
+    kbit_chip(ui, "ch", "Tag", s->chip_sel, true, &s->chip_rem);
+    if (kbit_accordion_begin(ui, "ac", "Acc", &s->acc_open)) {
+        kbit_label_selectable(ui, "ls", "Selectable UTF-8", ui->theme.text_pri);
+        kbit_accordion_end(ui);
+    }
+    kbit_text_input_opts_t opts = { .placeholder = "ph", .locked_suffix = ".md" };
+    kbit_text_input_ex(ui, "tx", s->inp, sizeof(s->inp), 120, &opts);
+    static const char *const dd_o[] = { "A", "B", "C" };
+    kbit_dropdown(ui, "dd", "D", dd_o, 3, &s->dd_idx, &s->dd_open);
+    if (kbit_button(ui, "bp", "P", KBIT_BTN_NORMAL)) s->pop_open = !s->pop_open;
+    const kbit_node_t *bp = kbit_ui_find_node(ui, "bp");
+    kbit_rect_t bpr = bp ? bp->rect : (kbit_rect_t){ 0, 0, 0, 0 };
+    kbit_vbox_end(ui);
+
+    kbit_split_next(ui);
+    kbit_vbox_begin(ui, "r", 0, 0, 4, 4);
+    kbit_text_view(ui, "tv", "One two three\nfour five six\nseven eight nine\n", 50, &s->tv_scroll);
+    kbit_table_t tbl;
+    if (kbit_table_begin(ui, "tb", &tbl, s->cols, 2, &s->tbl_scroll, 200, &s->sort, 80)) {
+        for (int i = 0; i < 8; i++) {
+            bool clk = false;
+            if (kbit_table_row_begin(ui, &tbl, i, 20, false, &clk)) {
+                kbit_table_row_end(ui, &tbl);
+            }
+        }
+        kbit_table_end(ui, &tbl);
+    }
+    kbit_canvas_state_t cs;
+    if (kbit_canvas_begin(ui, "cv", 0, 0, &cs)) {
+        kbit_canvas_end(ui);
+    }
+    kbit_vbox_end(ui);
+    kbit_split_end(ui);
+
+    if (kbit_popover_begin(ui, "pp", bpr, 100, 50, &s->pop_open)) {
+        kbit_label(ui, "pl", "Pop", ui->theme.text_pri);
+        kbit_popover_end(ui);
+    }
+}
+
+static void prop_ui_v3_fuzz(void) {
+    kbit_test_t t;
+    assert(kbit_test_init(&t, 420, 300, 1));
+    fuzz_v3_t s;
+    memset(&s, 0, sizeof(s));
+    s.split_r = 0.5f;
+    s.cols[0] = (kbit_table_col_t){ "A", 60.0f, 30.0f, true, true };
+    s.cols[1] = (kbit_table_col_t){ "B", 0.0f, 20.0f, false, true };
+    kbit_test_frame(&t, draw_fuzz_v3, &s);
+
+    for (int step = 0; step < 500; step++) {
+        t.now_ms += rng_range(0, 120);
+        int act = rng_range(0, 6);
+        if (act == 0) {
+            (void)kbit_ui_mouse_move(&t.ui, rng_range(-10, 430), rng_range(-10, 310));
+        } else if (act == 1) {
+            static const uint32_t btns[] = { KBIT_BTN_LEFT, KBIT_BTN_RIGHT, KBIT_BTN_MIDDLE };
+            kbit_ui_mouse_button_time(&t.ui, rng_range(0, 420), rng_range(0, 300),
+                                      btns[rng_next() % 3], (rng_next() & 1u) != 0,
+                                      (uint32_t)t.now_ms);
+        } else if (act == 2) {
+            kbit_ui_scroll_xy(&t.ui, (double)rng_range(-3, 3), (double)rng_range(-3, 3));
+        } else if (act == 3) {
+            static const uint32_t keys[] = {
+                KBIT_KEY_TAB, KBIT_KEY_RETURN, KBIT_KEY_SPACE, KBIT_KEY_BACKSPACE,
+                KBIT_KEY_DELETE, KBIT_KEY_LEFT, KBIT_KEY_RIGHT, KBIT_KEY_UP,
+                KBIT_KEY_DOWN, KBIT_KEY_HOME, KBIT_KEY_END, KBIT_KEY_ESCAPE
+            };
+            kbit_ui_key(&t.ui, keys[rng_next() % (sizeof(keys) / sizeof(keys[0]))],
+                        (uint32_t)(rng_next() & 3u), "");
+        } else if (act == 4) {
+            char ch[2] = { (char)rng_range(0x20, 0x7E), '\0' };
+            kbit_ui_key(&t.ui, (uint32_t)ch[0], (rng_next() & 3u) == 0 ? KBIT_MOD_CTRL : 0, ch);
+        } else if (act == 5) {
+            kbit_ui_mouse_leave(&t.ui);
+        } else {
+            (void)kbit_ui_shortcut(&t.ui, 's', KBIT_MOD_CTRL);
+        }
+        kbit_test_frame(&t, draw_fuzz_v3, &s);
+        assert(isfinite(s.split_r) && s.split_r >= 0.2f && s.split_r <= 0.8f);
+        assert(s.step_v >= -10 && s.step_v <= 10);
+        assert(s.dd_idx >= 0 && s.dd_idx < 3);
+        assert(s.tv_scroll >= 0 && s.tbl_scroll >= 0);
+        assert(s.cols[0].width >= 30.0f);
+        assert(strlen(s.inp) < sizeof(s.inp));
+    }
+    kbit_test_free(&t);
+}
+
 int main(void) {
     printf("Running kbit property & fuzz suites (seed=0x5EED1234CAFEBABE):\n");
     prop_utf8_fuzz();      printf("  [PASS] prop_utf8_fuzz (2000 cases)\n");
@@ -249,6 +406,8 @@ int main(void) {
     prop_picker_uri_fuzz();printf("  [PASS] prop_picker_uri_fuzz (2000 cases)\n");
     prop_ui_fuzz();        printf("  [PASS] prop_ui_fuzz (600 steps)\n");
     prop_png_dimensions(); printf("  [PASS] prop_png_dimensions (4 sizes, multi-block)\n");
-    printf("All 7 kbit property suites passed (0 [XFAIL]).\n");
+    prop_font_wrap_and_metrics(); printf("  [PASS] prop_font_wrap_and_metrics (1500 cases)\n");
+    prop_ui_v3_fuzz();     printf("  [PASS] prop_ui_v3_fuzz (500 steps)\n");
+    printf("All 9 kbit property suites passed (0 [XFAIL]).\n");
     return 0;
 }

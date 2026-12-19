@@ -24,13 +24,14 @@ static void on_key(void *ud, uint32_t sym, uint32_t utf32, uint32_t mods, const 
 
 static void on_move(void *ud, int x, int y) {
     app_t *a = ud;
-    kbit_ui_mouse_move(&a->ui, x, y);
-    kbit_loop_mark_dirty(&a->loop);
+    if (kbit_ui_mouse_move(&a->ui, x, y)) {
+        kbit_loop_mark_dirty(&a->loop);
+    }
 }
 
-static void on_button(void *ud, int x, int y, uint32_t btn, bool pressed) {
+static void on_button_time(void *ud, int x, int y, uint32_t btn, bool pressed, uint32_t time_ms) {
     app_t *a = ud;
-    kbit_ui_mouse_button(&a->ui, x, y, btn, pressed);
+    kbit_ui_mouse_button_time(&a->ui, x, y, btn, pressed, time_ms);
     kbit_loop_mark_dirty(&a->loop);
 }
 
@@ -100,7 +101,7 @@ int main(void) {
     kbit_wl_callbacks_t cbs = {
         .on_key = on_key,
         .on_pointer_move = on_move,
-        .on_pointer_button = on_button,
+        .on_pointer_button_time = on_button_time,
         .on_pointer_leave = on_leave,
         .on_resize = on_resize,
         .on_close = on_close,

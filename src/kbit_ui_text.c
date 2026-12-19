@@ -1109,8 +1109,9 @@ bool kbit_text_view(kbit_ui_t *ui, const char *id, const char *text,
         ui->wants_redraw = true;
     }
 
-    /* Text click / drag-select */
-    bool text_hov = !sb_hov && !sb_drag && kbit_ui_hit_visible_layer(ui, text_rect, layer);
+    /* Text click / drag-select (include interior padding so edge clicks never dead-zone) */
+    kbit_rect_t text_hit = { r.x, r.y, r.w > sb_reserve ? (r.w - sb_reserve) : 0, r.h };
+    bool text_hov = !sb_hov && !sb_drag && kbit_ui_hit_visible_layer(ui, text_hit, layer);
     if (text_hov) {
         ui->cursor = KBIT_CURSOR_TEXT;
         if (ui->mouse_pressed) {

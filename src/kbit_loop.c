@@ -460,9 +460,7 @@ void kbit_loop_set_ui(kbit_loop_t *loop, kbit_ui_t *ui, kbit_draw_cb draw_cb, vo
         kbit_ui_set_clipboard(ui, wl_clip_read_bridge, wl_clip_write_bridge, loop->wl);
     }
     if (ui && loop->wl && !ui->primary_read_cb && !ui->primary_write_cb) {
-        ui->primary_read_cb = wl_primary_read_bridge;
-        ui->primary_write_cb = wl_primary_write_bridge;
-        ui->primary_user = loop->wl;
+        kbit_ui_set_primary_cb(ui, wl_primary_read_bridge, wl_primary_write_bridge, loop->wl);
     }
 }
 

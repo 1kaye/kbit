@@ -333,6 +333,7 @@ bool kbit_context_menu_begin(kbit_ui_t *ui, const char *id, bool *open,
     }
 
     if (fresh) {
+        ui->focus_id[0] = '\0';
         g_ctx.kb_idx = -1;
         g_ctx.last_item_count = 0;
         g_ctx.last_rect = (kbit_rect_t){ cur_ax, cur_ay, w, 0 };

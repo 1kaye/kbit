@@ -639,6 +639,624 @@ static void test_proc_spawn_and_kill(void) {
     assert(p.exited && p.pid < 0 && p.pipe_fd < 0);
 }
 
+/* ---- 7. v0.3 Font, Selection, Text View, Scroll, Table, Layout, Widgets, Overlays & Input ---- */
+
+static void test_font_metrics_and_wrap(void) {
+    /* UTF-8 byte<->x mapping and midpoint snapping */
+    const char *s = "A\xC2\xB7\xE2\x9C\x93Z"; /* bytes: A(0), ·(1..2), ✓(3..5), Z(6), end(7) */
+    assert(kbit_font_x_for_byte(s, 0, 1) == 0);
+    assert(kbit_font_x_for_byte(s, 1, 1) == KBIT_FONT_W);
+    assert(kbit_font_x_for_byte(s, 3, 1) == 2 * KBIT_FONT_W);
+    assert(kbit_font_x_for_byte(s, 6, 1) == 3 * KBIT_FONT_W);
+    assert(kbit_font_x_for_byte(s, 7, 1) == 4 * KBIT_FONT_W);
+    assert(kbit_font_x_for_byte(s, 99, 2) == 4 * KBIT_FONT_W * 2);
+    assert(kbit_font_x_for_byte(s, -5, 1) == 0);
+
+    /* Midpoint snapping at scale=2 (16px per glyph) */
+    assert(kbit_font_byte_for_x(s, -10, 2) == 0);
+    assert(kbit_font_byte_for_x(s, 7, 2) == 0);
+    assert(kbit_font_byte_for_x(s, 9, 2) == 1);   /* past mid of 'A' -> '·' at byte 1 */
+    assert(kbit_font_byte_for_x(s, 25, 2) == 3);  /* past mid of '·' -> '✓' at byte 3 */
+    assert(kbit_font_byte_for_x(s, 41, 2) == 6);  /* past mid of '✓' -> 'Z' at byte 6 */
+    assert(kbit_font_byte_for_x(s, 200, 2) == 7);
+
+    /* Wrap: hard line breaks (\n and \r\n) */
+    const char *hard = "hi\r\n\nthere";
+    size_t off = 0, llen = 0;
+    assert(kbit_font_wrap_next(hard, strlen(hard), 200, 1, &off, &llen));
+    assert(llen == 2 && strncmp(hard, "hi", llen) == 0);
+    size_t start1 = off;
+    assert(kbit_font_wrap_next(hard, strlen(hard), 200, 1, &off, &llen));
+    assert(llen == 0 && start1 == 4);
+    size_t start2 = off;
+    assert(kbit_font_wrap_next(hard, strlen(hard), 200, 1, &off, &llen));
+    assert(llen == 5 && strncmp(hard + start2, "there", llen) == 0);
+    assert(!kbit_font_wrap_next(hard, strlen(hard), 200, 1, &off, &llen));
+
+    /* Wrap: word break + long URL char-break fallback */
+    const char *url = "go https://example.com/averylongpath";
+    off = 0;
+    int max_w = 10 * KBIT_FONT_W;
+    int lines = 0;
+    while (off < strlen(url)) {
+        size_t before = off;
+        assert(kbit_font_wrap_next(url, strlen(url), max_w, 1, &off, &llen));
+        assert(off > before);
+        assert(llen <= 10);
+        lines++;
+        assert(lines < 16);
+    }
+    assert(lines >= 4);
+
+    /* Wrap: narrow max_w < glyph_w still makes strict forward progress over UTF-8 */
+    const char *u = "\xE2\x9C\x93\xC2\xB7!";
+    off = 0;
+    int steps = 0;
+    while (kbit_font_wrap_next(u, strlen(u), 1, 1, &off, &llen)) {
+        assert(llen >= 1);
+        steps++;
+        assert(steps <= 6);
+    }
+    assert(steps == 3);
+}
+
+typedef struct {
+    char buf[128];
+    char pw[64];
+    bool submitted;
+    const char *lbl;
+    const char *view_txt;
+    int view_scroll;
+} text_v3_t;
+
+static void draw_text_v3(kbit_ui_t *ui, void *ud) {
+    text_v3_t *s = ud;
+    kbit_vbox_begin(ui, "root", 0, 0, 10, 8);
+    kbit_text_input_opts_t opts = {
+        .placeholder = "filename",
+        .locked_suffix = ".png",
+        .out_submitted = &s->submitted,
+    };
+    kbit_text_input_ex(ui, "inp_suf", s->buf, sizeof(s->buf), 160, &opts);
+
+    kbit_text_input_opts_t pw_opts = {
+        .placeholder = "password",
+        .password = true,
+    };
+    kbit_text_input_ex(ui, "inp_pw", s->pw, sizeof(s->pw), 160, &pw_opts);
+
+    kbit_label_selectable(ui, "sel_lbl", s->lbl, ui->theme.text_pri);
+    kbit_text_view(ui, "tview", s->view_txt, 80, &s->view_scroll);
+    kbit_vbox_end(ui);
+}
+
+static void test_text_input_ex_label_and_view(void) {
+    kbit_test_t t;
+    assert(kbit_test_init(&t, 420, 320, 1));
+    mock_clip_t clip, prim;
+    memset(&clip, 0, sizeof(clip));
+    memset(&prim, 0, sizeof(prim));
+    kbit_ui_set_clipboard(&t.ui, mock_clip_read, mock_clip_write, &clip);
+    kbit_ui_set_primary_cb(&t.ui, mock_clip_read, mock_clip_write, &prim);
+
+    text_v3_t s;
+    memset(&s, 0, sizeof(s));
+    s.lbl = "hello world token";
+    s.view_txt =
+        "Line one has several words that should wrap nicely.\n"
+        "Line two is another line for selection.\n"
+        "Line three keeps scrolling.\n"
+        "Line four keeps scrolling.\n"
+        "Line five keeps scrolling.\n"
+        "Line six keeps scrolling.\n"
+        "Line seven at the end.\n";
+    kbit_test_frame(&t, draw_text_v3, &s);
+
+    /* Focus inp_suf and type a long string that scrolls horizontally */
+    assert(kbit_test_click(&t, "inp_suf", draw_text_v3, &s));
+    kbit_test_type(&t, "0123456789abcdefghijklmnopqrstuvwxyz", draw_text_v3, &s);
+    assert(strcmp(s.buf, "0123456789abcdefghijklmnopqrstuvwxyz") == 0);
+    assert(t.ui.text_scroll_x > 0);
+
+    /* Ctrl+C with empty selection copies full buffer (compat behavior) */
+    kbit_test_key(&t, 'c', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strcmp(clip.clip, s.buf) == 0);
+
+    /* Select last 3 chars via Shift+Left and verify Ctrl+C copies slice only */
+    kbit_test_key(&t, KBIT_KEY_LEFT, KBIT_MOD_SHIFT, draw_text_v3, &s);
+    kbit_test_key(&t, KBIT_KEY_LEFT, KBIT_MOD_SHIFT, draw_text_v3, &s);
+    kbit_test_key(&t, KBIT_KEY_LEFT, KBIT_MOD_SHIFT, draw_text_v3, &s);
+    kbit_test_key(&t, 'c', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strcmp(clip.clip, "xyz") == 0);
+
+    /* Ctrl+X cuts selection */
+    kbit_test_key(&t, 'x', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strcmp(clip.clip, "xyz") == 0);
+    assert(strcmp(s.buf, "0123456789abcdefghijklmnopqrstuvw") == 0);
+
+    /* Ctrl+U clears, middle-click pastes primary */
+    kbit_test_key(&t, 'u', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strcmp(s.buf, "") == 0);
+    snprintf(prim.clip, sizeof(prim.clip), "shot");
+    const kbit_node_t *inp = kbit_test_find(&t, "inp_suf");
+    assert(inp != NULL);
+    kbit_test_mclick_xy(&t, inp->rect.x + 12, inp->rect.y + inp->rect.h / 2, draw_text_v3, &s);
+    assert(strcmp(s.buf, "shot") == 0);
+
+    /* Double-click selects word, Ctrl+W/drag-select, triple-click selects all */
+    kbit_test_type(&t, " two", draw_text_v3, &s);
+    assert(strcmp(s.buf, "shot two") == 0);
+    kbit_test_dblclick_xy(&t, inp->rect.x + 8 + 1 * KBIT_FONT_W,
+                          inp->rect.y + inp->rect.h / 2, draw_text_v3, &s);
+    kbit_test_key(&t, 'c', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strcmp(clip.clip, "shot") == 0);
+
+    kbit_test_tripleclick_xy(&t, inp->rect.x + 8 + 1 * KBIT_FONT_W,
+                             inp->rect.y + inp->rect.h / 2, draw_text_v3, &s);
+    kbit_test_key(&t, 'c', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strcmp(clip.clip, "shot two") == 0);
+
+    /* Drag-to-select pixel slice ("hot ") */
+    kbit_test_drag_xy(&t, inp->rect.x + 8 + 1 * KBIT_FONT_W, inp->rect.y + inp->rect.h / 2,
+                      inp->rect.x + 8 + 5 * KBIT_FONT_W, inp->rect.y + inp->rect.h / 2,
+                      4, draw_text_v3, &s);
+    kbit_test_key(&t, 'c', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strcmp(clip.clip, "hot ") == 0);
+
+    /* Password masking: node value and Ctrl+C/Ctrl+X suppressed */
+    assert(kbit_test_click(&t, "inp_pw", draw_text_v3, &s));
+    kbit_test_type(&t, "secret", draw_text_v3, &s);
+    assert(strcmp(s.pw, "secret") == 0);
+    const kbit_node_t *pw_node = kbit_test_find(&t, "inp_pw");
+    assert(pw_node != NULL && strstr(pw_node->value, "secret") == NULL);
+    snprintf(clip.clip, sizeof(clip.clip), "UNCHANGED");
+    kbit_test_key(&t, 'a', KBIT_MOD_CTRL, draw_text_v3, &s);
+    kbit_test_key(&t, 'c', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strcmp(clip.clip, "UNCHANGED") == 0);
+    kbit_test_key(&t, 'x', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strcmp(clip.clip, "UNCHANGED") == 0 && strcmp(s.pw, "secret") == 0);
+
+    /* Selectable label: dblclick word -> primary + Ctrl+C, tripleclick -> full, drag -> slice */
+    const kbit_node_t *lbl = kbit_test_find(&t, "sel_lbl");
+    assert(lbl != NULL);
+    kbit_test_dblclick_xy(&t, lbl->rect.x + 7 * KBIT_FONT_W,
+                          lbl->rect.y + lbl->rect.h / 2, draw_text_v3, &s);
+    assert(strcmp(prim.clip, "world") == 0);
+    kbit_test_key(&t, 'c', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strcmp(clip.clip, "world") == 0);
+
+    kbit_test_tripleclick_xy(&t, lbl->rect.x + 2 * KBIT_FONT_W,
+                             lbl->rect.y + lbl->rect.h / 2, draw_text_v3, &s);
+    kbit_test_key(&t, 'c', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strcmp(clip.clip, "hello world token") == 0);
+
+    kbit_test_drag_xy(&t, lbl->rect.x + 0, lbl->rect.y + lbl->rect.h / 2,
+                      lbl->rect.x + 5 * KBIT_FONT_W, lbl->rect.y + lbl->rect.h / 2,
+                      4, draw_text_v3, &s);
+    kbit_test_key(&t, 'c', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strcmp(clip.clip, "hello") == 0);
+
+    /* Text view: cross-line drag-select, Ctrl+A/C preserving newlines, wheel + scrollbar drag/track */
+    const kbit_node_t *tv = kbit_test_find(&t, "tview");
+    assert(tv != NULL);
+    kbit_test_drag_xy(&t, tv->rect.x + 6, tv->rect.y + 8,
+                      tv->rect.x + 120, tv->rect.y + 60, 6, draw_text_v3, &s);
+    kbit_test_key(&t, 'c', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strstr(clip.clip, "Line") != NULL);
+    assert(strchr(clip.clip, '\n') != NULL);
+
+    kbit_test_key(&t, 'a', KBIT_MOD_CTRL, draw_text_v3, &s);
+    kbit_test_key(&t, 'c', KBIT_MOD_CTRL, draw_text_v3, &s);
+    assert(strcmp(clip.clip, s.view_txt) == 0);
+
+    assert(s.view_scroll == 0);
+    assert(kbit_test_scroll(&t, "tview", 1.0, draw_text_v3, &s));
+    assert(s.view_scroll > 0);
+    int after_wheel = s.view_scroll;
+
+    /* Track click near bottom of text_view scrollbar jumps downward */
+    int sb_x = tv->rect.x + tv->rect.w - 3;
+    kbit_test_click_xy(&t, sb_x, tv->rect.y + tv->rect.h - 10, draw_text_v3, &s);
+    assert(s.view_scroll > after_wheel);
+
+    /* Drag scrollbar thumb back up to top */
+    kbit_test_drag_xy(&t, sb_x, tv->rect.y + tv->rect.h - 12,
+                      sb_x, tv->rect.y + 6, 6, draw_text_v3, &s);
+    assert(s.view_scroll < after_wheel);
+
+    kbit_test_free(&t);
+}
+
+typedef struct {
+    kbit_scroll_state_t list;
+    kbit_table_col_t cols[3];
+    kbit_table_sort_t sort;
+    int table_scroll;
+    int selected_row;
+    float split_ratio;
+    int canvas_clicks;
+    int canvas_rclicks;
+    int canvas_dclicks;
+    int canvas_last_dx;
+    int canvas_last_dy;
+    int canvas_lx, canvas_ly;
+    double canvas_sx, canvas_sy;
+} scroll_table_layout_t;
+
+static void draw_scroll_table_layout(kbit_ui_t *ui, void *ud) {
+    scroll_table_layout_t *s = ud;
+    kbit_split_begin_drag(ui, "sp", false, &s->split_ratio, 0.25f, 0.75f, 8);
+
+    kbit_vbox_begin(ui, "left", 0, 0, 6, 6);
+    kbit_scroll_list_begin(ui, "sl", &s->list, 40, 20, 100);
+    kbit_scroll_section(ui, "GROUP A");
+    for (int i = s->list.visible_first; i < s->list.visible_last; i++) {
+        char id[24], lbl[24];
+        snprintf(id, sizeof(id), "li_%d", i);
+        snprintf(lbl, sizeof(lbl), "Row %d", i);
+        kbit_scroll_list_item(ui, &s->list, i, id, lbl, NULL, NULL, NULL);
+    }
+    kbit_scroll_list_end(ui, &s->list);
+
+    kbit_table_t tbl;
+    if (kbit_table_begin(ui, "tbl", &tbl, s->cols, 3, &s->table_scroll,
+                         30 * 22, &s->sort, 110)) {
+        for (int r = 0; r < 30; r++) {
+            bool clk = false;
+            if (kbit_table_row_begin(ui, &tbl, r, 22, r == s->selected_row, &clk)) {
+                kbit_rect_t c0 = kbit_table_cell(ui, &tbl, 0);
+                kbit_rect_t c1 = kbit_table_cell(ui, &tbl, 1);
+                char b0[16], b1[16];
+                snprintf(b0, sizeof(b0), "N%d", r);
+                snprintf(b1, sizeof(b1), "%d", r * 10);
+                kbit_draw_text_clipped(&ui->canvas, c0.x, c0.y + 3, c0.w, b0, ui->theme.text_pri);
+                kbit_draw_text_clipped(&ui->canvas, c1.x, c1.y + 3, c1.w, b1, ui->theme.text_sec);
+                if (clk) s->selected_row = r;
+                kbit_table_row_end(ui, &tbl);
+            }
+        }
+        kbit_table_end(ui, &tbl);
+    }
+    kbit_vbox_end(ui);
+
+    kbit_split_next(ui);
+
+    kbit_vbox_begin(ui, "right", 0, 0, 6, 6);
+    kbit_grid_t g;
+    kbit_grid_begin(ui, "grd", &g, 3, 4, 24);
+    kbit_rect_t g0 = kbit_grid_cell(ui, &g, 1);
+    kbit_rect_t g1 = kbit_grid_cell(ui, &g, 2);
+    kbit_rect_t g2 = kbit_grid_cell(ui, &g, 2);
+    kbit_rect_t g3 = kbit_grid_cell(ui, &g, 2); /* must wrap to next row */
+    assert(g0.y == g1.y && g1.w > g0.w);
+    assert(g2.y == g0.y + 28);
+    assert(g3.y == g2.y + 28);
+    kbit_grid_end(ui, &g);
+
+    kbit_canvas_state_t cs;
+    if (kbit_canvas_begin(ui, "cv", 0, 0, &cs)) {
+        kbit_draw_rect(&ui->canvas, (kbit_rect_t){ cs.rect.x - 10, cs.rect.y - 10, 500, 500 },
+                       ui->theme.sub_bg);
+        if (cs.clicked) s->canvas_clicks++;
+        if (cs.right_clicked) s->canvas_rclicks++;
+        if (cs.double_clicked) s->canvas_dclicks++;
+        if (cs.dragging) {
+            s->canvas_last_dx = cs.drag_dx;
+            s->canvas_last_dy = cs.drag_dy;
+        }
+        s->canvas_lx = cs.local_mx;
+        s->canvas_ly = cs.local_my;
+        if (cs.scroll_x != 0.0 || cs.scroll_y != 0.0) {
+            s->canvas_sx = cs.scroll_x;
+            s->canvas_sy = cs.scroll_y;
+        }
+        kbit_canvas_end(ui);
+    }
+    kbit_vbox_end(ui);
+    kbit_split_end(ui);
+}
+
+static void test_scroll_table_split_grid_canvas(void) {
+    kbit_test_t t;
+    assert(kbit_test_init(&t, 640, 320, 1));
+    scroll_table_layout_t s;
+    memset(&s, 0, sizeof(s));
+    s.split_ratio = 0.5f;
+    s.selected_row = -1;
+    s.cols[0] = (kbit_table_col_t){ "Name", 100.0f, 60.0f, true, true };
+    s.cols[1] = (kbit_table_col_t){ "Size", 80.0f, 40.0f, true, true };
+    s.cols[2] = (kbit_table_col_t){ "Note", 0.0f, 40.0f, false, false };
+
+    kbit_test_frame(&t, draw_scroll_table_layout, &s);
+
+    /* Scroll list: fractional wheel moves smoothly */
+    assert(kbit_test_scroll(&t, "sl", 0.05, draw_scroll_table_layout, &s));
+    assert(s.list.scroll_px >= 1 && s.list.scroll_px < 20);
+    int after_frac = s.list.scroll_px;
+
+    /* Scroll list: track click near bottom jumps down */
+    const kbit_node_t *sl = kbit_test_find(&t, "sl");
+    assert(sl != NULL);
+    int sb_x = sl->rect.x + sl->rect.w - 3;
+    kbit_test_click_xy(&t, sb_x, sl->rect.y + sl->rect.h - 8, draw_scroll_table_layout, &s);
+    assert(s.list.scroll_px > after_frac);
+    int after_track = s.list.scroll_px;
+
+    /* Scroll list: thumb drag up reduces scroll */
+    kbit_test_drag_xy(&t, sb_x, sl->rect.y + 18, sb_x, sl->rect.y + 4, 4,
+                      draw_scroll_table_layout, &s);
+    assert(s.list.scroll_px <= after_track);
+
+    /* Table: sort toggle */
+    const kbit_node_t *tbl = kbit_test_find(&t, "tbl");
+    assert(tbl != NULL);
+    kbit_test_click_xy(&t, tbl->rect.x + 30, tbl->rect.y + 10, draw_scroll_table_layout, &s);
+    assert(s.sort.sort_col == 0 && s.sort.sort_desc == true);
+    kbit_test_click_xy(&t, tbl->rect.x + 130, tbl->rect.y + 10, draw_scroll_table_layout, &s);
+    assert(s.sort.sort_col == 1 && s.sort.sort_desc == false);
+
+    /* Table: col divider drag resize + min_width clamp */
+    int div_x = tbl->rect.x + 100;
+    kbit_test_drag_xy(&t, div_x, tbl->rect.y + 10, div_x + 40, tbl->rect.y + 10, 4,
+                      draw_scroll_table_layout, &s);
+    assert(s.cols[0].width > 130.0f);
+    kbit_test_drag_xy(&t, tbl->rect.x + (int)s.cols[0].width, tbl->rect.y + 10,
+                      tbl->rect.x + 5, tbl->rect.y + 10, 4, draw_scroll_table_layout, &s);
+    assert(s.cols[0].width >= 60.0f);
+
+    /* Table: row selection */
+    kbit_test_click_xy(&t, tbl->rect.x + 30, tbl->rect.y + 34, draw_scroll_table_layout, &s);
+    assert(s.selected_row == 0);
+    kbit_test_click_xy(&t, tbl->rect.x + 30, tbl->rect.y + 56, draw_scroll_table_layout, &s);
+    assert(s.selected_row == 1);
+
+    /* Draggable split: drag, clamp at max_frac, double-click reset to 0.5 */
+    const kbit_node_t *sh = kbit_test_find(&t, "sp_split");
+    assert(sh != NULL && sh->kind == KBIT_W_SPLIT_HANDLE);
+    kbit_test_drag_xy(&t, sh->rect.x + sh->rect.w / 2, sh->rect.y + 40,
+                      620, sh->rect.y + 40, 4, draw_scroll_table_layout, &s);
+    assert(fabsf(s.split_ratio - 0.75f) < 0.01f);
+    sh = kbit_test_find(&t, "sp_split");
+    kbit_test_dblclick_xy(&t, sh->rect.x + sh->rect.w / 2, sh->rect.y + 40,
+                          draw_scroll_table_layout, &s);
+    assert(fabsf(s.split_ratio - 0.5f) < 0.01f);
+
+    /* Canvas: local coords, drag capture outside bounds, rclick, dblclick, h/v scroll */
+    const kbit_node_t *cv = kbit_test_find(&t, "cv");
+    assert(cv != NULL);
+    /* Verify clip prevented drawing left of canvas rect */
+    assert((t.px[cv->rect.y * t.w + (cv->rect.x - 1)] & 0xFFFFFFu) != t.ui.theme.sub_bg);
+
+    int cx = cv->rect.x + 20, cy = cv->rect.y + 20;
+    kbit_test_drag_xy(&t, cx, cy, cx + 60, cy + 40, 4, draw_scroll_table_layout, &s);
+    assert(s.canvas_last_dx == 60 && s.canvas_last_dy == 40);
+    assert(s.canvas_lx == 80 && s.canvas_ly == 60);
+
+    kbit_test_rclick_xy(&t, cx, cy, draw_scroll_table_layout, &s);
+    assert(s.canvas_rclicks == 1);
+    kbit_test_dblclick_xy(&t, cx, cy, draw_scroll_table_layout, &s);
+    assert(s.canvas_dclicks == 1);
+    assert(kbit_test_hscroll(&t, "cv", 1.5, -2.0, draw_scroll_table_layout, &s));
+    assert(fabs(s.canvas_sx - 1.5) < 1e-6 && fabs(s.canvas_sy - (-2.0)) < 1e-6);
+
+    kbit_test_free(&t);
+}
+
+typedef struct {
+    int step_val;
+    bool chip_sel;
+    bool chip_removed;
+    bool acc_open;
+    int bg_clicks;
+    bool pop_open;
+    int pop_clicks;
+    bool menu_open;
+    int menu_ax, menu_ay;
+    int menu_action;
+    bool dd_open;
+    int dd_idx;
+} widgets_overlays_t;
+
+static void draw_widgets_overlays(kbit_ui_t *ui, void *ud) {
+    widgets_overlays_t *s = ud;
+    kbit_vbox_begin(ui, "root", 0, 0, 12, 8);
+    kbit_stepper_i(ui, "stp", "Workers", &s->step_val, 1, 5, 1);
+
+    kbit_row_begin(ui, "chip_row", 24, 8);
+    bool rem = false;
+    if (kbit_chip(ui, "chp", "Tag", s->chip_sel, true, &rem)) {
+        s->chip_sel = !s->chip_sel;
+    }
+    if (rem) s->chip_removed = true;
+    if (kbit_button(ui, "btn_bg", "Behind", KBIT_BTN_NORMAL)) s->bg_clicks++;
+    const kbit_node_t *bg = kbit_ui_find_node(ui, "btn_bg");
+    kbit_rect_t bg_r = bg ? bg->rect : (kbit_rect_t){ 0, 0, 0, 0 };
+    if (kbit_button(ui, "btn_pop", "Pop", KBIT_BTN_PRIMARY)) s->pop_open = !s->pop_open;
+    const kbit_node_t *bp = kbit_ui_find_node(ui, "btn_pop");
+    kbit_rect_t bp_r = bp ? bp->rect : (kbit_rect_t){ 0, 0, 0, 0 };
+    kbit_row_end(ui);
+
+    if (kbit_accordion_begin(ui, "acc", "Details", &s->acc_open)) {
+        kbit_label(ui, "acc_lbl", "Inside accordion", ui->theme.text_sec);
+        kbit_accordion_end(ui);
+    }
+
+    static const char *const dd_opts[] = { "Alpha", "Beta", "Gamma" };
+    kbit_dropdown(ui, "dd", "Pick", dd_opts, 3, &s->dd_idx, &s->dd_open);
+    kbit_vbox_end(ui);
+
+    if (kbit_popover_begin(ui, "pop", bp_r, 180, 70, &s->pop_open)) {
+        if (kbit_button(ui, "btn_pop_ok", "PopOK", KBIT_BTN_PRIMARY)) s->pop_clicks++;
+        kbit_popover_end(ui);
+    }
+
+    if (kbit_context_menu_begin(ui, "ctx", &s->menu_open, &s->menu_ax, &s->menu_ay, 140)) {
+        if (kbit_context_menu_item(ui, "Copy", "Ctrl+C", false)) s->menu_action = 1;
+        kbit_context_menu_sep(ui);
+        if (kbit_context_menu_item(ui, "Disabled", "", true)) s->menu_action = 2;
+        if (kbit_context_menu_item(ui, "Delete", "Del", false)) s->menu_action = 3;
+        kbit_context_menu_end(ui);
+    }
+
+    kbit_tooltip(ui, bg_r, "Helpful tip");
+}
+
+static void test_widgets_and_overlays(void) {
+    kbit_test_t t;
+    assert(kbit_test_init(&t, 500, 360, 1));
+    widgets_overlays_t s;
+    memset(&s, 0, sizeof(s));
+    s.step_val = 2;
+    kbit_test_frame(&t, draw_widgets_overlays, &s);
+
+    /* Stepper click + / - and keyboard clamp */
+    const kbit_node_t *stp = kbit_test_find(&t, "stp");
+    assert(stp != NULL);
+    kbit_test_click_xy(&t, stp->rect.x + stp->rect.w - 10, stp->rect.y + stp->rect.h / 2,
+                       draw_widgets_overlays, &s);
+    assert(s.step_val == 3);
+    kbit_test_key(&t, KBIT_KEY_END, 0, draw_widgets_overlays, &s);
+    assert(s.step_val == 5);
+    kbit_test_key(&t, KBIT_KEY_HOME, 0, draw_widgets_overlays, &s);
+    assert(s.step_val == 1);
+
+    /* Chip select + remove X */
+    const kbit_node_t *chp = kbit_test_find(&t, "chp");
+    assert(chp != NULL);
+    kbit_test_click_xy(&t, chp->rect.x + 12, chp->rect.y + chp->rect.h / 2,
+                       draw_widgets_overlays, &s);
+    assert(s.chip_sel == true && s.chip_removed == false);
+    kbit_test_click_xy(&t, chp->rect.x + chp->rect.w - 8, chp->rect.y + chp->rect.h / 2,
+                       draw_widgets_overlays, &s);
+    assert(s.chip_removed == true);
+
+    /* Accordion toggle */
+    assert(kbit_test_click(&t, "acc", draw_widgets_overlays, &s));
+    assert(s.acc_open == true);
+    assert(kbit_test_find(&t, "acc_lbl") != NULL);
+    assert(kbit_test_click(&t, "acc", draw_widgets_overlays, &s));
+    assert(s.acc_open == false);
+
+    /* Tooltip 400ms delay */
+    const kbit_node_t *bg = kbit_test_find(&t, "btn_bg");
+    assert(bg != NULL);
+    kbit_test_move(&t, bg->rect.x + 8, bg->rect.y + 8, draw_widgets_overlays, &s);
+    bool has_tt = false;
+    for (int i = 0; i < t.ui.node_count; i++) {
+        if (t.ui.nodes[i].kind == KBIT_W_TOOLTIP) has_tt = true;
+    }
+    assert(!has_tt);
+    kbit_test_advance_ms(&t, 450);
+    kbit_test_frame(&t, draw_widgets_overlays, &s);
+    for (int i = 0; i < t.ui.node_count; i++) {
+        if (t.ui.nodes[i].kind == KBIT_W_TOOLTIP) has_tt = true;
+    }
+    assert(has_tt);
+
+    /* Popover open, click inside, click outside dismiss + block background */
+    assert(kbit_test_click(&t, "btn_pop", draw_widgets_overlays, &s));
+    assert(s.pop_open == true);
+    assert(kbit_test_click(&t, "btn_pop_ok", draw_widgets_overlays, &s));
+    assert(s.pop_clicks == 1);
+    int bg_before = s.bg_clicks;
+    assert(kbit_test_click(&t, "btn_bg", draw_widgets_overlays, &s));
+    assert(s.pop_open == false && s.bg_clicks == bg_before);
+
+    /* Popover Esc dismiss */
+    assert(kbit_test_click(&t, "btn_pop", draw_widgets_overlays, &s));
+    assert(s.pop_open == true);
+    kbit_test_key(&t, KBIT_KEY_ESCAPE, 0, draw_widgets_overlays, &s);
+    assert(s.pop_open == false);
+
+    /* Context menu: open, keyboard nav skips separator/disabled, Esc dismiss, item click */
+    s.menu_open = true;
+    s.menu_ax = 120;
+    s.menu_ay = 120;
+    kbit_test_frame(&t, draw_widgets_overlays, &s);
+    kbit_test_key(&t, KBIT_KEY_DOWN, 0, draw_widgets_overlays, &s);
+    kbit_test_key(&t, KBIT_KEY_DOWN, 0, draw_widgets_overlays, &s);
+    kbit_test_key(&t, KBIT_KEY_RETURN, 0, draw_widgets_overlays, &s);
+    assert(s.menu_action == 3 && s.menu_open == false);
+
+    s.menu_open = true;
+    kbit_test_frame(&t, draw_widgets_overlays, &s);
+    kbit_test_key(&t, KBIT_KEY_ESCAPE, 0, draw_widgets_overlays, &s);
+    assert(s.menu_open == false);
+
+    /* Dropdown: open via click, pick item with arrows + Enter, Esc dismiss */
+    assert(kbit_test_click(&t, "dd", draw_widgets_overlays, &s));
+    assert(s.dd_open == true);
+    kbit_test_key(&t, KBIT_KEY_DOWN, 0, draw_widgets_overlays, &s);
+    kbit_test_key(&t, KBIT_KEY_RETURN, 0, draw_widgets_overlays, &s);
+    assert(s.dd_idx == 1 && s.dd_open == false);
+
+    kbit_test_free(&t);
+}
+
+static void draw_input_scene(kbit_ui_t *ui, void *ud) {
+    char *txt = ud;
+    kbit_vbox_begin(ui, "root", 0, 0, 10, 10);
+    kbit_button(ui, "b_one", "One", KBIT_BTN_NORMAL);
+    kbit_text_input(ui, "inp", txt, 32, "hint", 160, NULL);
+    kbit_vbox_end(ui);
+}
+
+static void test_input_dirty_leave_multiclick_shortcut(void) {
+    kbit_test_t t;
+    assert(kbit_test_init(&t, 400, 200, 1));
+    char txt[32] = "";
+    kbit_test_frame(&t, draw_input_scene, txt);
+
+    /* mouse_move returns true on entry, false moving on empty bg, true entering button */
+    assert(kbit_ui_mouse_move(&t.ui, 350, 180) == true);
+    kbit_test_frame(&t, draw_input_scene, txt);
+    assert(kbit_ui_mouse_move(&t.ui, 355, 182) == false);
+    const kbit_node_t *b = kbit_test_find(&t, "b_one");
+    assert(b != NULL);
+    assert(kbit_ui_mouse_move(&t.ui, b->rect.x + 4, b->rect.y + 4) == true);
+    kbit_test_frame(&t, draw_input_scene, txt);
+    assert(kbit_ui_mouse_move(&t.ui, b->rect.x + 8, b->rect.y + 4) == false);
+
+    /* mouse_leave drag safety: keeps drag state when button held, clears when released */
+    kbit_ui_mouse_button_time(&t.ui, b->rect.x + 4, b->rect.y + 4, KBIT_BTN_LEFT, true, 1000);
+    snprintf(t.ui.resize_id, sizeof(t.ui.resize_id), "split_x");
+    kbit_ui_mouse_leave(&t.ui);
+    assert(strcmp(t.ui.resize_id, "split_x") == 0);
+    kbit_ui_mouse_button_time(&t.ui, b->rect.x + 4, b->rect.y + 4, KBIT_BTN_LEFT, false, 1020);
+    kbit_ui_mouse_leave(&t.ui);
+    assert(t.ui.resize_id[0] == '\0');
+
+    /* Multi-click detection: 1 -> 2 -> 3 -> 1 */
+    kbit_ui_mouse_button_time(&t.ui, 20, 20, KBIT_BTN_LEFT, true, 2000);
+    assert(kbit_ui_click_count(&t.ui) == 1);
+    kbit_ui_mouse_button_time(&t.ui, 20, 20, KBIT_BTN_LEFT, false, 2010);
+    kbit_ui_mouse_button_time(&t.ui, 21, 20, KBIT_BTN_LEFT, true, 2100);
+    assert(kbit_ui_click_count(&t.ui) == 2);
+    kbit_ui_mouse_button_time(&t.ui, 21, 20, KBIT_BTN_LEFT, false, 2110);
+    kbit_ui_mouse_button_time(&t.ui, 21, 21, KBIT_BTN_LEFT, true, 2200);
+    assert(kbit_ui_click_count(&t.ui) == 3);
+    kbit_ui_mouse_button_time(&t.ui, 21, 21, KBIT_BTN_LEFT, false, 2210);
+    kbit_ui_mouse_button_time(&t.ui, 21, 21, KBIT_BTN_LEFT, true, 2300);
+    assert(kbit_ui_click_count(&t.ui) == 1);
+    kbit_ui_mouse_button_time(&t.ui, 21, 21, KBIT_BTN_LEFT, false, 2310);
+
+    /* Shortcuts: Ctrl+S matches case-insensitively and consumes; text input protects typing */
+    kbit_ui_clear_focus(&t.ui);
+    kbit_ui_key(&t.ui, 'S', KBIT_MOD_CTRL, "");
+    assert(kbit_ui_shortcut(&t.ui, 's', KBIT_MOD_CTRL) == true);
+    assert(kbit_ui_shortcut(&t.ui, 's', KBIT_MOD_CTRL) == false);
+
+    assert(kbit_test_click(&t, "inp", draw_input_scene, txt));
+    kbit_ui_key(&t.ui, 'a', 0, "a");
+    assert(kbit_ui_shortcut(&t.ui, 'a', 0) == false);
+    kbit_ui_key(&t.ui, 's', KBIT_MOD_CTRL, "");
+    assert(kbit_ui_shortcut(&t.ui, 's', KBIT_MOD_CTRL) == true);
+    kbit_ui_key(&t.ui, 'a', KBIT_MOD_CTRL, "");
+    assert(kbit_ui_shortcut(&t.ui, 'a', KBIT_MOD_CTRL) == false);
+
+    kbit_test_free(&t);
+}
+
 int main(void) {
     printf("Running kbit unit tests:\n");
     RUN_TEST(test_font_utf8_and_bar);
@@ -652,6 +1270,11 @@ int main(void) {
     RUN_TEST(test_picker_uri_decode);
     RUN_TEST(test_ipc_roundtrip);
     RUN_TEST(test_proc_spawn_and_kill);
+    RUN_TEST(test_font_metrics_and_wrap);
+    RUN_TEST(test_text_input_ex_label_and_view);
+    RUN_TEST(test_scroll_table_split_grid_canvas);
+    RUN_TEST(test_widgets_and_overlays);
+    RUN_TEST(test_input_dirty_leave_multiclick_shortcut);
     printf("All %d kbit unit tests passed.\n", g_tests_run);
     return 0;
 }

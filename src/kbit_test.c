@@ -207,10 +207,21 @@ static const char *widget_kind_name(kbit_widget_kind_t k) {
         case KBIT_W_DIVIDER:     return "divider";
         case KBIT_W_TOAST:       return "toast";
         case KBIT_W_CUSTOM:      return "custom";
-        case KBIT_W_KV_ROW:      return "kv_row";
-        case KBIT_W_SELECT:      return "select";
-        case KBIT_W_MODAL:       return "modal";
-        default:                 return "unknown";
+        case KBIT_W_KV_ROW:       return "kv_row";
+        case KBIT_W_SELECT:       return "select";
+        case KBIT_W_MODAL:        return "modal";
+        case KBIT_W_POPOVER:      return "popover";
+        case KBIT_W_MENU:         return "menu";
+        case KBIT_W_DROPDOWN:     return "dropdown";
+        case KBIT_W_TOOLTIP:      return "tooltip";
+        case KBIT_W_TEXT_VIEW:    return "text_view";
+        case KBIT_W_TABLE:        return "table";
+        case KBIT_W_CANVAS:       return "canvas";
+        case KBIT_W_STEPPER:      return "stepper";
+        case KBIT_W_CHIP:         return "chip";
+        case KBIT_W_ACCORDION:    return "accordion";
+        case KBIT_W_SPLIT_HANDLE: return "split_handle";
+        default:                  return "unknown";
     }
 }
 
@@ -280,9 +291,9 @@ size_t kbit_test_tree_json(const kbit_ui_t *ui, char *buf, size_t cap) {
 void kbit_test_click_xy(kbit_test_t *t, int x, int y, kbit_draw_cb fn, void *user) {
     if (!t || !fn) return;
     kbit_ui_mouse_move(&t->ui, x, y);
-    kbit_ui_mouse_button(&t->ui, x, y, KBIT_BTN_LEFT, true);
+    kbit_ui_mouse_button_time(&t->ui, x, y, KBIT_BTN_LEFT, true, (uint32_t)t->now_ms);
     kbit_test_frame(t, fn, user);
-    kbit_ui_mouse_button(&t->ui, x, y, KBIT_BTN_LEFT, false);
+    kbit_ui_mouse_button_time(&t->ui, x, y, KBIT_BTN_LEFT, false, (uint32_t)t->now_ms);
     kbit_test_frame(t, fn, user);
 }
 
@@ -295,6 +306,90 @@ bool kbit_test_click(kbit_test_t *t, const char *id, kbit_draw_cb fn, void *user
     int cy = n->rect.y + n->rect.h / 2;
     kbit_test_click_xy(t, cx, cy, fn, user);
     return true;
+}
+
+void kbit_test_move(kbit_test_t *t, int x, int y, kbit_draw_cb fn, void *user) {
+    if (!t || !fn) return;
+    kbit_ui_mouse_move(&t->ui, x, y);
+    kbit_test_frame(t, fn, user);
+}
+
+void kbit_test_mouse_down(kbit_test_t *t, int x, int y, uint32_t btn,
+                          kbit_draw_cb fn, void *user) {
+    if (!t || !fn) return;
+    kbit_ui_mouse_move(&t->ui, x, y);
+    kbit_ui_mouse_button_time(&t->ui, x, y, btn, true, (uint32_t)t->now_ms);
+    kbit_test_frame(t, fn, user);
+}
+
+void kbit_test_mouse_up(kbit_test_t *t, int x, int y, uint32_t btn,
+                        kbit_draw_cb fn, void *user) {
+    if (!t || !fn) return;
+    kbit_ui_mouse_move(&t->ui, x, y);
+    kbit_ui_mouse_button_time(&t->ui, x, y, btn, false, (uint32_t)t->now_ms);
+    kbit_test_frame(t, fn, user);
+}
+
+void kbit_test_rclick_xy(kbit_test_t *t, int x, int y, kbit_draw_cb fn, void *user) {
+    if (!t || !fn) return;
+    kbit_ui_mouse_move(&t->ui, x, y);
+    kbit_ui_mouse_button_time(&t->ui, x, y, KBIT_BTN_RIGHT, true, (uint32_t)t->now_ms);
+    kbit_test_frame(t, fn, user);
+    kbit_ui_mouse_button_time(&t->ui, x, y, KBIT_BTN_RIGHT, false, (uint32_t)t->now_ms);
+    kbit_test_frame(t, fn, user);
+}
+
+bool kbit_test_rclick(kbit_test_t *t, const char *id, kbit_draw_cb fn, void *user) {
+    if (!t || !id || !fn) return false;
+    if (t->ui.node_count == 0) kbit_test_frame(t, fn, user);
+    const kbit_node_t *n = kbit_test_find(t, id);
+    if (!n || n->rect.w <= 0 || n->rect.h <= 0) return false;
+    kbit_test_rclick_xy(t, n->rect.x + n->rect.w / 2, n->rect.y + n->rect.h / 2, fn, user);
+    return true;
+}
+
+void kbit_test_mclick_xy(kbit_test_t *t, int x, int y, kbit_draw_cb fn, void *user) {
+    if (!t || !fn) return;
+    kbit_ui_mouse_move(&t->ui, x, y);
+    kbit_ui_mouse_button_time(&t->ui, x, y, KBIT_BTN_MIDDLE, true, (uint32_t)t->now_ms);
+    kbit_test_frame(t, fn, user);
+    kbit_ui_mouse_button_time(&t->ui, x, y, KBIT_BTN_MIDDLE, false, (uint32_t)t->now_ms);
+    kbit_test_frame(t, fn, user);
+}
+
+void kbit_test_dblclick_xy(kbit_test_t *t, int x, int y, kbit_draw_cb fn, void *user) {
+    if (!t || !fn) return;
+    if (t->ui.last_click_btn == KBIT_BTN_LEFT &&
+        (t->now_ms - t->ui.last_click_ms) >= 0 &&
+        (t->now_ms - t->ui.last_click_ms) <= 400) {
+        t->now_ms += 450;
+    }
+    kbit_test_click_xy(t, x, y, fn, user);
+    t->now_ms += 50;
+    kbit_test_click_xy(t, x, y, fn, user);
+}
+
+bool kbit_test_dblclick(kbit_test_t *t, const char *id, kbit_draw_cb fn, void *user) {
+    if (!t || !id || !fn) return false;
+    if (t->ui.node_count == 0) kbit_test_frame(t, fn, user);
+    const kbit_node_t *n = kbit_test_find(t, id);
+    if (!n || n->rect.w <= 0 || n->rect.h <= 0) return false;
+    kbit_test_dblclick_xy(t, n->rect.x + n->rect.w / 2, n->rect.y + n->rect.h / 2, fn, user);
+    return true;
+}
+
+void kbit_test_tripleclick_xy(kbit_test_t *t, int x, int y, kbit_draw_cb fn, void *user) {
+    if (!t || !fn) return;
+    if (t->ui.last_click_btn == KBIT_BTN_LEFT &&
+        (t->now_ms - t->ui.last_click_ms) >= 0 &&
+        (t->now_ms - t->ui.last_click_ms) <= 400) {
+        t->now_ms += 450;
+    }
+    kbit_test_click_xy(t, x, y, fn, user);
+    t->now_ms += 50;
+    kbit_test_click_xy(t, x, y, fn, user);
+    t->now_ms += 50;
+    kbit_test_click_xy(t, x, y, fn, user);
 }
 
 void kbit_test_drag_xy(kbit_test_t *t, int x0, int y0, int x1, int y1,
@@ -358,6 +453,11 @@ void kbit_test_type(kbit_test_t *t, const char *utf8, kbit_draw_cb fn, void *use
 
 bool kbit_test_scroll(kbit_test_t *t, const char *id_or_null, double delta_y,
                       kbit_draw_cb fn, void *user) {
+    return kbit_test_hscroll(t, id_or_null, 0.0, delta_y, fn, user);
+}
+
+bool kbit_test_hscroll(kbit_test_t *t, const char *id_or_null, double dx,
+                       double dy, kbit_draw_cb fn, void *user) {
     if (!t || !fn) return false;
     if (t->ui.node_count == 0) kbit_test_frame(t, fn, user);
     if (id_or_null && *id_or_null) {
@@ -365,9 +465,15 @@ bool kbit_test_scroll(kbit_test_t *t, const char *id_or_null, double delta_y,
         if (!n) return false;
         kbit_ui_mouse_move(&t->ui, n->rect.x + n->rect.w / 2, n->rect.y + n->rect.h / 2);
     }
-    kbit_ui_scroll(&t->ui, delta_y);
+    kbit_ui_scroll_xy(&t->ui, dx, dy);
     kbit_test_frame(t, fn, user);
     return true;
+}
+
+void kbit_test_advance_ms(kbit_test_t *t, int64_t delta_ms) {
+    if (!t || delta_ms <= 0) return;
+    t->now_ms += delta_ms;
+    kbit_ui_set_time(&t->ui, t->now_ms);
 }
 
 /* ============================================================================
