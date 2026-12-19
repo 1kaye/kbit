@@ -221,6 +221,9 @@ static const char *widget_kind_name(kbit_widget_kind_t k) {
         case KBIT_W_CHIP:         return "chip";
         case KBIT_W_ACCORDION:    return "accordion";
         case KBIT_W_SPLIT_HANDLE: return "split_handle";
+        case KBIT_W_SCROLL_AREA:  return "scroll_area";
+        case KBIT_W_TEXT_AREA:    return "text_area";
+        case KBIT_W_DND_TARGET:   return "dnd_target";
         default:                  return "unknown";
     }
 }
@@ -476,6 +479,21 @@ void kbit_test_advance_ms(kbit_test_t *t, int64_t delta_ms) {
     kbit_ui_set_time(&t->ui, t->now_ms);
 }
 
+void kbit_test_drop_files(kbit_ui_t *ui, int x, int y, const char *paths) {
+    if (!ui) return;
+    kbit_ui_drop_files(ui, x, y, paths);
+}
+
+void kbit_test_ime_preedit(kbit_ui_t *ui, const char *utf8, int c0, int c1) {
+    if (!ui) return;
+    kbit_ui_ime_preedit(ui, utf8, c0, c1);
+}
+
+void kbit_test_ime_commit(kbit_ui_t *ui, const char *utf8) {
+    if (!ui) return;
+    kbit_ui_ime_commit(ui, utf8);
+}
+
 /* ============================================================================
  * Automatic Layout Linter
  * ============================================================================ */
@@ -485,6 +503,16 @@ static bool is_ancestor(const kbit_ui_t *ui, int anc, int idx) {
     int guard = 0;
     while (cur >= 0 && cur < ui->node_count && guard++ < KBIT_UI_MAX_NODES) {
         if (cur == anc) return true;
+        cur = ui->nodes[cur].parent_idx;
+    }
+    return false;
+}
+
+static bool has_scroll_area_ancestor(const kbit_ui_t *ui, int idx) {
+    int cur = ui->nodes[idx].parent_idx;
+    int guard = 0;
+    while (cur >= 0 && cur < ui->node_count && guard++ < KBIT_UI_MAX_NODES) {
+        if (ui->nodes[cur].kind == KBIT_W_SCROLL_AREA) return true;
         cur = ui->nodes[cur].parent_idx;
     }
     return false;
@@ -510,6 +538,15 @@ int kbit_test_lint(const kbit_ui_t *ui, kbit_lint_issue_t *out, int max_issues) 
     int vw = ui->canvas.w;
     int vh = ui->canvas.h;
 
+    if (kbit_ui_overflowed(ui)) {
+        char msg[128];
+        snprintf(msg, sizeof(msg),
+                 "node_overflow: %d node(s) exceeded KBIT_UI_MAX_NODES (%d)",
+                 kbit_ui_overflow_count(ui), KBIT_UI_MAX_NODES);
+        record_issue(out, max_issues, &issues, KBIT_LINT_OOB,
+                     "node_overflow", NULL, msg);
+    }
+
     for (int i = 0; i < ui->node_count; i++) {
         const kbit_node_t *a = &ui->nodes[i];
         if (a->rect.w <= 0 || a->rect.h <= 0) {
@@ -517,9 +554,11 @@ int kbit_test_lint(const kbit_ui_t *ui, kbit_lint_issue_t *out, int max_issues) 
                          a->id, NULL, "widget has zero or negative dimensions");
             continue;
         }
-        /* Out-of-bounds vs viewport */
-        if (a->rect.x < 0 || a->rect.y < 0 ||
-            a->rect.x + a->rect.w > vw || a->rect.y + a->rect.h > vh) {
+        /* Out-of-bounds vs viewport (skip children intentionally clipped in scroll_area) */
+        if (has_scroll_area_ancestor(ui, i)) {
+            /* Intentionally scrollable content may exceed scroll_area/viewport bounds */
+        } else if (a->rect.x < 0 || a->rect.y < 0 ||
+                   a->rect.x + a->rect.w > vw || a->rect.y + a->rect.h > vh) {
             char msg[128];
             snprintf(msg, sizeof(msg), "rect (%d,%d %dx%d) exceeds viewport %dx%d",
                      a->rect.x, a->rect.y, a->rect.w, a->rect.h, vw, vh);

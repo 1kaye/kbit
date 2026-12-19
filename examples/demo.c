@@ -23,6 +23,8 @@ typedef struct {
     int                  sort_mode;
     bool                 dd_open;
     bool                 pop_open;
+    bool                 pop_dd_open;
+    int                  pop_dd_idx;
     bool                 menu_open;
     int                  menu_ax, menu_ay;
     bool                 acc_open;
@@ -33,15 +35,22 @@ typedef struct {
     float                split_ratio;
     float                data_split_ratio;
     float                gain;
+    kbit_anim_t          gain_anim;
     int                  concurrency;
     char                 filename[96];
+    char                 notes[512];
+    int                  notes_scroll;
     bool                 chip_sel[3];
     bool                 chip_vis[3];
     kbit_scroll_state_t  list;
-    kbit_table_col_t     cols[3];
+    kbit_scroll_area_t   lab_scroll;
+    kbit_table_col_t     cols[4];
     kbit_table_sort_t    sort;
     int                  table_scroll;
+    int                  table_scroll_x;
     int                  selected_row;
+    int                  dnd_count;
+    int                  dnd_payload;
     int                  view_scroll;
     int                  dot_x, dot_y;
     int                  pan_x, pan_y;
@@ -50,6 +59,17 @@ typedef struct {
     int                  stamp_count;
     int                  clicks;
 } demo_t;
+
+static void build_test_pattern(uint32_t *buf, int w, int h) {
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            uint32_t r = (uint32_t)((x * 255) / (w > 1 ? w - 1 : 1));
+            uint32_t g = (uint32_t)((y * 255) / (h > 1 ? h - 1 : 1));
+            uint32_t b = (((x / 2) + (y / 2)) & 1) ? 210u : 40u;
+            buf[y * w + x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+        }
+    }
+}
 
 static void on_key(void *ud, uint32_t sym, uint32_t utf32, uint32_t mods, const char *utf8) {
     (void)utf32;
@@ -154,7 +174,7 @@ static void draw_demo(kbit_ui_t *ui, void *ud) {
                         2500, ui->now_ms);
     }
     kbit_spacer(ui, 12);
-    static const char *const tab_labels[] = { "Controls", "Data", "Canvas", "About" };
+    static const char *const tab_labels[] = { "Controls", "Data", "Canvas", "v0.4" };
     kbit_tabs(ui, "main_tabs", tab_labels, 4, &d->active_tab);
     kbit_spacer_flex(ui, kbit_measure_button_w(ui, "Modal"));
     if (kbit_button(ui, "btn_open_modal", "Modal", KBIT_BTN_NORMAL)) {
@@ -240,7 +260,7 @@ static void draw_demo(kbit_ui_t *ui, void *ud) {
         kbit_slider_f(ui, "sld_gain", "Gain / Progress", &d->gain, 0.0f, 1.0f, 220);
         kbit_stepper_i(ui, "stp_jobs", "Workers", &d->concurrency, 1, 8, 1);
 
-        static const char *const chip_names[3] = { "wayland", "pure-c", "zero-gl" };
+        static const char *const chip_names[3] = { "wayland", "c11", "no-gl" };
         kbit_row_begin(ui, "chip_row", 24, 6);
         for (int i = 0; i < 3; i++) {
             if (!d->chip_vis[i]) continue;
@@ -255,9 +275,10 @@ static void draw_demo(kbit_ui_t *ui, void *ud) {
         kbit_row_end(ui);
 
         if (kbit_accordion_begin(ui, "acc_prog", "Transfer Meters", &d->acc_open)) {
+            float anim_gain = kbit_anim_step(ui, &d->gain_anim, d->gain, 220, KBIT_EASE_OUT_CUBIC);
             char plbl[64];
-            snprintf(plbl, sizeof(plbl), "Transfer (%.0f%%)", (double)(d->gain * 100.0f));
-            kbit_progress(ui, "prog_main", d->gain, 6, ui->theme.prog_run, plbl);
+            snprintf(plbl, sizeof(plbl), "Transfer (%.0f%%)", (double)(anim_gain * 100.0f));
+            kbit_progress(ui, "prog_main", anim_gain, 6, ui->theme.prog_run, plbl);
             kbit_progress(ui, "prog_done", 1.0f, 6, ui->theme.prog_done, "Completed (100%)");
             kbit_accordion_end(ui);
         }
@@ -322,7 +343,8 @@ static void draw_demo(kbit_ui_t *ui, void *ud) {
 
         kbit_table_t tbl;
         int row_h_log = 24;
-        if (kbit_table_begin(ui, "demo_table", &tbl, d->cols, 3, &d->table_scroll,
+        kbit_table_set_scroll_x(&tbl, &d->table_scroll_x);
+        if (kbit_table_begin(ui, "demo_table", &tbl, d->cols, 4, &d->table_scroll,
                              DEMO_TABLE_ROWS * row_h_log * sc, &d->sort, 0)) {
             for (int i = 0; i < DEMO_TABLE_ROWS; i++) {
                 const table_row_t *tr = &base_rows[order[i]];
@@ -331,29 +353,38 @@ static void draw_demo(kbit_ui_t *ui, void *ud) {
                     kbit_rect_t c0 = kbit_table_cell(ui, &tbl, 0);
                     kbit_rect_t c1 = kbit_table_cell(ui, &tbl, 1);
                     kbit_rect_t c2 = kbit_table_cell(ui, &tbl, 2);
+                    kbit_rect_t c3 = kbit_table_cell(ui, &tbl, 3);
                     int ty = c0.y + (c0.h - KBIT_FONT_H * sc) / 2;
                     char sz[24];
                     snprintf(sz, sizeof(sz), "%d KB", tr->size_kb);
+                    char path_buf[64];
+                    snprintf(path_buf, sizeof(path_buf), "src/%s", tr->name);
                     kbit_draw_text_clipped(&ui->canvas, c0.x, ty, c0.w, tr->name, ui->theme.text_pri);
                     kbit_draw_text_clipped(&ui->canvas, c1.x, ty, c1.w, sz, ui->theme.text_sec);
                     kbit_draw_text_clipped(&ui->canvas, c2.x, ty, c2.w, tr->status, ui->theme.accent);
+                    kbit_draw_text_clipped(&ui->canvas, c3.x, ty, c3.w, path_buf, ui->theme.text_dim);
                     if (clk) d->selected_row = i;
                     kbit_table_row_end(ui, &tbl);
                 }
+            }
+            bool activated = false;
+            kbit_table_nav(ui, &tbl, DEMO_TABLE_ROWS, row_h_log * sc, &d->selected_row, &activated);
+            if (activated && d->selected_row >= 0 && d->selected_row < DEMO_TABLE_ROWS) {
+                char msg[96];
+                snprintf(msg, sizeof(msg), "Opened %s", base_rows[order[d->selected_row]].name);
+                kbit_toast_show(ui, msg, 2000, ui->now_ms);
             }
             kbit_table_end(ui, &tbl);
         }
 
         kbit_split_next(ui);
 
-        static const char *const preview_text =
-            "kbit_text_view renders word-wrapped multiline UTF-8 text with zero heap allocations.\n"
-            "Try clicking and dragging across multiple lines to select text, double-clicking a word,\n"
-            "triple-clicking a logical line, or pressing Ctrl+A and Ctrl+C to copy exact newlines.\n\n"
-            "The table above supports sortable column headers, draggable column divider resizing\n"
-            "with min_width clamping, row selection, wheel scrolling, and a draggable scrollbar thumb.\n"
-            "Drag the horizontal divider between the table and this view to resize; double-click resets.\n";
-        kbit_text_view(ui, "demo_text_view", preview_text, 0, &d->view_scroll);
+        kbit_text_area_opts_t ta_opts = {
+            .placeholder = "Multiline notes (Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo)",
+            .word_wrap = true,
+        };
+        kbit_text_area(ui, "demo_text_area", d->notes, sizeof(d->notes), 0,
+                       &d->notes_scroll, &ta_opts);
 
         kbit_split_end(ui);
     } else if (d->active_tab == 2) {
@@ -413,28 +444,114 @@ static void draw_demo(kbit_ui_t *ui, void *ud) {
                      d->pan_x, d->pan_y, d->stamp_count);
             kbit_draw_text_clipped(&ui->canvas, cs.rect.x + 10 * sc, cs.rect.y + 8 * sc,
                                    cs.rect.w - 20 * sc, hud, ui->theme.text_pri);
+
+            /* Procedural test-pattern scaled nearest vs bilinear */
+            static uint32_t pat_px[16 * 16];
+            static bool pat_ready = false;
+            if (!pat_ready) {
+                build_test_pattern(pat_px, 16, 16);
+                pat_ready = true;
+            }
+            kbit_image_t pat = { pat_px, 16, 16, 16, KBIT_IMG_XRGB8888 };
+            int sz = 64 * sc;
+            if (cs.rect.w > sz * 2 + 32 * sc && cs.rect.h > sz + 48 * sc) {
+                int ix = cs.rect.x + cs.rect.w - sz * 2 - 20 * sc;
+                int iy = cs.rect.y + cs.rect.h - sz - 12 * sc;
+                kbit_draw_text(&ui->canvas, ix, iy - 18 * sc, "nearest", ui->theme.text_dim);
+                kbit_draw_image_scaled(&ui->canvas, (kbit_rect_t){ ix, iy, sz, sz },
+                                       &pat, false, 255);
+                kbit_draw_rect_outline(&ui->canvas, (kbit_rect_t){ ix, iy, sz, sz },
+                                       ui->theme.hairline, sc);
+                kbit_draw_text(&ui->canvas, ix + sz + 8 * sc, iy - 18 * sc,
+                               "bilinear", ui->theme.text_dim);
+                kbit_draw_image_scaled(&ui->canvas,
+                                       (kbit_rect_t){ ix + sz + 8 * sc, iy, sz, sz },
+                                       &pat, true, 255);
+                kbit_draw_rect_outline(&ui->canvas,
+                                       (kbit_rect_t){ ix + sz + 8 * sc, iy, sz, sz },
+                                       ui->theme.hairline, sc);
+            }
             kbit_canvas_end(ui);
         }
     } else {
-        kbit_panel_begin(ui, "about_panel", 0, 0, 14, 8, ui->theme.panel_bg, ui->theme.hairline);
-        kbit_label(ui, "about_title", "kbit v0.3 - Native Wayland UI Micro-Framework",
-                   ui->theme.accent);
+        kbit_split_begin_drag(ui, "lab_split", false, &d->split_ratio, 0.35f, 0.70f, 12);
+
+        kbit_panel_begin(ui, "about_panel", 0, 0, 12, 8, ui->theme.panel_bg, ui->theme.hairline);
+        kbit_label(ui, "about_title", "kbit v0.4 - Native Wayland UI", ui->theme.accent);
         kbit_divider(ui);
-        kbit_kv_row(ui, "kv_lang", "Language", "Pure C11, Threads=1, zero -pthread",
+        kbit_kv_row(ui, "kv_lang", "Core", "Pure C11, Threads=1",
                     ui->theme.text_pri, false);
-        kbit_kv_row(ui, "kv_mem", "Memory", "Zero malloc/frame, ~6 MB RSS, 0 idle CPU",
+        kbit_kv_row(ui, "kv_wl", "Wayland", "text-input-v3, popup",
                     ui->theme.green, false);
-        kbit_kv_row(ui, "kv_ui", "Modules", "core, layout, widgets, text, scroll, overlay",
-                    ui->theme.text_pri, false);
-        kbit_kv_row(ui, "kv_wl", "Wayland", "primary-sel, hscroll, cursor-shape-v1",
-                    ui->theme.text_pri, false);
-        kbit_kv_row(ui, "kv_test", "Testing", "kbit_test drag/dblclick/hscroll + lint + PNG",
+        kbit_kv_row(ui, "kv_ui", "v0.4 UI", "scroll/text, anim, DnD",
                     ui->theme.text_pri, false);
         kbit_divider(ui);
-        kbit_label_selectable(ui, "about_copy",
-                              "Pure C11 + wayland-client + xkbcommon + libm (zero GTK/Qt/GL/EGL)",
-                              ui->theme.text_sec);
+        kbit_label(ui, "style_hdr", "STYLED TEXT & UTF-8 GLYPHS", ui->theme.text_sec);
+        kbit_rect_t sr = kbit_alloc_rect(ui, 0, 20 * sc);
+        if (sr.w > 0 && sr.h > 0) {
+            int cx = kbit_draw_text_styled(&ui->canvas, sr.x, sr.y, "Bold ",
+                                           ui->theme.text_pri, KBIT_TEXT_BOLD);
+            cx = kbit_draw_text_styled(&ui->canvas, cx, sr.y, "Italic ",
+                                       ui->theme.accent, KBIT_TEXT_ITALIC);
+            cx = kbit_draw_text_styled(&ui->canvas, cx, sr.y, "Under ",
+                                       ui->theme.green, KBIT_TEXT_UNDERLINE);
+            kbit_draw_text_styled(&ui->canvas, cx, sr.y, "Strike",
+                                  ui->theme.amber, KBIT_TEXT_STRIKE);
+        }
+        kbit_label(ui, "glyph_row",
+                   "Glyphs: \xE2\x86\x90\xE2\x86\x91\xE2\x86\x92\xE2\x86\x93 "
+                   "\xE2\x89\xA0 \xE2\x89\xA4 \xE2\x89\xA5 \xE2\x88\x9E "
+                   "\xE2\x98\x85\xE2\x98\x86 \xE2\x9C\x93\xE2\x9C\x95 caf\xC3\xA9",
+                   ui->theme.text_sec);
+        kbit_divider(ui);
+        kbit_label(ui, "dnd_hdr", "INTERNAL DRAG & DROP", ui->theme.text_sec);
+        kbit_row_begin(ui, "dnd_row", 32, 10);
+        kbit_rect_t src_r = kbit_alloc_rect(ui, 110 * sc, 30 * sc);
+        kbit_draw_rect(&ui->canvas, src_r, ui->theme.pill_act_bg);
+        kbit_draw_rect_outline(&ui->canvas, src_r, ui->theme.accent, sc);
+        kbit_draw_text_clipped(&ui->canvas, src_r.x + 8 * sc, src_r.y + 7 * sc,
+                               src_r.w - 16 * sc, "Drag Me", ui->theme.pill_act_fg);
+        kbit_dnd_source(ui, "demo_dnd_src", src_r, "demo_item",
+                        &d->dnd_payload, sizeof(d->dnd_payload), "Payload");
+
+        kbit_rect_t dst_r = kbit_alloc_rect(ui, 0, 30 * sc);
+        const void *dropped_data = NULL;
+        size_t dropped_sz = 0;
+        bool dst_hov = false;
+        kbit_draw_rect(&ui->canvas, dst_r, ui->theme.sub_bg);
+        kbit_draw_rect_outline(&ui->canvas, dst_r, ui->theme.hairline, sc);
+        if (kbit_dnd_target(ui, "demo_dnd_dst", dst_r, "demo_item",
+                            &dropped_data, &dropped_sz, &dst_hov)) {
+            d->dnd_count++;
+            kbit_toast_show(ui, "Dropped onto target!", 1800, ui->now_ms);
+        }
+        char dlbl[48];
+        snprintf(dlbl, sizeof(dlbl), dst_hov ? "Release to drop" : "Drop target (%d)",
+                 d->dnd_count);
+        kbit_draw_text_clipped(&ui->canvas, dst_r.x + 8 * sc, dst_r.y + 7 * sc,
+                               dst_r.w - 16 * sc, dlbl,
+                               dst_hov ? ui->theme.accent : ui->theme.text_sec);
+        kbit_row_end(ui);
         kbit_panel_end(ui);
+
+        kbit_split_next(ui);
+
+        kbit_panel_begin(ui, "sa_panel", 0, 0, 12, 8, ui->theme.panel_bg, ui->theme.hairline);
+        kbit_label(ui, "sa_hdr", "2D SCROLL AREA (AUTO-H + V/H BARS)", ui->theme.text_sec);
+        kbit_divider(ui);
+        if (kbit_scroll_area_begin(ui, "lab_sa", &d->lab_scroll, 0, 0, 520 * sc, 0)) {
+            for (int i = 0; i < 16; i++) {
+                char sid[24], slbl[80];
+                snprintf(sid, sizeof(sid), "sa_row_%d", i);
+                snprintf(slbl, sizeof(slbl),
+                         "Scrollable row #%02d — wide horizontal content for H-scrollbar test",
+                         i + 1);
+                kbit_label(ui, sid, slbl, (i & 1) ? ui->theme.text_sec : ui->theme.text_pri);
+            }
+            kbit_scroll_area_end(ui, &d->lab_scroll);
+        }
+        kbit_panel_end(ui);
+        kbit_split_end(ui);
     }
 
     kbit_body_end(ui);
@@ -449,9 +566,11 @@ static void draw_demo(kbit_ui_t *ui, void *ud) {
 
     /* Non-modal overlays & tooltip (rendered last, above page content) */
     if (d->active_tab == 0) {
-        if (kbit_popover_begin(ui, "info_pop", info_anchor, 250, 96, &d->pop_open)) {
-            kbit_label(ui, "pop_t", "Anchored Popover", ui->theme.accent);
-            kbit_label(ui, "pop_b", "Click outside or press Esc.", ui->theme.text_sec);
+        if (kbit_popover_begin(ui, "info_pop", info_anchor, 250, 128, &d->pop_open)) {
+            kbit_label(ui, "pop_t", "Deferred Popover", ui->theme.accent);
+            kbit_label(ui, "pop_b", "Supports nested dropdowns.", ui->theme.text_sec);
+            static const char *const pop_opts[] = { "Fast", "Balanced", "Quality" };
+            kbit_dropdown(ui, "pop_dd", "Preset", pop_opts, 3, &d->pop_dd_idx, &d->pop_dd_open);
             if (kbit_button(ui, "btn_pop_close", "Dismiss", KBIT_BTN_PRIMARY)) {
                 d->pop_open = false;
             }
@@ -504,15 +623,23 @@ int main(void) {
     demo.split_ratio = 0.52f;
     demo.data_split_ratio = 0.58f;
     demo.gain = 0.65f;
+    kbit_anim_set(&demo.gain_anim, demo.gain);
     demo.concurrency = 3;
     demo.selected_row = 0;
+    demo.dnd_payload = 1;
+    snprintf(demo.notes, sizeof(demo.notes),
+             "kbit_text_area supports multiline word-wrap, Up/Down/Enter,\n"
+             "drag selection, Ctrl+C/X/V, and coalesced Undo/Redo:\n"
+             "  Ctrl+Z undo   |   Ctrl+Shift+Z or Ctrl+Y redo\n"
+             "Above: table horizontal scroll + arrow/Page/Home/End nav.");
     demo.dot_x = 180;
     demo.dot_y = 140;
     demo.chip_sel[0] = true;
     demo.chip_vis[0] = demo.chip_vis[1] = demo.chip_vis[2] = true;
-    demo.cols[0] = (kbit_table_col_t){ "File", 240.0f, 100.0f, true, true };
-    demo.cols[1] = (kbit_table_col_t){ "Size", 100.0f, 64.0f, true, true };
-    demo.cols[2] = (kbit_table_col_t){ "Group", 0.0f, 60.0f, false, true };
+    demo.cols[0] = (kbit_table_col_t){ "File", 260.0f, 100.0f, true, true };
+    demo.cols[1] = (kbit_table_col_t){ "Size", 140.0f, 64.0f, true, true };
+    demo.cols[2] = (kbit_table_col_t){ "Group", 140.0f, 60.0f, true, true };
+    demo.cols[3] = (kbit_table_col_t){ "Path", 360.0f, 120.0f, true, false };
     kbit_ui_init(&demo.ui);
 
     kbit_wl_config_t cfg = {
