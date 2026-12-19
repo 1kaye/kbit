@@ -37,7 +37,27 @@ int64_t kbit_now_ms(void);
 #define KBIT_FONT_SCALE_MIN 1
 #define KBIT_FONT_SCALE_MAX 16
 
-int            kbit_font_clamp_scale(int scale);
+enum {
+    KBIT_TEXT_NORMAL    = 0,
+    KBIT_TEXT_BOLD      = 1u << 0,
+    KBIT_TEXT_ITALIC    = 1u << 1,
+    KBIT_TEXT_UNDERLINE = 1u << 2,
+    KBIT_TEXT_STRIKE    = 1u << 3
+};
+
+typedef struct kbit_font_backend {
+    int  (*line_h)(void *ud, int scale);
+    int  (*glyph_w)(void *ud, uint32_t cp, int scale);
+    void (*draw_glyph)(void *ud, uint32_t *buf, int bw, int bh, int stride,
+                       int x, int y, uint32_t cp, uint32_t fg, int scale,
+                       uint32_t style);
+    bool  is_mono;
+    void *ud;
+} kbit_font_backend_t;
+
+void                       kbit_font_set_backend(const kbit_font_backend_t *backend);
+const kbit_font_backend_t *kbit_font_get_backend(void);
+int                        kbit_font_clamp_scale(int scale);
 const uint8_t *kbit_font_glyph(uint32_t cp);
 uint32_t       kbit_utf8_next(const char **p);
 int            kbit_font_char_count(const char *s);
@@ -53,6 +73,9 @@ int            kbit_font_draw_text(uint32_t *buf, int bw, int bh, int stride,
 int            kbit_font_draw_text_clipped(uint32_t *buf, int bw, int bh, int stride,
                                            int x, int y, int max_w, const char *s,
                                            uint32_t fg, int scale);
+int            kbit_font_draw_text_styled(uint32_t *buf, int bw, int bh, int stride,
+                                          int x, int y, const char *s, uint32_t fg,
+                                          int scale, uint32_t style);
 void           kbit_font_draw_bar(uint32_t *buf, int bw, int bh, int y_top, int scale,
                                   const char *text, int cursor_pos, uint32_t fg_rgb,
                                   uint8_t fg_alpha, uint32_t bg_rgb, uint8_t bg_alpha);
@@ -111,7 +134,41 @@ void kbit_draw_scrollbar(kbit_canvas_t *c, kbit_rect_t track,
 void kbit_draw_scrollbar_h(kbit_canvas_t *c, kbit_rect_t track,
                            int total_px, int view_px, int scroll_px,
                            uint32_t trk_rgb, uint32_t thm_rgb);
+typedef enum {
+    KBIT_IMG_XRGB8888 = 0,
+    KBIT_IMG_ARGB8888 = 1,
+    KBIT_IMG_RGBA8888 = 2
+} kbit_img_fmt_t;
+
+typedef struct {
+    const uint32_t *px;
+    int             w, h, stride; /* stride in pixels */
+    kbit_img_fmt_t  fmt;
+} kbit_image_t;
+
+typedef enum {
+    KBIT_EASE_LINEAR = 0,
+    KBIT_EASE_OUT_QUAD,
+    KBIT_EASE_IN_OUT_QUAD,
+    KBIT_EASE_OUT_CUBIC
+} kbit_ease_t;
+
+typedef struct {
+    float   val, from, to;
+    int64_t start_ms;
+    int     duration_ms;
+    bool    active;
+} kbit_anim_t;
+
 void kbit_draw_focus_ring(kbit_canvas_t *c, kbit_rect_t r, uint32_t color);
+int  kbit_draw_text_styled(kbit_canvas_t *c, int x, int y, const char *s,
+                           uint32_t rgb, uint32_t style);
+int  kbit_draw_text_styled_clipped(kbit_canvas_t *c, int x, int y, int max_w,
+                                   const char *s, uint32_t rgb, uint32_t style);
+void kbit_draw_image(kbit_canvas_t *c, int x, int y,
+                     const kbit_image_t *img, uint8_t alpha);
+void kbit_draw_image_scaled(kbit_canvas_t *c, kbit_rect_t dst,
+                            const kbit_image_t *img, bool bilinear, uint8_t alpha);
 
 /* ============================================================================
  * 3. Immediate-Mode Micro-UI (zero Wayland headers, zero malloc per frame)
@@ -119,9 +176,10 @@ void kbit_draw_focus_ring(kbit_canvas_t *c, kbit_rect_t r, uint32_t color);
 #ifndef KBIT_UI_MAX_NODES
 #define KBIT_UI_MAX_NODES 384
 #endif
-#define KBIT_UI_MAX_STACK 24
-#define KBIT_UI_ID_MAX    64
-#define KBIT_UI_LABEL_MAX 96
+#define KBIT_UI_MAX_STACK         24
+#define KBIT_UI_OVERLAY_STACK_MAX 4
+#define KBIT_UI_ID_MAX            64
+#define KBIT_UI_LABEL_MAX         96
 
 typedef enum {
     KBIT_W_CONTAINER = 0,
@@ -154,7 +212,10 @@ typedef enum {
     KBIT_W_STEPPER,
     KBIT_W_CHIP,
     KBIT_W_ACCORDION,
-    KBIT_W_SPLIT_HANDLE
+    KBIT_W_SPLIT_HANDLE,
+    KBIT_W_SCROLL_AREA,
+    KBIT_W_TEXT_AREA,
+    KBIT_W_DND_TARGET
 } kbit_widget_kind_t;
 
 typedef enum {
@@ -308,7 +369,37 @@ typedef struct {
     int           stack_depth;
     kbit_node_t   nodes[KBIT_UI_MAX_NODES];
     int           node_count;
+    int           node_overflow_count;
     int           auto_id_seq;
+
+    /* v0.4 animation / timer wakeup hint (-1 = none) */
+    int           next_timer_ms;
+
+    /* v0.4 IME preedit state */
+    char          ime_preedit[128];
+    int           ime_preedit_c0;
+    int           ime_preedit_c1;
+    bool          ime_want_active;
+    kbit_rect_t   ime_rect;
+
+    /* v0.4 internal drag-and-drop & external file drop state */
+    char          dnd_type[32];
+    const void   *dnd_data;
+    size_t        dnd_size;
+    char          dnd_label[64];
+    char          dnd_src_id[KBIT_UI_ID_MAX];
+    bool          dnd_active;
+    bool          dnd_dropped;
+    char          drop_files[1024];
+    int           drop_x, drop_y;
+    bool          has_drop_files;
+
+    /* v0.4 nested overlay stack (overlay_id/x/y/w/h remain synced with top) */
+    kbit_rect_t   overlay_stack[KBIT_UI_OVERLAY_STACK_MAX];
+    char          overlay_stack_id[KBIT_UI_OVERLAY_STACK_MAX][KBIT_UI_ID_MAX];
+
+    /* v0.4 keyboard table focus tracking */
+    char          table_focus_id[KBIT_UI_ID_MAX];
 } kbit_ui_t;
 
 typedef struct {
@@ -368,10 +459,31 @@ typedef struct {
     int               scroll_px;
     int               content_h;
     int              *scroll_ptr;
+    int              *scroll_x_ptr;
+    int               scroll_x;
     int               node_idx;
     bool              resizing;
     bool              sort_changed;
 } kbit_table_t;
+
+typedef struct {
+    int         scroll_x, scroll_y;
+    int         content_w, content_h;
+    int         max_y;
+    kbit_rect_t rect;
+    kbit_rect_t view_rect;
+    kbit_rect_t prev_clip;
+    bool        show_vbar, show_hbar;
+    int         start_node;
+    int         saved_cx, saved_cy;
+} kbit_scroll_area_t;
+
+typedef struct {
+    const char *placeholder;
+    bool        read_only;
+    bool        auto_focus;
+    bool        word_wrap;
+} kbit_text_area_opts_t;
 
 void               kbit_ui_init(kbit_ui_t *ui);
 void               kbit_ui_set_theme(kbit_ui_t *ui, const kbit_theme_t *theme);
@@ -403,6 +515,15 @@ void               kbit_ui_clear_focus(kbit_ui_t *ui);
 kbit_cursor_t      kbit_ui_cursor(const kbit_ui_t *ui);
 bool               kbit_ui_wants_redraw(const kbit_ui_t *ui);
 int64_t            kbit_ui_next_timer_ms(const kbit_ui_t *ui);
+bool               kbit_ui_overflowed(const kbit_ui_t *ui);
+int                kbit_ui_overflow_count(const kbit_ui_t *ui);
+void               kbit_ui_ime_preedit(kbit_ui_t *ui, const char *utf8, int c0, int c1);
+void               kbit_ui_ime_commit(kbit_ui_t *ui, const char *utf8);
+void               kbit_ui_drop_files(kbit_ui_t *ui, int x, int y, const char *uri_or_paths);
+bool               kbit_ui_take_drop(kbit_ui_t *ui, kbit_rect_t r, char *out, size_t cap);
+float              kbit_anim_step(kbit_ui_t *ui, kbit_anim_t *a, float target,
+                                  int duration_ms, kbit_ease_t ease);
+void               kbit_anim_set(kbit_anim_t *a, float val);
 const kbit_node_t *kbit_ui_nodes(const kbit_ui_t *ui, int *out_count);
 const kbit_node_t *kbit_ui_find_node(const kbit_ui_t *ui, const char *id);
 
@@ -453,6 +574,9 @@ bool              kbit_label_selectable(kbit_ui_t *ui, const char *id, const cha
                                         uint32_t color);
 bool              kbit_text_view(kbit_ui_t *ui, const char *id, const char *text,
                                  int h_px, int *scroll_px);
+bool              kbit_text_area(kbit_ui_t *ui, const char *id, char *buf, size_t cap,
+                                 int h_px, int *scroll_px,
+                                 const kbit_text_area_opts_t *opts);
 bool              kbit_badge(kbit_ui_t *ui, const char *id, const char *text,
                              uint32_t fg, uint32_t bg, uint32_t bdr, bool clickable);
 bool              kbit_button(kbit_ui_t *ui, const char *id, const char *label,
@@ -510,6 +634,16 @@ bool              kbit_scroll_list_item(kbit_ui_t *ui, kbit_scroll_state_t *st, 
                                         kbit_rect_t *out_rect, bool *out_clicked,
                                         bool *out_hovered);
 void              kbit_scroll_list_end(kbit_ui_t *ui, kbit_scroll_state_t *st);
+bool              kbit_scroll_area_begin(kbit_ui_t *ui, const char *id,
+                                         kbit_scroll_area_t *st, int w_px, int h_px,
+                                         int content_w, int content_h);
+void              kbit_scroll_area_end(kbit_ui_t *ui, kbit_scroll_area_t *st);
+bool              kbit_dnd_source(kbit_ui_t *ui, const char *id, kbit_rect_t r,
+                                  const char *type, const void *data, size_t size,
+                                  const char *label);
+bool              kbit_dnd_target(kbit_ui_t *ui, const char *id, kbit_rect_t r,
+                                  const char *accept_type, const void **out_data,
+                                  size_t *out_size, bool *out_hovered);
 bool              kbit_table_begin(kbit_ui_t *ui, const char *id, kbit_table_t *st,
                                    kbit_table_col_t *cols, int ncols, int *scroll_px,
                                    int content_h, kbit_table_sort_t *sort_io, int h_px);
@@ -518,6 +652,9 @@ bool              kbit_table_row_begin(kbit_ui_t *ui, kbit_table_t *st, int row_
 kbit_rect_t       kbit_table_cell(kbit_ui_t *ui, const kbit_table_t *st, int col_idx);
 void              kbit_table_row_end(kbit_ui_t *ui, kbit_table_t *st);
 void              kbit_table_end(kbit_ui_t *ui, kbit_table_t *st);
+bool              kbit_table_nav(kbit_ui_t *ui, kbit_table_t *st, int row_count,
+                                 int row_h_px, int *sel_row_io, bool *out_activated);
+void              kbit_table_set_scroll_x(kbit_table_t *st, int *scroll_x_ptr);
 void              kbit_toast_show(kbit_ui_t *ui, const char *msg, int64_t duration_ms,
                                   int64_t now_ms);
 void              kbit_toast_draw(kbit_ui_t *ui);
@@ -738,6 +875,9 @@ bool               kbit_test_scroll(kbit_test_t *t, const char *id_or_null, doub
 bool               kbit_test_hscroll(kbit_test_t *t, const char *id_or_null, double dx,
                                      double dy, kbit_draw_cb fn, void *user);
 void               kbit_test_advance_ms(kbit_test_t *t, int64_t delta_ms);
+void               kbit_test_drop_files(kbit_ui_t *ui, int x, int y, const char *paths);
+void               kbit_test_ime_preedit(kbit_ui_t *ui, const char *utf8, int c0, int c1);
+void               kbit_test_ime_commit(kbit_ui_t *ui, const char *utf8);
 int                kbit_test_lint(const kbit_ui_t *ui, kbit_lint_issue_t *out, int max_issues);
 bool               kbit_png_write(const char *path, const uint32_t *xrgb,
                                   int w, int h, int stride_px);

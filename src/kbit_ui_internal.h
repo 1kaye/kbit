@@ -31,6 +31,7 @@ int            kbit_ui_add_node(kbit_ui_t *ui, const char *id, const char *label
 bool           kbit_ui_hit_visible(const kbit_ui_t *ui, kbit_rect_t r);
 bool           kbit_ui_hit_visible_layer(const kbit_ui_t *ui, kbit_rect_t r, int layer);
 void           kbit_ui_cycle_focus(kbit_ui_t *ui, bool reverse);
+void           kbit_dnd_draw_ghost(kbit_ui_t *ui);
 
 /* Defined in src/kbit_ui_layout.c */
 void kbit_ui_push_box(kbit_ui_t *ui, const char *id, int w, int h,
@@ -43,9 +44,15 @@ int  kbit_ui_utf8_prev_byte(const char *s, int pos);
 int  kbit_ui_utf8_next_byte(const char *s, int len, int pos);
 int  kbit_ui_utf8_prev_word(const char *s, int pos);
 int  kbit_ui_utf8_next_word(const char *s, int len, int pos);
+void kbit_ui_set_ime_rect(kbit_ui_t *ui, kbit_rect_t r);
 
-/* Defined in src/kbit_ui_overlay.c */
+/* Defined in src/kbit_ui_overlay.c
+ * Note: For arbitrary deferred popovers without coupling kbit_draw.c to
+ * kbit_ui_t, kbit_ui_overlay.c may redirect ui->canvas.px into a static BSS
+ * scratch buffer between begin/end and blit it in kbit_overlay_draw_deferred. */
 void kbit_overlay_begin_frame(kbit_ui_t *ui);
 void kbit_overlay_draw_deferred(kbit_ui_t *ui);
+void kbit_overlay_push_layer(kbit_ui_t *ui, const char *id, kbit_rect_t r);
+void kbit_overlay_pop_layer(kbit_ui_t *ui);
 
 #endif /* KBIT_UI_INTERNAL_H */

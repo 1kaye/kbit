@@ -54,6 +54,7 @@ typedef enum {
 } kbit_pixfmt_t;
 
 typedef struct kbit_wl kbit_wl_t;
+typedef struct kbit_popup kbit_popup_t;
 
 typedef struct {
     const char *app_id;
@@ -85,6 +86,10 @@ typedef struct {
                       int scale_120, int ui_scale);
     void (*on_drop)(void *ud, const char *data, size_t len);
     void (*on_close)(void *ud);
+    /* Optional v0.4 text-input-unstable-v3 (IME) callbacks */
+    void (*on_text_commit)(void *ud, const char *utf8);
+    void (*on_text_preedit)(void *ud, const char *utf8,
+                            int cursor_begin, int cursor_end);
 } kbit_wl_callbacks_t;
 
 typedef struct {
@@ -132,6 +137,8 @@ bool kbit_wl_uses_csd(const kbit_wl_t *wl);
 bool kbit_wl_is_fullscreen(const kbit_wl_t *wl);
 bool kbit_wl_is_maximized(const kbit_wl_t *wl);
 void kbit_wl_set_title(kbit_wl_t *wl, const char *title);
+void kbit_wl_set_min_size(kbit_wl_t *wl, int w, int h);
+void kbit_wl_set_max_size(kbit_wl_t *wl, int w, int h);
 void kbit_wl_set_fullscreen(kbit_wl_t *wl, bool fs);
 void kbit_wl_toggle_fullscreen(kbit_wl_t *wl);
 void kbit_wl_toggle_maximize(kbit_wl_t *wl);
@@ -147,6 +154,19 @@ bool kbit_wl_primary_read(kbit_wl_t *wl, char *buf, size_t cap,
 bool kbit_wl_primary_write(kbit_wl_t *wl, const char *utf8);
 bool kbit_wl_export_toplevel(kbit_wl_t *wl, char *out, size_t out_sz);
 void kbit_wl_unexport_toplevel(kbit_wl_t *wl);
+
+/* Optional v0.4 IME (text-input-unstable-v3) control */
+void kbit_wl_text_input_enable(kbit_wl_t *wl, bool enable,
+                               int x, int y, int w, int h);
+
+/* Optional v0.4 native xdg_popup surface (single-buffer SHM matching kbit_wl) */
+kbit_popup_t *kbit_wl_popup_create(kbit_wl_t *wl, int anchor_x, int anchor_y,
+                                   int anchor_w, int anchor_h, int w, int h);
+uint32_t     *kbit_wl_popup_pixels(kbit_popup_t *p, int *w, int *h,
+                                   int *stride_px, int *ui_scale);
+bool          kbit_wl_popup_present(kbit_popup_t *p);
+bool          kbit_wl_popup_resize(kbit_popup_t *p, int w, int h);
+void          kbit_wl_popup_destroy(kbit_popup_t *p);
 
 /* Mode 1: Standard UI Canvas (2-slot memfd XRGB8888 SHM ring) */
 uint32_t *kbit_wl_begin_frame(kbit_wl_t *wl, int *pw, int *ph,

@@ -27,7 +27,8 @@ PROTOS := \
 	$(PROTO_DIR)/tablet-unstable-v2-client-protocol.c \
 	$(PROTO_DIR)/cursor-shape-v1-client-protocol.c \
 	$(PROTO_DIR)/xdg-foreign-unstable-v2-client-protocol.c \
-	$(PROTO_DIR)/primary-selection-unstable-v1-client-protocol.c
+	$(PROTO_DIR)/primary-selection-unstable-v1-client-protocol.c \
+	$(PROTO_DIR)/text-input-unstable-v3-client-protocol.c
 
 PROTO_HDRS := $(PROTOS:.c=.h)
 
@@ -117,6 +118,14 @@ $(PROTO_DIR)/primary-selection-unstable-v1-client-protocol.h: $(WL_PROTO)/unstab
 	wayland-scanner client-header $< $@
 
 $(PROTO_DIR)/primary-selection-unstable-v1-client-protocol.c: $(WL_PROTO)/unstable/primary-selection/primary-selection-unstable-v1.xml
+	@mkdir -p $(PROTO_DIR)
+	wayland-scanner private-code $< $@
+
+$(PROTO_DIR)/text-input-unstable-v3-client-protocol.h: $(WL_PROTO)/unstable/text-input/text-input-unstable-v3.xml
+	@mkdir -p $(PROTO_DIR)
+	wayland-scanner client-header $< $@
+
+$(PROTO_DIR)/text-input-unstable-v3-client-protocol.c: $(WL_PROTO)/unstable/text-input/text-input-unstable-v3.xml
 	@mkdir -p $(PROTO_DIR)
 	wayland-scanner private-code $< $@
 
