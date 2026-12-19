@@ -22,10 +22,12 @@ kbit_rect_t kbit_alloc_rect(kbit_ui_t *ui, int w, int h) {
     if (lay->dir == 0) {
         lay->cur_y += rh + lay->gap;
     } else {
-        /* Vertically center items inside hbox when shorter than container inner height */
+        /* Vertically center items inside hbox (fall back to full height when rh exceeds inner height) */
         int inner_h = lay->bounds.h - lay->pad * 2;
         if (inner_h > rh) {
             r.y = lay->bounds.y + lay->pad + (inner_h - rh) / 2;
+        } else if (lay->bounds.h > rh) {
+            r.y = lay->bounds.y + (lay->bounds.h - rh) / 2;
         }
         lay->cur_x += rw + lay->gap;
     }
