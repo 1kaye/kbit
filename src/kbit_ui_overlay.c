@@ -1,8 +1,125 @@
 #include "kbit_ui_internal.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* Modal dialogs, popovers, context menus, dropdowns, and tooltips. */
+
+#define KBIT_MENU_MAX_ITEMS 32
+#define KBIT_TOOLTIP_DELAY_MS 400
+
+typedef struct {
+    char label[KBIT_UI_LABEL_MAX];
+    char shortcut[32];
+    int  y_off;
+    int  h;
+    bool disabled;
+    bool is_sep;
+} kbit_menu_item_buf_t;
+
+static struct {
+    bool                 active;
+    bool                 fresh;
+    bool                 dismissed_by_item;
+    bool                 has_state;
+    char                 state_id[KBIT_UI_ID_MAX];
+    char                 cur_id[KBIT_UI_ID_MAX];
+    bool                *open_ptr;
+    int                 *ax_ptr;
+    int                 *ay_ptr;
+    int                  orig_ax;
+    int                  orig_ay;
+    int                  w;
+    int                  cur_y;
+    int                  item_count;
+    int                  last_item_count;
+    int                  kb_idx;
+    int                  kb_move;
+    bool                 kb_activate;
+    kbit_rect_t          last_rect;
+    kbit_menu_item_buf_t items[KBIT_MENU_MAX_ITEMS];
+} g_ctx;
+
+static struct {
+    bool has_state;
+    char id[KBIT_UI_ID_MAX];
+    int  kb_idx;
+} g_dd;
+
+static kbit_rect_t clamp_to_viewport(const kbit_ui_t *ui, int x, int y, int w, int h) {
+    int sc = ui->canvas.scale > 0 ? ui->canvas.scale : 1;
+    int margin = 4 * sc;
+    int vw = ui->canvas.w;
+    int vh = ui->canvas.h;
+    if (vw > margin * 2 && w > vw - margin * 2) w = vw - margin * 2;
+    if (vh > margin * 2 && h > vh - margin * 2) h = vh - margin * 2;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (x + w > vw - margin) x = vw - margin - w;
+    if (y + h > vh - margin) y = vh - margin - h;
+    if (x < margin) x = margin;
+    if (y < margin) y = margin;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    return (kbit_rect_t){ x, y, w, h };
+}
+
+static kbit_rect_t anchor_popup_rect(const kbit_ui_t *ui, kbit_rect_t anchor, int w, int h) {
+    int sc = ui->canvas.scale > 0 ? ui->canvas.scale : 1;
+    int gap = 2 * sc;
+    int margin = 4 * sc;
+    int vw = ui->canvas.w;
+    int vh = ui->canvas.h;
+    if (vw > margin * 2 && w > vw - margin * 2) w = vw - margin * 2;
+    if (vh > margin * 2 && h > vh - margin * 2) h = vh - margin * 2;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+
+    int x = anchor.x;
+    if (x + w > vw - margin) x = anchor.x + anchor.w - w;
+    if (x + w > vw - margin) x = vw - margin - w;
+    if (x < margin) x = margin;
+
+    int y = anchor.y + anchor.h + gap;
+    if (y + h > vh - margin) {
+        int above_y = anchor.y - h - gap;
+        if (above_y >= margin) {
+            y = above_y;
+        } else {
+            int space_below = vh - (anchor.y + anchor.h);
+            int space_above = anchor.y;
+            y = (space_above > space_below) ? margin : (vh - margin - h);
+        }
+    }
+    if (y < margin) y = margin;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    return (kbit_rect_t){ x, y, w, h };
+}
+
+static void draw_overlay_surface(kbit_canvas_t *c, kbit_rect_t r, const kbit_theme_t *th) {
+    int sc = c->scale > 0 ? c->scale : 1;
+    kbit_rect_t sh_r = { r.x + r.w, r.y + 2 * sc, 2 * sc, r.h - sc };
+    kbit_rect_t sh_b = { r.x + 2 * sc, r.y + r.h, r.w, 2 * sc };
+    if (sh_r.h > 0) kbit_draw_rect(c, sh_r, 0x050505u);
+    if (sh_b.w > 0) kbit_draw_rect(c, sh_b, 0x050505u);
+    kbit_draw_rect(c, r, th->panel_bg);
+    kbit_draw_rect_outline(c, r, th->pill_bdr, sc);
+}
+
+static uint32_t fnv1a_str(uint32_t h, const char *s) {
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= *p;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static inline bool overlay_hit_visible(const kbit_ui_t *ui, kbit_rect_t r) {
+    if (!ui->mouse_in) return false;
+    if (ui->prev_modal_active && ui->modal_depth == 0) return false;
+    return kbit_ui_hit_visible_layer(ui, r, ui->modal_depth + ui->overlay_depth);
+}
 
 void kbit_modal_begin(kbit_ui_t *ui, const char *id, const char *title,
                       int w_log, int h_log) {
@@ -84,4 +201,654 @@ void kbit_modal_end(kbit_ui_t *ui) {
     if (!ui) return;
     kbit_ui_pop_box(ui);
     if (ui->modal_depth > 0) ui->modal_depth--;
+}
+
+bool kbit_popover_begin(kbit_ui_t *ui, const char *id, kbit_rect_t anchor,
+                        int w_log, int h_log, bool *open) {
+    if (!ui || !open || !*open) return false;
+    if (ui->stack_depth >= KBIT_UI_MAX_STACK) return false;
+
+    int sc = ui->canvas.scale;
+    int w = kbit_ui_sc_px(ui, w_log > 0 ? w_log : 220);
+    int h = kbit_ui_sc_px(ui, h_log > 0 ? h_log : 140);
+    kbit_rect_t r = anchor_popup_rect(ui, anchor, w, h);
+
+    if (ui->has_key && ui->key_sym == KBIT_KEY_ESCAPE) {
+        *open = false;
+        ui->has_key = false;
+        ui->key_consumed = true;
+        ui->wants_redraw = true;
+        return false;
+    }
+
+    bool l_press = kbit_ui_mouse_pressed(ui, KBIT_BTN_LEFT);
+    bool r_press = kbit_ui_mouse_pressed(ui, KBIT_BTN_RIGHT);
+    bool in_pop = ui->mouse_in && kbit_rect_contains(r, ui->mouse_x, ui->mouse_y);
+    bool in_anc = ui->mouse_in && kbit_rect_contains(anchor, ui->mouse_x, ui->mouse_y);
+
+    if ((l_press || r_press) && !in_pop && !in_anc) {
+        *open = false;
+        ui->overlay_hit_block = true;
+        ui->wants_redraw = true;
+        return false;
+    }
+
+    char nid[KBIT_UI_ID_MAX];
+    kbit_ui_make_id(ui, id, nid, sizeof(nid));
+
+    ui->overlay_depth++;
+    kbit_ui_copy_str(ui->overlay_id, sizeof(ui->overlay_id), nid);
+    ui->overlay_x = r.x;
+    ui->overlay_y = r.y;
+    ui->overlay_w = r.w;
+    ui->overlay_h = r.h;
+    if (in_pop) {
+        ui->overlay_hit_block = true;
+    }
+
+    kbit_rect_t prev_clip = ui->canvas.clip;
+    ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
+
+    draw_overlay_surface(&ui->canvas, r, &ui->theme);
+
+    int nidx = kbit_ui_add_node(ui, nid, "", KBIT_W_POPOVER, r, false);
+    if (nidx >= 0) {
+        ui->nodes[nidx].parent_idx = -1;
+        ui->nodes[nidx].layer = ui->modal_depth + ui->overlay_depth;
+    }
+
+    int pad = kbit_ui_sc_px(ui, 8);
+    int gap = kbit_ui_sc_px(ui, 6);
+    kbit_rect_t inner = { r.x + sc, r.y + sc, r.w - sc * 2, r.h - sc * 2 };
+    if (inner.w < 0) inner.w = 0;
+    if (inner.h < 0) inner.h = 0;
+    (void)kbit_canvas_clip(&ui->canvas, inner);
+
+    kbit_layout_t *lay = &ui->stack[ui->stack_depth++];
+    memset(lay, 0, sizeof(*lay));
+    lay->bounds = r;
+    lay->clip = ui->canvas.clip;
+    lay->prev_clip = prev_clip;
+    lay->pad = pad;
+    lay->gap = gap;
+    lay->cur_x = r.x + pad;
+    lay->cur_y = r.y + pad;
+    lay->dir = 0;
+    lay->node_idx = nidx;
+    return true;
+}
+
+void kbit_popover_end(kbit_ui_t *ui) {
+    if (!ui) return;
+    kbit_ui_pop_box(ui);
+    if (ui->overlay_depth > 0) ui->overlay_depth--;
+}
+
+bool kbit_context_menu_begin(kbit_ui_t *ui, const char *id, bool *open,
+                             int *ax, int *ay, int w_log) {
+    if (!ui || !open) return false;
+
+    char nid[KBIT_UI_ID_MAX];
+    kbit_ui_make_id(ui, id, nid, sizeof(nid));
+
+    if (!*open) {
+        if (g_ctx.has_state && strcmp(g_ctx.state_id, nid) == 0) {
+            g_ctx.has_state = false;
+            g_ctx.kb_idx = -1;
+        }
+        return false;
+    }
+
+    bool fresh = !(g_ctx.has_state && strcmp(g_ctx.state_id, nid) == 0);
+    int cur_ax = ax ? *ax : 0;
+    int cur_ay = ay ? *ay : 0;
+    int w = kbit_ui_sc_px(ui, w_log > 0 ? w_log : 180);
+
+    if (ui->has_key && ui->key_sym == KBIT_KEY_ESCAPE) {
+        *open = false;
+        ui->has_key = false;
+        ui->key_consumed = true;
+        g_ctx.has_state = false;
+        g_ctx.kb_idx = -1;
+        ui->wants_redraw = true;
+        return false;
+    }
+
+    bool in_last = !fresh && ui->mouse_in &&
+                   kbit_rect_contains(g_ctx.last_rect, ui->mouse_x, ui->mouse_y);
+    bool l_press = kbit_ui_mouse_pressed(ui, KBIT_BTN_LEFT);
+    bool r_press = kbit_ui_mouse_pressed(ui, KBIT_BTN_RIGHT);
+
+    if (!fresh && (l_press || r_press) && !in_last) {
+        bool reposition = r_press && (cur_ax != g_ctx.orig_ax || cur_ay != g_ctx.orig_ay);
+        if (!reposition) {
+            *open = false;
+            g_ctx.has_state = false;
+            g_ctx.kb_idx = -1;
+            ui->overlay_hit_block = true;
+            ui->wants_redraw = true;
+            return false;
+        }
+        fresh = true;
+    }
+
+    if (fresh) {
+        g_ctx.kb_idx = -1;
+        g_ctx.last_item_count = 0;
+        g_ctx.last_rect = (kbit_rect_t){ cur_ax, cur_ay, w, 0 };
+    }
+
+    g_ctx.kb_move = 0;
+    g_ctx.kb_activate = false;
+    if (!fresh && ui->has_key) {
+        if (ui->key_sym == KBIT_KEY_DOWN) {
+            g_ctx.kb_move = 1;
+            ui->has_key = false;
+            ui->key_consumed = true;
+        } else if (ui->key_sym == KBIT_KEY_UP) {
+            g_ctx.kb_move = -1;
+            ui->has_key = false;
+            ui->key_consumed = true;
+        } else if (kbit_ui_is_enter_key(ui->key_sym) || ui->key_sym == KBIT_KEY_SPACE) {
+            if (g_ctx.kb_idx >= 0 && g_ctx.kb_idx < g_ctx.last_item_count) {
+                g_ctx.kb_activate = true;
+                ui->has_key = false;
+                ui->key_consumed = true;
+            }
+        }
+    }
+
+    g_ctx.active = true;
+    g_ctx.fresh = fresh;
+    g_ctx.dismissed_by_item = false;
+    g_ctx.open_ptr = open;
+    g_ctx.ax_ptr = ax;
+    g_ctx.ay_ptr = ay;
+    g_ctx.orig_ax = cur_ax;
+    g_ctx.orig_ay = cur_ay;
+    g_ctx.w = w;
+    g_ctx.cur_y = 0;
+    g_ctx.item_count = 0;
+    kbit_ui_copy_str(g_ctx.cur_id, sizeof(g_ctx.cur_id), nid);
+
+    ui->overlay_depth++;
+    kbit_ui_copy_str(ui->overlay_id, sizeof(ui->overlay_id), nid);
+    if (!fresh) {
+        ui->overlay_x = g_ctx.last_rect.x;
+        ui->overlay_y = g_ctx.last_rect.y;
+        ui->overlay_w = g_ctx.last_rect.w;
+        ui->overlay_h = g_ctx.last_rect.h;
+    }
+    if (in_last || fresh) {
+        ui->overlay_hit_block = true;
+    }
+    return true;
+}
+
+bool kbit_context_menu_item(kbit_ui_t *ui, const char *label,
+                            const char *shortcut, bool disabled) {
+    if (!ui || !g_ctx.active || g_ctx.dismissed_by_item) return false;
+    if (g_ctx.item_count >= KBIT_MENU_MAX_ITEMS) return false;
+
+    int sc = ui->canvas.scale;
+    int pad_y = kbit_ui_sc_px(ui, 4);
+    int item_h = KBIT_FONT_H * sc + kbit_ui_sc_px(ui, 8);
+    int idx = g_ctx.item_count++;
+
+    kbit_menu_item_buf_t *it = &g_ctx.items[idx];
+    kbit_ui_copy_str(it->label, sizeof(it->label), label ? label : "");
+    kbit_ui_copy_str(it->shortcut, sizeof(it->shortcut), shortcut ? shortcut : "");
+    it->y_off = g_ctx.cur_y;
+    it->h = item_h;
+    it->disabled = disabled;
+    it->is_sep = false;
+    g_ctx.cur_y += item_h;
+
+    kbit_rect_t item_r = {
+        g_ctx.last_rect.x + sc,
+        g_ctx.last_rect.y + pad_y + it->y_off,
+        g_ctx.last_rect.w - sc * 2,
+        it->h
+    };
+    bool hov = !g_ctx.fresh && !disabled && ui->mouse_in &&
+               kbit_rect_contains(item_r, ui->mouse_x, ui->mouse_y);
+    if (hov) {
+        ui->cursor = KBIT_CURSOR_POINTER;
+        g_ctx.kb_idx = idx;
+    }
+
+    bool l_click = !disabled && hov && kbit_ui_mouse_pressed(ui, KBIT_BTN_LEFT);
+    bool k_click = !disabled && g_ctx.kb_activate && g_ctx.kb_idx == idx;
+    if (l_click || k_click) {
+        if (g_ctx.open_ptr) *g_ctx.open_ptr = false;
+        g_ctx.has_state = false;
+        g_ctx.kb_idx = -1;
+        g_ctx.dismissed_by_item = true;
+        ui->overlay_hit_block = true;
+        ui->wants_redraw = true;
+        return true;
+    }
+    return false;
+}
+
+void kbit_context_menu_sep(kbit_ui_t *ui) {
+    if (!ui || !g_ctx.active || g_ctx.dismissed_by_item) return;
+    if (g_ctx.item_count >= KBIT_MENU_MAX_ITEMS) return;
+
+    int sep_h = kbit_ui_sc_px(ui, 9);
+    int idx = g_ctx.item_count++;
+    kbit_menu_item_buf_t *it = &g_ctx.items[idx];
+    it->label[0] = '\0';
+    it->shortcut[0] = '\0';
+    it->y_off = g_ctx.cur_y;
+    it->h = sep_h;
+    it->disabled = true;
+    it->is_sep = true;
+    g_ctx.cur_y += sep_h;
+}
+
+void kbit_context_menu_end(kbit_ui_t *ui) {
+    if (!ui || !g_ctx.active) return;
+    if (g_ctx.dismissed_by_item) {
+        g_ctx.active = false;
+        if (ui->overlay_depth > 0) ui->overlay_depth--;
+        return;
+    }
+
+    int sc = ui->canvas.scale;
+    int pad_x = kbit_ui_sc_px(ui, 10);
+    int pad_y = kbit_ui_sc_px(ui, 4);
+    int n = g_ctx.item_count;
+
+    if (g_ctx.kb_move != 0 && n > 0) {
+        int cur = g_ctx.kb_idx;
+        if (cur < 0 || cur >= n) {
+            cur = (g_ctx.kb_move > 0) ? -1 : n;
+        }
+        int next = -1;
+        for (int step = 0; step < n; step++) {
+            cur = (cur + g_ctx.kb_move + n) % n;
+            if (!g_ctx.items[cur].is_sep && !g_ctx.items[cur].disabled) {
+                next = cur;
+                break;
+            }
+        }
+        g_ctx.kb_idx = next;
+    }
+
+    int total_h = pad_y * 2 + g_ctx.cur_y;
+    kbit_rect_t r = clamp_to_viewport(ui, g_ctx.orig_ax, g_ctx.orig_ay, g_ctx.w, total_h);
+
+    g_ctx.last_rect = r;
+    g_ctx.last_item_count = n;
+    g_ctx.has_state = true;
+    kbit_ui_copy_str(g_ctx.state_id, sizeof(g_ctx.state_id), g_ctx.cur_id);
+
+    ui->overlay_x = r.x;
+    ui->overlay_y = r.y;
+    ui->overlay_w = r.w;
+    ui->overlay_h = r.h;
+    if (ui->mouse_in && kbit_rect_contains(r, ui->mouse_x, ui->mouse_y)) {
+        ui->overlay_hit_block = true;
+    }
+
+    kbit_rect_t prev_clip = ui->canvas.clip;
+    ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
+
+    draw_overlay_surface(&ui->canvas, r, &ui->theme);
+
+    int nidx = kbit_ui_add_node(ui, g_ctx.cur_id, "", KBIT_W_MENU, r, false);
+    if (nidx >= 0) {
+        ui->nodes[nidx].parent_idx = -1;
+        ui->nodes[nidx].layer = ui->modal_depth + ui->overlay_depth;
+    }
+
+    for (int i = 0; i < n; i++) {
+        const kbit_menu_item_buf_t *it = &g_ctx.items[i];
+        int iy = r.y + pad_y + it->y_off;
+        if (it->is_sep) {
+            int ly = iy + it->h / 2;
+            kbit_draw_hline(&ui->canvas, r.x + sc * 2, ly, r.w - sc * 4,
+                            ui->theme.hairline, sc);
+            continue;
+        }
+        kbit_rect_t item_r = { r.x + sc, iy, r.w - sc * 2, it->h };
+        bool hov = !it->disabled && ui->mouse_in &&
+                   kbit_rect_contains(item_r, ui->mouse_x, ui->mouse_y);
+        bool sel = !it->disabled && (i == g_ctx.kb_idx);
+        if (hov) ui->cursor = KBIT_CURSOR_POINTER;
+        if (hov || sel) {
+            kbit_draw_rect(&ui->canvas, item_r,
+                           sel ? ui->theme.row_sel : ui->theme.row_hover);
+        }
+
+        int ty = item_r.y + (item_r.h - KBIT_FONT_H * sc) / 2;
+        int sc_w = 0;
+        if (it->shortcut[0]) {
+            sc_w = kbit_font_text_width(it->shortcut, sc);
+            int sx = r.x + r.w - pad_x - sc_w;
+            kbit_draw_text_clipped(&ui->canvas, sx, ty, sc_w, it->shortcut,
+                                   it->disabled ? ui->theme.btn_dis_fg : ui->theme.text_dim);
+        }
+        int lbl_gap = sc_w > 0 ? kbit_ui_sc_px(ui, 12) : 0;
+        int max_lw = (r.w - pad_x * 2) - sc_w - lbl_gap;
+        if (max_lw > 0 && it->label[0]) {
+            uint32_t fg = it->disabled ? ui->theme.btn_dis_fg
+                                       : ((hov || sel) ? ui->theme.accent : ui->theme.text_pri);
+            kbit_draw_text_clipped(&ui->canvas, r.x + pad_x, ty, max_lw, it->label, fg);
+        }
+    }
+
+    ui->canvas.clip = prev_clip;
+    g_ctx.active = false;
+    if (ui->overlay_depth > 0) ui->overlay_depth--;
+}
+
+bool kbit_dropdown(kbit_ui_t *ui, const char *id, const char *label,
+                   const char *const *options, int count, int *idx, bool *open) {
+    if (!ui || !options || count <= 0 || !idx || !open) return false;
+    if (*idx < 0) *idx = 0;
+    if (*idx >= count) *idx = count - 1;
+    int old_idx = *idx;
+
+    int sc = ui->canvas.scale;
+    int pad_x = kbit_ui_sc_px(ui, 10);
+    int pad_y = kbit_ui_sc_px(ui, 4);
+    int h = KBIT_FONT_H * sc + pad_y * 2;
+
+    int max_opt_w = 0;
+    for (int i = 0; i < count; i++) {
+        int ow = kbit_font_text_width(options[i] ? options[i] : "", sc);
+        if (ow > max_opt_w) max_opt_w = ow;
+    }
+    int chev_w = kbit_font_text_width("  v", sc);
+    int box_w = max_opt_w + chev_w + pad_x * 2;
+
+    const char *lbl = label ? label : "";
+    int lbl_w = lbl[0] ? kbit_font_text_width(lbl, sc) : 0;
+    int gap = lbl_w > 0 ? kbit_ui_sc_px(ui, 10) : 0;
+
+    kbit_layout_t *lay = kbit_ui_cur_layout(ui);
+    int req_w = (lay && lay->dir == 0) ? 0 : (lbl_w + gap + box_w);
+    kbit_rect_t r = kbit_alloc_rect(ui, req_w, h);
+    if (box_w > r.w) box_w = r.w;
+    kbit_rect_t box = (lay && lay->dir == 0)
+        ? (kbit_rect_t){ r.x + r.w - box_w, r.y, box_w, r.h }
+        : (kbit_rect_t){ r.x + lbl_w + gap, r.y, box_w, r.h };
+    if (box.x < r.x) {
+        box.x = r.x;
+        box.w = r.w;
+    }
+
+    int nidx = kbit_ui_add_node(ui, id, lbl, KBIT_W_DROPDOWN, box, true);
+    const char *nid = (nidx >= 0) ? ui->nodes[nidx].id : "";
+    bool hov_btn = overlay_hit_visible(ui, box);
+    bool focused = (ui->focus_id[0] && nid[0] && strcmp(ui->focus_id, nid) == 0);
+    bool changed = false;
+    bool just_opened = false;
+
+    if (hov_btn) {
+        ui->cursor = KBIT_CURSOR_POINTER;
+        if (kbit_ui_mouse_pressed(ui, KBIT_BTN_LEFT)) {
+            *open = !*open;
+            kbit_ui_set_focus_id(ui, nid);
+            focused = true;
+            ui->wants_redraw = true;
+            if (*open) {
+                just_opened = true;
+                g_dd.has_state = true;
+                kbit_ui_copy_str(g_dd.id, sizeof(g_dd.id), nid);
+                g_dd.kb_idx = *idx;
+            } else if (g_dd.has_state && strcmp(g_dd.id, nid) == 0) {
+                g_dd.has_state = false;
+            }
+        }
+    }
+
+    if (focused && !*open && ui->has_key) {
+        if (kbit_ui_is_enter_key(ui->key_sym) || ui->key_sym == KBIT_KEY_SPACE ||
+            ui->key_sym == KBIT_KEY_DOWN || ui->key_sym == KBIT_KEY_UP) {
+            *open = true;
+            just_opened = true;
+            g_dd.has_state = true;
+            kbit_ui_copy_str(g_dd.id, sizeof(g_dd.id), nid);
+            g_dd.kb_idx = *idx;
+            ui->has_key = false;
+            ui->key_consumed = true;
+            ui->wants_redraw = true;
+        }
+    }
+
+    if (lbl_w > 0 && box.x > r.x + kbit_ui_sc_px(ui, 4)) {
+        int ty = r.y + (r.h - KBIT_FONT_H * sc) / 2;
+        kbit_draw_text_clipped(&ui->canvas, r.x, ty, box.x - r.x - kbit_ui_sc_px(ui, 6),
+                               lbl, ui->theme.text_pri);
+    }
+
+    const char *cur_opt = options[*idx] ? options[*idx] : "";
+    kbit_draw_rect(&ui->canvas, box, (hov_btn || *open) ? ui->theme.pill_hover : ui->theme.pill_bg);
+    kbit_draw_rect_outline(&ui->canvas, box,
+                           (focused || *open) ? ui->theme.accent : ui->theme.pill_bdr, sc);
+    int bty = box.y + (box.h - KBIT_FONT_H * sc) / 2;
+    int cx = box.x + box.w - pad_x - KBIT_FONT_W * sc;
+    kbit_draw_text(&ui->canvas, cx, bty, *open ? "^" : "v", ui->theme.text_sec);
+    int opt_area_w = cx - (box.x + pad_x) - KBIT_FONT_W * sc;
+    int cur_tw = kbit_font_text_width(cur_opt, sc);
+    if (opt_area_w > 0) {
+        kbit_draw_text_clipped(&ui->canvas, box.x + pad_x, bty, opt_area_w, cur_opt,
+                               ui->theme.text_pri);
+    }
+
+    if (*open) {
+        int item_pad_y = kbit_ui_sc_px(ui, 4);
+        int item_h = KBIT_FONT_H * sc + kbit_ui_sc_px(ui, 8);
+        int pop_h = item_pad_y * 2 + count * item_h;
+        kbit_rect_t pop = anchor_popup_rect(ui, box, box.w, pop_h);
+
+        bool in_pop = ui->mouse_in && kbit_rect_contains(pop, ui->mouse_x, ui->mouse_y);
+        bool in_btn = ui->mouse_in && kbit_rect_contains(box, ui->mouse_x, ui->mouse_y);
+        bool l_press = kbit_ui_mouse_pressed(ui, KBIT_BTN_LEFT);
+        bool r_press = kbit_ui_mouse_pressed(ui, KBIT_BTN_RIGHT);
+
+        if (!just_opened && ui->has_key && ui->key_sym == KBIT_KEY_ESCAPE) {
+            *open = false;
+            if (g_dd.has_state && strcmp(g_dd.id, nid) == 0) g_dd.has_state = false;
+            ui->has_key = false;
+            ui->key_consumed = true;
+            ui->wants_redraw = true;
+        } else if (!just_opened && (l_press || r_press) && !in_pop && !in_btn) {
+            *open = false;
+            if (g_dd.has_state && strcmp(g_dd.id, nid) == 0) g_dd.has_state = false;
+            ui->overlay_hit_block = true;
+            ui->wants_redraw = true;
+        } else {
+            if (!g_dd.has_state || strcmp(g_dd.id, nid) != 0) {
+                g_dd.has_state = true;
+                kbit_ui_copy_str(g_dd.id, sizeof(g_dd.id), nid);
+                g_dd.kb_idx = *idx;
+            }
+            if (g_dd.kb_idx < 0) g_dd.kb_idx = 0;
+            if (g_dd.kb_idx >= count) g_dd.kb_idx = count - 1;
+
+            if (!just_opened && ui->has_key) {
+                if (ui->key_sym == KBIT_KEY_DOWN) {
+                    g_dd.kb_idx = (g_dd.kb_idx + 1) % count;
+                    ui->has_key = false;
+                    ui->key_consumed = true;
+                    ui->wants_redraw = true;
+                } else if (ui->key_sym == KBIT_KEY_UP) {
+                    g_dd.kb_idx = (g_dd.kb_idx - 1 + count) % count;
+                    ui->has_key = false;
+                    ui->key_consumed = true;
+                    ui->wants_redraw = true;
+                } else if (kbit_ui_is_enter_key(ui->key_sym) || ui->key_sym == KBIT_KEY_SPACE) {
+                    *idx = g_dd.kb_idx;
+                    changed = (*idx != old_idx);
+                    *open = false;
+                    g_dd.has_state = false;
+                    ui->has_key = false;
+                    ui->key_consumed = true;
+                    ui->wants_redraw = true;
+                }
+            }
+
+            if (*open) {
+                for (int i = 0; i < count; i++) {
+                    kbit_rect_t ir = {
+                        pop.x + sc,
+                        pop.y + item_pad_y + i * item_h,
+                        pop.w - sc * 2,
+                        item_h
+                    };
+                    if (ir.y + ir.h > pop.y + pop.h - sc) break;
+                    if (ui->mouse_in && kbit_rect_contains(ir, ui->mouse_x, ui->mouse_y)) {
+                        ui->cursor = KBIT_CURSOR_POINTER;
+                        g_dd.kb_idx = i;
+                        if (!just_opened && l_press) {
+                            *idx = i;
+                            changed = (*idx != old_idx);
+                            *open = false;
+                            g_dd.has_state = false;
+                            ui->overlay_hit_block = true;
+                            ui->wants_redraw = true;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if (*open) {
+                char menu_id[KBIT_UI_ID_MAX];
+                snprintf(menu_id, sizeof(menu_id), "%.58s_menu", nid);
+
+                ui->overlay_depth++;
+                kbit_ui_copy_str(ui->overlay_id, sizeof(ui->overlay_id), menu_id);
+                ui->overlay_x = pop.x;
+                ui->overlay_y = pop.y;
+                ui->overlay_w = pop.w;
+                ui->overlay_h = pop.h;
+                if (in_pop) ui->overlay_hit_block = true;
+
+                kbit_rect_t prev_clip = ui->canvas.clip;
+                ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
+
+                draw_overlay_surface(&ui->canvas, pop, &ui->theme);
+
+                int midx = kbit_ui_add_node(ui, menu_id, "", KBIT_W_DROPDOWN, pop, false);
+                if (midx >= 0) {
+                    ui->nodes[midx].parent_idx = -1;
+                    ui->nodes[midx].layer = ui->modal_depth + ui->overlay_depth;
+                }
+
+                for (int i = 0; i < count; i++) {
+                    kbit_rect_t ir = {
+                        pop.x + sc,
+                        pop.y + item_pad_y + i * item_h,
+                        pop.w - sc * 2,
+                        item_h
+                    };
+                    if (ir.y + ir.h > pop.y + pop.h - sc) break;
+                    bool ihov = ui->mouse_in && kbit_rect_contains(ir, ui->mouse_x, ui->mouse_y);
+                    bool is_cur = (i == *idx);
+                    bool is_kb = (i == g_dd.kb_idx);
+                    if (ihov || is_kb) {
+                        kbit_draw_rect(&ui->canvas, ir,
+                                       is_kb ? ui->theme.row_sel : ui->theme.row_hover);
+                    }
+                    if (is_cur) {
+                        kbit_draw_vline(&ui->canvas, ir.x, ir.y, ir.h, ui->theme.accent, sc * 2);
+                    }
+                    int ity = ir.y + (ir.h - KBIT_FONT_H * sc) / 2;
+                    const char *opt = options[i] ? options[i] : "";
+                    uint32_t fg = is_cur ? ui->theme.accent
+                                         : ((ihov || is_kb) ? ui->theme.text_pri : ui->theme.text_sec);
+                    kbit_draw_text_clipped(&ui->canvas, ir.x + pad_x, ity,
+                                           ir.w - pad_x * 2, opt, fg);
+                }
+
+                ui->canvas.clip = prev_clip;
+                if (ui->overlay_depth > 0) ui->overlay_depth--;
+            }
+        }
+    }
+
+    if (nidx >= 0) {
+        cur_opt = options[*idx] ? options[*idx] : "";
+        ui->nodes[nidx].hovered = hov_btn;
+        ui->nodes[nidx].focused = focused;
+        ui->nodes[nidx].active = *open || changed;
+        ui->nodes[nidx].clipped_label = (opt_area_w > 0 && cur_tw > opt_area_w);
+        kbit_ui_copy_str(ui->nodes[nidx].value, sizeof(ui->nodes[nidx].value), cur_opt);
+    }
+    return changed;
+}
+
+void kbit_tooltip(kbit_ui_t *ui, kbit_rect_t target, const char *text) {
+    if (!ui || !text || !*text) return;
+
+    uint32_t h = fnv1a_str(2166136261u, text);
+    h ^= (uint32_t)target.w * 2654435761u;
+    h ^= (uint32_t)target.h * 2246822519u;
+    char tid[KBIT_UI_ID_MAX];
+    snprintf(tid, sizeof(tid), "tt:%d,%d:%08x", target.x, target.y, h);
+
+    bool blocked = (ui->prev_modal_active && ui->modal_depth == 0) ||
+                   (ui->prev_overlay_active && ui->overlay_hit_block &&
+                    (ui->modal_depth + ui->overlay_depth) == 0);
+    bool hov = ui->mouse_in && !blocked &&
+               kbit_rect_contains(kbit_rect_intersect(target, ui->canvas.clip),
+                                  ui->mouse_x, ui->mouse_y);
+
+    if (!hov) {
+        if (strcmp(ui->tooltip_id, tid) == 0) {
+            ui->tooltip_id[0] = '\0';
+            ui->tooltip_hover_ms = 0;
+        }
+        return;
+    }
+
+    if (strcmp(ui->tooltip_id, tid) != 0) {
+        kbit_ui_copy_str(ui->tooltip_id, sizeof(ui->tooltip_id), tid);
+        ui->tooltip_hover_ms = ui->now_ms;
+        ui->tooltip_x = ui->mouse_x;
+        ui->tooltip_y = ui->mouse_y;
+        return;
+    }
+
+    int64_t elapsed = ui->now_ms - ui->tooltip_hover_ms;
+    if (elapsed < KBIT_TOOLTIP_DELAY_MS) {
+        ui->tooltip_x = ui->mouse_x;
+        ui->tooltip_y = ui->mouse_y;
+        return;
+    }
+
+    int sc = ui->canvas.scale;
+    int pad_x = kbit_ui_sc_px(ui, 8);
+    int pad_y = kbit_ui_sc_px(ui, 4);
+    int tw = kbit_font_text_width(text, sc);
+    int w = tw + pad_x * 2;
+    int box_h = KBIT_FONT_H * sc + pad_y * 2;
+
+    int tx = ui->tooltip_x + kbit_ui_sc_px(ui, 10);
+    int ty = ui->tooltip_y + kbit_ui_sc_px(ui, 18);
+    kbit_rect_t r = clamp_to_viewport(ui, tx, ty, w, box_h);
+    if (r.y <= ui->tooltip_y && ui->tooltip_y < r.y + r.h) {
+        int above_y = ui->tooltip_y - r.h - kbit_ui_sc_px(ui, 8);
+        r = clamp_to_viewport(ui, tx, above_y, w, box_h);
+    }
+
+    kbit_rect_t prev_clip = ui->canvas.clip;
+    ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
+
+    draw_overlay_surface(&ui->canvas, r, &ui->theme);
+    kbit_draw_text_clipped(&ui->canvas, r.x + pad_x, r.y + pad_y,
+                           r.w - pad_x * 2, text, ui->theme.text_pri);
+
+    int tidx = kbit_ui_add_node(ui, tid, text, KBIT_W_TOOLTIP, r, false);
+    if (tidx >= 0) {
+        ui->nodes[tidx].parent_idx = -1;
+        ui->nodes[tidx].layer = ui->modal_depth + ui->overlay_depth + 1;
+    }
+
+    ui->canvas.clip = prev_clip;
 }

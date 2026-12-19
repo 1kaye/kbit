@@ -6,6 +6,17 @@
 
 /* Standard immediate-mode UI widgets and CSD titlebar. */
 
+static inline bool widget_hit_visible(const kbit_ui_t *ui, kbit_rect_t r) {
+    if (!ui->mouse_in) return false;
+    if (ui->prev_modal_active && ui->modal_depth == 0) return false;
+    return kbit_ui_hit_visible_layer(ui, r, ui->modal_depth + ui->overlay_depth);
+}
+
+static struct {
+    char    id[KBIT_UI_ID_MAX];
+    int64_t next_ms;
+} g_stepper_rep;
+
 void kbit_label(kbit_ui_t *ui, const char *id, const char *text, uint32_t color) {
     if (!text) text = "";
     int sc = ui->canvas.scale;
@@ -57,7 +68,7 @@ bool kbit_badge(kbit_ui_t *ui, const char *id, const char *text,
     kbit_rect_t r = kbit_alloc_rect(ui, w, h);
 
     int idx = kbit_ui_add_node(ui, id, text, KBIT_W_BADGE, r, clickable);
-    bool hov = clickable && kbit_ui_hit_visible(ui, r);
+    bool hov = clickable && widget_hit_visible(ui, r);
     bool focused = clickable && idx >= 0 && ui->focus_id[0] &&
                    strcmp(ui->focus_id, ui->nodes[idx].id) == 0;
     bool clicked = false;
@@ -103,7 +114,7 @@ bool kbit_button(kbit_ui_t *ui, const char *id, const char *label, kbit_btn_styl
 
     bool disabled = (style == KBIT_BTN_DISABLED);
     int idx = kbit_ui_add_node(ui, id, label, KBIT_W_BUTTON, r, !disabled);
-    bool hov = !disabled && kbit_ui_hit_visible(ui, r);
+    bool hov = !disabled && widget_hit_visible(ui, r);
     bool focused = !disabled && idx >= 0 && ui->focus_id[0] &&
                    strcmp(ui->focus_id, ui->nodes[idx].id) == 0;
     bool clicked = false;
@@ -171,7 +182,7 @@ bool kbit_toggle(kbit_ui_t *ui, const char *id, const char *label, bool *val) {
     kbit_rect_t r = kbit_alloc_rect(ui, w, h);
 
     int idx = kbit_ui_add_node(ui, id, label, KBIT_W_TOGGLE, r, true);
-    bool hov = kbit_ui_hit_visible(ui, r);
+    bool hov = widget_hit_visible(ui, r);
     bool focused = idx >= 0 && ui->focus_id[0] && strcmp(ui->focus_id, ui->nodes[idx].id) == 0;
     bool changed = false;
 
@@ -229,7 +240,7 @@ bool kbit_checkbox(kbit_ui_t *ui, const char *id, const char *label, bool *val) 
     kbit_rect_t r = kbit_alloc_rect(ui, w, h);
 
     int idx = kbit_ui_add_node(ui, id, label, KBIT_W_CHECKBOX, r, true);
-    bool hov = kbit_ui_hit_visible(ui, r);
+    bool hov = widget_hit_visible(ui, r);
     bool focused = idx >= 0 && ui->focus_id[0] && strcmp(ui->focus_id, ui->nodes[idx].id) == 0;
     bool changed = false;
 
@@ -285,7 +296,7 @@ bool kbit_radio(kbit_ui_t *ui, const char *id, const char *label, int *val, int 
     kbit_rect_t r = kbit_alloc_rect(ui, w, h);
 
     int idx = kbit_ui_add_node(ui, id, label, KBIT_W_RADIO, r, true);
-    bool hov = kbit_ui_hit_visible(ui, r);
+    bool hov = widget_hit_visible(ui, r);
     bool focused = idx >= 0 && ui->focus_id[0] && strcmp(ui->focus_id, ui->nodes[idx].id) == 0;
     bool selected = (*val == option_val);
     bool changed = false;
@@ -364,7 +375,7 @@ static bool draw_choice_strip(kbit_ui_t *ui, const char *id, const char *const *
         snprintf(item_id, sizeof(item_id), "%s_%d", (id && *id) ? id : (is_tabs ? "tab" : "pill"), i);
         int idx = kbit_ui_add_node(ui, item_id, lbl, is_tabs ? KBIT_W_TAB : KBIT_W_PILL, r, true);
         bool sel = (*active_idx == i);
-        bool hov = kbit_ui_hit_visible(ui, r);
+        bool hov = widget_hit_visible(ui, r);
         bool focused = idx >= 0 && ui->focus_id[0] && strcmp(ui->focus_id, ui->nodes[idx].id) == 0;
 
         if (hov) {
@@ -478,7 +489,7 @@ bool kbit_select(kbit_ui_t *ui, const char *id, const char *label,
 
     int nidx = kbit_ui_add_node(ui, id, lbl, KBIT_W_SELECT, box, true);
     const char *nid = (nidx >= 0) ? ui->nodes[nidx].id : "";
-    bool hov = kbit_ui_hit_visible(ui, box);
+    bool hov = widget_hit_visible(ui, box);
     bool focused = (ui->focus_id[0] && nid[0] && strcmp(ui->focus_id, nid) == 0);
     bool changed = false;
 
@@ -549,7 +560,7 @@ bool kbit_kv_row(kbit_ui_t *ui, const char *id, const char *key,
 
     int nidx = kbit_ui_add_node(ui, id, key, KBIT_W_KV_ROW, r, clickable);
     const char *nid = (nidx >= 0) ? ui->nodes[nidx].id : "";
-    bool hov = clickable && kbit_ui_hit_visible(ui, r);
+    bool hov = clickable && widget_hit_visible(ui, r);
     bool focused = clickable && ui->focus_id[0] && nid[0] && strcmp(ui->focus_id, nid) == 0;
     bool clicked = false;
 
@@ -616,7 +627,7 @@ static bool slider_core(kbit_ui_t *ui, const char *id, const char *label,
 
     int idx = kbit_ui_add_node(ui, id, label ? label : "", KBIT_W_SLIDER, trk_hit, true);
     const char *nid = (idx >= 0) ? ui->nodes[idx].id : "";
-    bool hov = kbit_ui_hit_visible(ui, trk_hit);
+    bool hov = widget_hit_visible(ui, trk_hit);
     bool dragging = (ui->active_id[0] && nid[0] && strcmp(ui->active_id, nid) == 0 && ui->mouse_down);
     bool focused = (ui->focus_id[0] && nid[0] && strcmp(ui->focus_id, nid) == 0);
     bool changed = false;
@@ -776,10 +787,10 @@ kbit_csd_action_t kbit_csd_titlebar(kbit_ui_t *ui, const char *title, bool maxim
                            r_drag.w - kbit_ui_sc_px(ui, 16), title ? title : "", ui->theme.text_pri);
 
     kbit_csd_action_t act = KBIT_CSD_NONE;
-    bool hc = kbit_ui_hit_visible(ui, r_close);
-    bool hx = kbit_ui_hit_visible(ui, r_max);
-    bool hm = kbit_ui_hit_visible(ui, r_min);
-    bool hd = kbit_ui_hit_visible(ui, r_drag);
+    bool hc = widget_hit_visible(ui, r_close);
+    bool hx = widget_hit_visible(ui, r_max);
+    bool hm = widget_hit_visible(ui, r_min);
+    bool hd = widget_hit_visible(ui, r_drag);
 
     kbit_draw_rect(&ui->canvas, r_min, hm ? ui->theme.hover_bg : ui->theme.bar_bg);
     kbit_draw_text(&ui->canvas, r_min.x + (btn_w - KBIT_FONT_W * sc) / 2, ty, "-", ui->theme.text_pri);
@@ -804,4 +815,412 @@ kbit_csd_action_t kbit_csd_titlebar(kbit_ui_t *ui, const char *title, bool maxim
     (void)kbit_ui_add_node(ui, "_csd_max", maximized ? "=" : "+", KBIT_W_BUTTON, r_max, true);
     (void)kbit_ui_add_node(ui, "_csd_close", "x", KBIT_W_BUTTON, r_close, true);
     return act;
+}
+
+bool kbit_stepper_i(kbit_ui_t *ui, const char *id, const char *label,
+                    int *val, int min_v, int max_v, int step) {
+    if (!ui || !val || max_v < min_v) return false;
+    if (step <= 0) step = 1;
+    if (*val < min_v) *val = min_v;
+    if (*val > max_v) *val = max_v;
+    int old_val = *val;
+
+    int sc = ui->canvas.scale;
+    int pad_x = kbit_ui_sc_px(ui, 8);
+    int pad_y = kbit_ui_sc_px(ui, 4);
+    int h = KBIT_FONT_H * sc + pad_y * 2;
+    int btn_w = h;
+
+    char min_s[32], max_s[32], cur_s[32];
+    snprintf(min_s, sizeof(min_s), "%d", min_v);
+    snprintf(max_s, sizeof(max_s), "%d", max_v);
+    int w_min = kbit_font_text_width(min_s, sc);
+    int w_max = kbit_font_text_width(max_s, sc);
+    int w_floor = KBIT_FONT_W * sc * 4;
+    int val_inner = w_min > w_max ? w_min : w_max;
+    if (val_inner < w_floor) val_inner = w_floor;
+    int val_w = val_inner + pad_x * 2;
+    int ctrl_w = btn_w + val_w + btn_w;
+
+    const char *lbl = label ? label : "";
+    int lbl_w = lbl[0] ? kbit_font_text_width(lbl, sc) : 0;
+    int gap = lbl_w > 0 ? kbit_ui_sc_px(ui, 10) : 0;
+
+    kbit_layout_t *lay = kbit_ui_cur_layout(ui);
+    int req_w = (lay && lay->dir == 0) ? 0 : (lbl_w + gap + ctrl_w);
+    kbit_rect_t r = kbit_alloc_rect(ui, req_w, h);
+    if (ctrl_w > r.w) {
+        ctrl_w = r.w;
+        int min_btn = KBIT_FONT_W * sc + kbit_ui_sc_px(ui, 4);
+        btn_w = ctrl_w / 3;
+        if (btn_w > h) btn_w = h;
+        if (btn_w < min_btn) btn_w = ctrl_w / 3;
+        val_w = ctrl_w - btn_w * 2;
+        if (val_w < 0) val_w = 0;
+    }
+
+    kbit_rect_t ctrl = (lay && lay->dir == 0)
+        ? (kbit_rect_t){ r.x + r.w - ctrl_w, r.y, ctrl_w, r.h }
+        : (kbit_rect_t){ r.x + lbl_w + gap, r.y, ctrl_w, r.h };
+    if (ctrl.x < r.x) {
+        ctrl.x = r.x;
+        ctrl.w = r.w;
+    }
+
+    kbit_rect_t r_dec = { ctrl.x, ctrl.y, btn_w, ctrl.h };
+    kbit_rect_t r_val = { ctrl.x + btn_w, ctrl.y, val_w, ctrl.h };
+    kbit_rect_t r_inc = { r_val.x + val_w, ctrl.y, ctrl.w - btn_w - val_w, ctrl.h };
+
+    int nidx = kbit_ui_add_node(ui, id, lbl, KBIT_W_STEPPER, ctrl, true);
+    const char *nid = (nidx >= 0) ? ui->nodes[nidx].id : "";
+    bool focused = (ui->focus_id[0] && nid[0] && strcmp(ui->focus_id, nid) == 0);
+
+    bool can_dec = (*val > min_v);
+    bool can_inc = (*val < max_v);
+    bool hov_ctrl = widget_hit_visible(ui, ctrl);
+    bool hov_dec = can_dec && widget_hit_visible(ui, r_dec);
+    bool hov_inc = can_inc && widget_hit_visible(ui, r_inc);
+    bool hov_val = widget_hit_visible(ui, r_val);
+
+    char dec_id[KBIT_UI_ID_MAX];
+    char inc_id[KBIT_UI_ID_MAX];
+    snprintf(dec_id, sizeof(dec_id), "%.58s:dec", nid);
+    snprintf(inc_id, sizeof(inc_id), "%.58s:inc", nid);
+
+    if (hov_dec || hov_inc) {
+        ui->cursor = KBIT_CURSOR_POINTER;
+    }
+
+    int64_t next_val = *val;
+    bool fire_dec = false;
+    bool fire_inc = false;
+
+    if (ui->mouse_pressed && (hov_dec || hov_inc || hov_val || hov_ctrl)) {
+        kbit_ui_set_focus_id(ui, nid);
+        focused = true;
+        if (hov_dec) {
+            fire_dec = true;
+            kbit_ui_copy_str(ui->active_id, sizeof(ui->active_id), dec_id);
+            kbit_ui_copy_str(g_stepper_rep.id, sizeof(g_stepper_rep.id), dec_id);
+            g_stepper_rep.next_ms = ui->now_ms + 400;
+        } else if (hov_inc) {
+            fire_inc = true;
+            kbit_ui_copy_str(ui->active_id, sizeof(ui->active_id), inc_id);
+            kbit_ui_copy_str(g_stepper_rep.id, sizeof(g_stepper_rep.id), inc_id);
+            g_stepper_rep.next_ms = ui->now_ms + 400;
+        }
+    } else if (ui->mouse_down && ui->active_id[0]) {
+        if (can_dec && hov_dec && strcmp(ui->active_id, dec_id) == 0 &&
+            strcmp(g_stepper_rep.id, dec_id) == 0 && ui->now_ms >= g_stepper_rep.next_ms) {
+            fire_dec = true;
+            g_stepper_rep.next_ms = ui->now_ms + 80;
+            ui->wants_redraw = true;
+        } else if (can_inc && hov_inc && strcmp(ui->active_id, inc_id) == 0 &&
+                   strcmp(g_stepper_rep.id, inc_id) == 0 && ui->now_ms >= g_stepper_rep.next_ms) {
+            fire_inc = true;
+            g_stepper_rep.next_ms = ui->now_ms + 80;
+            ui->wants_redraw = true;
+        }
+    } else if (ui->mouse_released && g_stepper_rep.id[0] &&
+               (strcmp(g_stepper_rep.id, dec_id) == 0 ||
+                strcmp(g_stepper_rep.id, inc_id) == 0)) {
+        g_stepper_rep.id[0] = '\0';
+        g_stepper_rep.next_ms = 0;
+    }
+
+    if (fire_dec) next_val -= (int64_t)step;
+    if (fire_inc) next_val += (int64_t)step;
+
+    if (focused && ui->has_key) {
+        if (ui->key_sym == KBIT_KEY_LEFT || ui->key_sym == KBIT_KEY_DOWN ||
+            ui->key_sym == (uint32_t)'-') {
+            next_val -= (int64_t)step;
+            ui->has_key = false;
+            ui->key_consumed = true;
+        } else if (ui->key_sym == KBIT_KEY_RIGHT || ui->key_sym == KBIT_KEY_UP ||
+                   ui->key_sym == (uint32_t)'+') {
+            next_val += (int64_t)step;
+            ui->has_key = false;
+            ui->key_consumed = true;
+        } else if (ui->key_sym == KBIT_KEY_HOME) {
+            next_val = min_v;
+            ui->has_key = false;
+            ui->key_consumed = true;
+        } else if (ui->key_sym == KBIT_KEY_END) {
+            next_val = max_v;
+            ui->has_key = false;
+            ui->key_consumed = true;
+        }
+    }
+
+    if (next_val < min_v) next_val = min_v;
+    if (next_val > max_v) next_val = max_v;
+    *val = (int)next_val;
+    bool changed = (*val != old_val);
+    can_dec = (*val > min_v);
+    can_inc = (*val < max_v);
+
+    if (lbl_w > 0 && ctrl.x > r.x + kbit_ui_sc_px(ui, 4)) {
+        int ty = r.y + (r.h - KBIT_FONT_H * sc) / 2;
+        kbit_draw_text_clipped(&ui->canvas, r.x, ty, ctrl.x - r.x - kbit_ui_sc_px(ui, 6),
+                               lbl, ui->theme.text_pri);
+    }
+
+    snprintf(cur_s, sizeof(cur_s), "%d", *val);
+    int ty = ctrl.y + (ctrl.h - KBIT_FONT_H * sc) / 2;
+
+    /* Value center box */
+    kbit_draw_rect(&ui->canvas, r_val, ui->theme.input_bg);
+    kbit_draw_hline(&ui->canvas, r_val.x, r_val.y, r_val.w, ui->theme.pill_bdr, sc);
+    kbit_draw_hline(&ui->canvas, r_val.x, r_val.y + r_val.h - sc, r_val.w, ui->theme.pill_bdr, sc);
+    int vtw = kbit_font_text_width(cur_s, sc);
+    int vx = (vtw < r_val.w) ? (r_val.x + (r_val.w - vtw) / 2) : r_val.x;
+    kbit_draw_text_clipped(&ui->canvas, vx, ty, r_val.w, cur_s, ui->theme.text_pri);
+
+    /* Decrement button [ - ] */
+    uint32_t dec_bg = !can_dec ? ui->theme.btn_dis_bg
+                               : (hov_dec ? ui->theme.pill_hover : ui->theme.pill_bg);
+    uint32_t dec_fg = !can_dec ? ui->theme.btn_dis_fg : ui->theme.text_pri;
+    uint32_t dec_bdr = !can_dec ? ui->theme.hairline : ui->theme.pill_bdr;
+    kbit_draw_rect(&ui->canvas, r_dec, dec_bg);
+    kbit_draw_rect_outline(&ui->canvas, r_dec, dec_bdr, sc);
+    kbit_draw_text(&ui->canvas, r_dec.x + (r_dec.w - KBIT_FONT_W * sc) / 2, ty, "-", dec_fg);
+
+    /* Increment button [ + ] */
+    uint32_t inc_bg = !can_inc ? ui->theme.btn_dis_bg
+                               : (hov_inc ? ui->theme.pill_hover : ui->theme.pill_bg);
+    uint32_t inc_fg = !can_inc ? ui->theme.btn_dis_fg : ui->theme.text_pri;
+    uint32_t inc_bdr = !can_inc ? ui->theme.hairline : ui->theme.pill_bdr;
+    kbit_draw_rect(&ui->canvas, r_inc, inc_bg);
+    kbit_draw_rect_outline(&ui->canvas, r_inc, inc_bdr, sc);
+    kbit_draw_text(&ui->canvas, r_inc.x + (r_inc.w - KBIT_FONT_W * sc) / 2, ty, "+", inc_fg);
+
+    if (focused) {
+        kbit_draw_focus_ring(&ui->canvas, ctrl, ui->theme.accent);
+    }
+
+    if (nidx >= 0) {
+        ui->nodes[nidx].hovered = hov_ctrl;
+        ui->nodes[nidx].focused = focused;
+        ui->nodes[nidx].active = changed;
+        kbit_ui_copy_str(ui->nodes[nidx].value, sizeof(ui->nodes[nidx].value), cur_s);
+    }
+    return changed;
+}
+
+bool kbit_chip(kbit_ui_t *ui, const char *id, const char *label,
+               bool selected, bool removable, bool *removed_out) {
+    if (removed_out) *removed_out = false;
+    if (!ui) return false;
+    if (!label) label = "";
+
+    int sc = ui->canvas.scale;
+    int pad_x = kbit_ui_sc_px(ui, 9);
+    int pad_y = kbit_ui_sc_px(ui, 3);
+    int tw = kbit_font_text_width(label, sc);
+    int close_gap = removable ? kbit_ui_sc_px(ui, 6) : 0;
+    int close_w = removable ? (KBIT_FONT_W * sc + kbit_ui_sc_px(ui, 4)) : 0;
+    int w = pad_x + tw + close_gap + close_w + pad_x;
+    int h = KBIT_FONT_H * sc + pad_y * 2;
+    kbit_rect_t r = kbit_alloc_rect(ui, w, h);
+
+    kbit_rect_t r_close = { 0, 0, 0, 0 };
+    if (removable) {
+        int cw = pad_x + close_w;
+        if (cw > r.w) cw = r.w;
+        r_close = (kbit_rect_t){ r.x + r.w - cw, r.y, cw, r.h };
+    }
+
+    int nidx = kbit_ui_add_node(ui, id, label, KBIT_W_CHIP, r, true);
+    const char *nid = (nidx >= 0) ? ui->nodes[nidx].id : "";
+    bool hov = widget_hit_visible(ui, r);
+    bool hov_close = removable && widget_hit_visible(ui, r_close);
+    bool focused = (ui->focus_id[0] && nid[0] && strcmp(ui->focus_id, nid) == 0);
+    bool clicked = false;
+
+    if (hov) {
+        ui->cursor = KBIT_CURSOR_POINTER;
+        if (ui->mouse_pressed) {
+            if (hov_close) {
+                if (removed_out) *removed_out = true;
+            } else {
+                clicked = true;
+                kbit_ui_set_focus_id(ui, nid);
+                focused = true;
+            }
+        }
+    }
+    if (focused && ui->has_key) {
+        if (kbit_ui_is_enter_key(ui->key_sym) || ui->key_sym == KBIT_KEY_SPACE) {
+            clicked = true;
+            ui->has_key = false;
+            ui->key_consumed = true;
+        } else if (removable &&
+                   (ui->key_sym == KBIT_KEY_DELETE || ui->key_sym == KBIT_KEY_BACKSPACE)) {
+            if (removed_out) *removed_out = true;
+            ui->has_key = false;
+            ui->key_consumed = true;
+        }
+    }
+
+    bool body_hov = hov && !hov_close;
+    uint32_t bg = selected ? (body_hov ? 0xFFFFFFu : ui->theme.pill_act_bg)
+                           : (body_hov ? ui->theme.pill_hover : ui->theme.pill_bg);
+    uint32_t fg = selected ? ui->theme.pill_act_fg : ui->theme.text_pri;
+    uint32_t bdr = selected ? ui->theme.pill_act_bg : ui->theme.pill_bdr;
+
+    kbit_draw_rect(&ui->canvas, r, bg);
+    kbit_draw_rect_outline(&ui->canvas, r, bdr, sc);
+
+    int max_lbl_w = r.w - pad_x * 2 - close_gap - close_w;
+    if (max_lbl_w < 0) max_lbl_w = 0;
+    int ty = r.y + (r.h - KBIT_FONT_H * sc) / 2;
+    kbit_draw_text_clipped(&ui->canvas, r.x + pad_x, ty, max_lbl_w, label, fg);
+
+    if (removable && r_close.w > 0) {
+        if (hov_close) {
+            kbit_rect_t xbg = {
+                r_close.x + sc, r_close.y + sc,
+                r_close.w - sc * 2, r_close.h - sc * 2
+            };
+            kbit_draw_rect(&ui->canvas, xbg, selected ? ui->theme.pill_bdr : ui->theme.red_bg);
+        }
+        uint32_t xfg = hov_close ? ui->theme.red
+                                 : (selected ? ui->theme.pill_act_fg : ui->theme.text_sec);
+        int xx = r_close.x + (r_close.w - KBIT_FONT_W * sc) / 2;
+        kbit_draw_text(&ui->canvas, xx, ty, "x", xfg);
+    }
+
+    if (focused) {
+        kbit_draw_focus_ring(&ui->canvas, r, ui->theme.accent);
+    }
+
+    if (nidx >= 0) {
+        ui->nodes[nidx].hovered = hov;
+        ui->nodes[nidx].focused = focused;
+        ui->nodes[nidx].active = selected || clicked;
+        ui->nodes[nidx].clipped_label = (max_lbl_w > 0 && tw > max_lbl_w);
+        kbit_ui_copy_str(ui->nodes[nidx].value, sizeof(ui->nodes[nidx].value),
+                         selected ? "selected" : "");
+    }
+    return clicked;
+}
+
+bool kbit_accordion_begin(kbit_ui_t *ui, const char *id, const char *title, bool *open) {
+    if (!ui || !open) return false;
+    if (!title) title = "";
+
+    int sc = ui->canvas.scale;
+    int pad_x = kbit_ui_sc_px(ui, 10);
+    int pad_y = kbit_ui_sc_px(ui, 5);
+    int hdr_h = KBIT_FONT_H * sc + pad_y * 2;
+    kbit_rect_t hdr = kbit_alloc_rect(ui, 0, hdr_h);
+
+    int nidx = kbit_ui_add_node(ui, id, title, KBIT_W_ACCORDION, hdr, true);
+    const char *nid = (nidx >= 0) ? ui->nodes[nidx].id : "";
+    bool hov = widget_hit_visible(ui, hdr);
+    bool focused = (ui->focus_id[0] && nid[0] && strcmp(ui->focus_id, nid) == 0);
+
+    if (hov) {
+        ui->cursor = KBIT_CURSOR_POINTER;
+        if (ui->mouse_pressed) {
+            *open = !*open;
+            kbit_ui_set_focus_id(ui, nid);
+            focused = true;
+            ui->wants_redraw = true;
+        }
+    }
+    if (focused && ui->has_key &&
+        (kbit_ui_is_enter_key(ui->key_sym) || ui->key_sym == KBIT_KEY_SPACE)) {
+        *open = !*open;
+        ui->has_key = false;
+        ui->key_consumed = true;
+        ui->wants_redraw = true;
+    }
+
+    uint32_t bg = hov ? ui->theme.row_hover : (*open ? ui->theme.sub_bg : ui->theme.panel_bg);
+    kbit_draw_rect(&ui->canvas, hdr, bg);
+    kbit_draw_rect_outline(&ui->canvas, hdr, ui->theme.hairline, sc);
+    if (focused) {
+        kbit_draw_focus_ring(&ui->canvas, hdr, ui->theme.accent);
+    }
+
+    int ty = hdr.y + (hdr.h - KBIT_FONT_H * sc) / 2;
+    const char *chev = *open ? "v" : ">";
+    kbit_draw_text(&ui->canvas, hdr.x + pad_x, ty, chev,
+                   *open ? ui->theme.accent : ui->theme.text_sec);
+    int tx = hdr.x + pad_x + KBIT_FONT_W * sc + kbit_ui_sc_px(ui, 8);
+    int avail_tw = (hdr.x + hdr.w - pad_x) - tx;
+    int tw = kbit_font_text_width(title, sc);
+    if (avail_tw > 0) {
+        kbit_draw_text_clipped(&ui->canvas, tx, ty, avail_tw, title,
+                               (hov || *open) ? ui->theme.text_pri : ui->theme.text_sec);
+    }
+
+    if (nidx >= 0) {
+        ui->nodes[nidx].hovered = hov;
+        ui->nodes[nidx].focused = focused;
+        ui->nodes[nidx].active = *open;
+        ui->nodes[nidx].clipped_label = (avail_tw > 0 && tw > avail_tw);
+        kbit_ui_copy_str(ui->nodes[nidx].value, sizeof(ui->nodes[nidx].value),
+                         *open ? "open" : "closed");
+    }
+
+    if (!*open) return false;
+    if (ui->stack_depth >= KBIT_UI_MAX_STACK) return false;
+
+    kbit_layout_t *parent = kbit_ui_cur_layout(ui);
+    int indent = kbit_ui_sc_px(ui, 12);
+    int body_pad = kbit_ui_sc_px(ui, 8);
+    int body_gap = kbit_ui_sc_px(ui, 6);
+    int body_x = hdr.x + indent;
+    int body_w = hdr.w - indent;
+    if (body_w < 0) body_w = 0;
+    int body_y = hdr.y + hdr.h;
+    int avail_h = parent ? ((parent->bounds.y + parent->bounds.h - parent->pad) - body_y) : 0;
+    if (avail_h < 0) avail_h = 0;
+
+    kbit_rect_t body = { body_x, body_y, body_w, avail_h };
+    kbit_rect_t prev_clip = kbit_canvas_clip(&ui->canvas, body);
+
+    kbit_layout_t *lay = &ui->stack[ui->stack_depth++];
+    memset(lay, 0, sizeof(*lay));
+    lay->bounds = body;
+    lay->clip = ui->canvas.clip;
+    lay->prev_clip = prev_clip;
+    lay->pad = body_pad;
+    lay->gap = body_gap;
+    lay->cur_x = body.x + body_pad;
+    lay->cur_y = body.y + body_pad;
+    lay->dir = 0;
+    lay->node_idx = nidx;
+    return true;
+}
+
+void kbit_accordion_end(kbit_ui_t *ui) {
+    if (!ui || ui->stack_depth <= 1) return;
+    int sc = ui->canvas.scale;
+    kbit_layout_t lay = ui->stack[--ui->stack_depth];
+    kbit_canvas_unclip(&ui->canvas, lay.prev_clip);
+
+    int used_h = (lay.cur_y - lay.bounds.y) + lay.pad;
+    if (lay.cur_y > lay.bounds.y + lay.pad) {
+        used_h -= lay.gap;
+    }
+    if (used_h < lay.pad * 2) used_h = lay.pad * 2;
+    if (lay.bounds.h > 0 && used_h > lay.bounds.h) {
+        used_h = lay.bounds.h;
+    }
+
+    if (used_h > 0) {
+        kbit_draw_vline(&ui->canvas, lay.bounds.x, lay.bounds.y, used_h,
+                        ui->theme.hairline, sc);
+        kbit_draw_hline(&ui->canvas, lay.bounds.x, lay.bounds.y + used_h - sc,
+                        lay.bounds.w, ui->theme.hairline, sc);
+    }
+
+    kbit_layout_t *parent = kbit_ui_cur_layout(ui);
+    if (parent && parent->dir == 0) {
+        parent->cur_y = lay.bounds.y + used_h + parent->gap;
+    }
 }
