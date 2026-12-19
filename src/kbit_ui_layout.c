@@ -415,7 +415,7 @@ bool kbit_canvas_begin(kbit_ui_t *ui, const char *id, int w, int h,
     int nidx = kbit_ui_add_node(ui, id, "", KBIT_W_CANVAS, r, true);
     const char *nid = (nidx >= 0) ? ui->nodes[nidx].id : "";
 
-    bool hov = kbit_ui_hit_visible_layer(ui, r, ui->modal_depth);
+    bool hov = kbit_ui_hit_visible_layer(ui, r, ui->modal_depth + ui->overlay_depth);
     bool is_active = (ui->active_id[0] && nid[0] && strcmp(ui->active_id, nid) == 0);
     bool left_pressed = hov && kbit_ui_mouse_pressed(ui, KBIT_BTN_LEFT);
     bool right_pressed = hov && kbit_ui_mouse_pressed(ui, KBIT_BTN_RIGHT);

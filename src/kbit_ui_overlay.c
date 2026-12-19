@@ -5,10 +5,15 @@
 
 /* Modal dialogs, popovers, context menus, dropdowns, and tooltips. */
 
-#define KBIT_MENU_MAX_ITEMS  32
-#define KBIT_DD_MAX_OPTS     64
-#define KBIT_DD_MAX_DEFERRED 4
-#define KBIT_TOOLTIP_DELAY_MS 400
+#define KBIT_MENU_MAX_ITEMS     32
+#define KBIT_DD_MAX_OPTS        64
+#define KBIT_DD_MAX_DEFERRED    4
+#define KBIT_POP_SCRATCH_W      480
+#define KBIT_POP_SCRATCH_H      360
+#define KBIT_POP_SCRATCH_MAX_PX (KBIT_POP_SCRATCH_W * KBIT_POP_SCRATCH_H)
+#define KBIT_POP_MAX_DEFERRED   4
+#define KBIT_POP_STACK_MAX      4
+#define KBIT_TOOLTIP_DELAY_MS   400
 
 typedef struct {
     char label[KBIT_UI_LABEL_MAX];
@@ -61,10 +66,53 @@ typedef struct {
     int             layer;
 } kbit_def_tt_t;
 
+typedef struct {
+    bool             active;
+    const kbit_ui_t *owner;
+    int              base_layer;
+    kbit_rect_t      dst;
+    size_t           arena_off;
+    int              stride;
+    int              shadow_sc;
+} kbit_def_pop_t;
+
+typedef struct {
+    bool          redirected;
+    int           off_x;
+    int           off_y;
+    kbit_rect_t   win_rect;
+    kbit_canvas_t saved_canvas;
+    int           saved_mouse_x, saved_mouse_y;
+    int           saved_mouse_prev_x, saved_mouse_prev_y;
+    int           saved_drag_start_x, saved_drag_start_y;
+    int           saved_last_click_x, saved_last_click_y;
+    bool          saved_ime_want;
+    kbit_rect_t   saved_ime_rect;
+    int           start_node;
+    int           pop_idx;
+} kbit_pop_rec_t;
+
+static uint32_t        g_pop_arena[KBIT_POP_SCRATCH_MAX_PX];
+static size_t          g_pop_arena_used;
+static kbit_def_pop_t  g_def_pop[KBIT_POP_MAX_DEFERRED];
+static int             g_def_pop_count;
+static kbit_pop_rec_t  g_pop_rec[KBIT_POP_STACK_MAX];
+static int             g_pop_rec_depth;
+static int             g_pop_off_x;
+static int             g_pop_off_y;
+
 static kbit_def_menu_t g_def_menu;
 static kbit_def_dd_t   g_def_dd[KBIT_DD_MAX_DEFERRED];
 static int             g_def_dd_count;
 static kbit_def_tt_t   g_def_tt;
+
+static struct {
+    bool             open_prev;
+    bool             open_cur;
+    const kbit_ui_t *owner;
+    int              layer;
+    kbit_rect_t      win_pop;
+} g_last_dd;
 
 static struct {
     bool                 active;
@@ -95,55 +143,119 @@ static struct {
     int  kb_idx;
 } g_dd;
 
+void kbit_overlay_push_layer(kbit_ui_t *ui, const char *id, kbit_rect_t r) {
+    if (!ui) return;
+    if (ui->overlay_depth < KBIT_UI_OVERLAY_STACK_MAX) {
+        ui->overlay_stack[ui->overlay_depth] = r;
+        kbit_ui_copy_str(ui->overlay_stack_id[ui->overlay_depth],
+                         sizeof(ui->overlay_stack_id[0]), id ? id : "");
+    }
+    ui->overlay_depth++;
+    kbit_ui_copy_str(ui->overlay_id, sizeof(ui->overlay_id), id ? id : "");
+    ui->overlay_x = r.x;
+    ui->overlay_y = r.y;
+    ui->overlay_w = r.w;
+    ui->overlay_h = r.h;
+}
+
+void kbit_overlay_pop_layer(kbit_ui_t *ui) {
+    if (!ui || ui->overlay_depth <= 0) return;
+    ui->overlay_depth--;
+    if (ui->overlay_depth > 0) {
+        int top = ui->overlay_depth - 1;
+        if (top >= KBIT_UI_OVERLAY_STACK_MAX) top = KBIT_UI_OVERLAY_STACK_MAX - 1;
+        kbit_rect_t r = ui->overlay_stack[top];
+        kbit_ui_copy_str(ui->overlay_id, sizeof(ui->overlay_id),
+                         ui->overlay_stack_id[top]);
+        ui->overlay_x = r.x;
+        ui->overlay_y = r.y;
+        ui->overlay_w = r.w;
+        ui->overlay_h = r.h;
+    } else {
+        ui->overlay_id[0] = '\0';
+        ui->overlay_x = 0;
+        ui->overlay_y = 0;
+        ui->overlay_w = 0;
+        ui->overlay_h = 0;
+    }
+}
+
+static void overlay_update_top_rect(kbit_ui_t *ui, kbit_rect_t r) {
+    if (!ui || ui->overlay_depth <= 0) return;
+    int top = ui->overlay_depth - 1;
+    if (top < KBIT_UI_OVERLAY_STACK_MAX) {
+        ui->overlay_stack[top] = r;
+    }
+    ui->overlay_x = r.x;
+    ui->overlay_y = r.y;
+    ui->overlay_w = r.w;
+    ui->overlay_h = r.h;
+}
+
+static void viewport_size(const kbit_ui_t *ui, int *out_vw, int *out_vh) {
+    if (g_pop_rec_depth > 0 && g_pop_rec[0].redirected) {
+        *out_vw = g_pop_rec[0].saved_canvas.w;
+        *out_vh = g_pop_rec[0].saved_canvas.h;
+    } else {
+        *out_vw = ui->canvas.w;
+        *out_vh = ui->canvas.h;
+    }
+}
+
 static kbit_rect_t clamp_to_viewport(const kbit_ui_t *ui, int x, int y, int w, int h) {
     int sc = ui->canvas.scale > 0 ? ui->canvas.scale : 1;
     int margin = 4 * sc;
-    int vw = ui->canvas.w;
-    int vh = ui->canvas.h;
+    int vw = 0, vh = 0;
+    viewport_size(ui, &vw, &vh);
+    int wx = x + g_pop_off_x;
+    int wy = y + g_pop_off_y;
     if (vw > margin * 2 && w > vw - margin * 2) w = vw - margin * 2;
     if (vh > margin * 2 && h > vh - margin * 2) h = vh - margin * 2;
     if (w < 1) w = 1;
     if (h < 1) h = 1;
-    if (x + w > vw - margin) x = vw - margin - w;
-    if (y + h > vh - margin) y = vh - margin - h;
-    if (x < margin) x = margin;
-    if (y < margin) y = margin;
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
-    return (kbit_rect_t){ x, y, w, h };
+    if (wx + w > vw - margin) wx = vw - margin - w;
+    if (wy + h > vh - margin) wy = vh - margin - h;
+    if (wx < margin) wx = margin;
+    if (wy < margin) wy = margin;
+    if (wx < 0) wx = 0;
+    if (wy < 0) wy = 0;
+    return (kbit_rect_t){ wx - g_pop_off_x, wy - g_pop_off_y, w, h };
 }
 
 static kbit_rect_t anchor_popup_rect(const kbit_ui_t *ui, kbit_rect_t anchor, int w, int h) {
     int sc = ui->canvas.scale > 0 ? ui->canvas.scale : 1;
     int gap = 2 * sc;
     int margin = 4 * sc;
-    int vw = ui->canvas.w;
-    int vh = ui->canvas.h;
+    int vw = 0, vh = 0;
+    viewport_size(ui, &vw, &vh);
     if (vw > margin * 2 && w > vw - margin * 2) w = vw - margin * 2;
     if (vh > margin * 2 && h > vh - margin * 2) h = vh - margin * 2;
     if (w < 1) w = 1;
     if (h < 1) h = 1;
 
-    int x = anchor.x;
-    if (x + w > vw - margin) x = anchor.x + anchor.w - w;
+    int ax = anchor.x + g_pop_off_x;
+    int ay = anchor.y + g_pop_off_y;
+
+    int x = ax;
+    if (x + w > vw - margin) x = ax + anchor.w - w;
     if (x + w > vw - margin) x = vw - margin - w;
     if (x < margin) x = margin;
 
-    int y = anchor.y + anchor.h + gap;
+    int y = ay + anchor.h + gap;
     if (y + h > vh - margin) {
-        int above_y = anchor.y - h - gap;
+        int above_y = ay - h - gap;
         if (above_y >= margin) {
             y = above_y;
         } else {
-            int space_below = vh - (anchor.y + anchor.h);
-            int space_above = anchor.y;
+            int space_below = vh - (ay + anchor.h);
+            int space_above = ay;
             y = (space_above > space_below) ? margin : (vh - margin - h);
         }
     }
     if (y < margin) y = margin;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
-    return (kbit_rect_t){ x, y, w, h };
+    return (kbit_rect_t){ x - g_pop_off_x, y - g_pop_off_y, w, h };
 }
 
 static void draw_overlay_surface(kbit_canvas_t *c, kbit_rect_t r, const kbit_theme_t *th) {
@@ -291,8 +403,57 @@ static void draw_deferred_tooltip(kbit_ui_t *ui, const kbit_def_tt_t *tt) {
     ui->canvas.clip = prev_clip;
 }
 
+static void draw_deferred_popover(kbit_ui_t *ui, const kbit_def_pop_t *p) {
+    if (!p->active || p->owner != ui) return;
+    if (ui->modal_active && p->base_layer == 0) return;
+    if (!ui->canvas.px || ui->canvas.w <= 0 || ui->canvas.h <= 0 ||
+        ui->canvas.stride <= 0) {
+        return;
+    }
+
+    kbit_rect_t dst = p->dst;
+    int sc = p->shadow_sc > 0 ? p->shadow_sc : 1;
+    kbit_rect_t prev_clip = ui->canvas.clip;
+    ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
+
+    kbit_rect_t sh_r = { dst.x + dst.w, dst.y + 2 * sc, 2 * sc, dst.h - sc };
+    kbit_rect_t sh_b = { dst.x + 2 * sc, dst.y + dst.h, dst.w, 2 * sc };
+    if (sh_r.h > 0) kbit_draw_rect(&ui->canvas, sh_r, 0x050505u);
+    if (sh_b.w > 0) kbit_draw_rect(&ui->canvas, sh_b, 0x050505u);
+
+    int x0 = dst.x;
+    int y0 = dst.y;
+    int x1 = dst.x + dst.w;
+    int y1 = dst.y + dst.h;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > ui->canvas.w) x1 = ui->canvas.w;
+    if (y1 > ui->canvas.h) y1 = ui->canvas.h;
+
+    if (x1 > x0 && y1 > y0) {
+        int src_x0 = x0 - dst.x;
+        int src_y0 = y0 - dst.y;
+        size_t row_bytes = (size_t)(x1 - x0) * sizeof(uint32_t);
+        const uint32_t *src_base = g_pop_arena + p->arena_off;
+        for (int y = y0; y < y1; y++) {
+            const uint32_t *src = src_base +
+                (size_t)(src_y0 + (y - y0)) * (size_t)p->stride + (size_t)src_x0;
+            uint32_t *out = ui->canvas.px +
+                (size_t)y * (size_t)ui->canvas.stride + (size_t)x0;
+            memcpy(out, src, row_bytes);
+        }
+    }
+
+    ui->canvas.clip = prev_clip;
+}
+
 void kbit_overlay_begin_frame(kbit_ui_t *ui) {
     (void)ui;
+    g_pop_arena_used = 0;
+    g_def_pop_count = 0;
+    g_pop_rec_depth = 0;
+    g_pop_off_x = 0;
+    g_pop_off_y = 0;
     g_def_menu.active = false;
     g_def_menu.owner = NULL;
     g_def_dd_count = 0;
@@ -302,6 +463,14 @@ void kbit_overlay_begin_frame(kbit_ui_t *ui) {
 
 void kbit_overlay_draw_deferred(kbit_ui_t *ui) {
     if (!ui) return;
+    while (g_pop_rec_depth > 0) {
+        kbit_popover_end(ui);
+    }
+    for (int i = 0; i < g_def_pop_count; i++) {
+        if (g_def_pop[i].active && g_def_pop[i].owner == ui) {
+            draw_deferred_popover(ui, &g_def_pop[i]);
+        }
+    }
     if (g_def_menu.active && g_def_menu.owner == ui) {
         draw_deferred_menu(ui, &g_def_menu);
     }
@@ -313,6 +482,8 @@ void kbit_overlay_draw_deferred(kbit_ui_t *ui) {
     if (g_def_tt.active && g_def_tt.owner == ui) {
         draw_deferred_tooltip(ui, &g_def_tt);
     }
+    g_last_dd.open_prev = g_last_dd.open_cur;
+    g_last_dd.open_cur = false;
     kbit_overlay_begin_frame(ui);
 }
 
@@ -403,12 +574,17 @@ bool kbit_popover_begin(kbit_ui_t *ui, const char *id, kbit_rect_t anchor,
     if (!ui || !open || !*open) return false;
     if (ui->stack_depth >= KBIT_UI_MAX_STACK) return false;
 
-    int sc = ui->canvas.scale;
+    int sc = ui->canvas.scale > 0 ? ui->canvas.scale : 1;
     int w = kbit_ui_sc_px(ui, w_log > 0 ? w_log : 220);
     int h = kbit_ui_sc_px(ui, h_log > 0 ? h_log : 140);
     kbit_rect_t r = anchor_popup_rect(ui, anchor, w, h);
+    kbit_rect_t win_r = { r.x + g_pop_off_x, r.y + g_pop_off_y, r.w, r.h };
 
-    if (ui->has_key && ui->key_sym == KBIT_KEY_ESCAPE) {
+    int cur_layer = ui->modal_depth + ui->overlay_depth;
+    bool child_dd_open = g_last_dd.open_prev && g_last_dd.owner == ui &&
+                         g_last_dd.layer > cur_layer;
+
+    if (ui->has_key && ui->key_sym == KBIT_KEY_ESCAPE && !child_dd_open) {
         *open = false;
         ui->has_key = false;
         ui->key_consumed = true;
@@ -416,12 +592,16 @@ bool kbit_popover_begin(kbit_ui_t *ui, const char *id, kbit_rect_t anchor,
         return false;
     }
 
+    int win_mx = ui->mouse_x + g_pop_off_x;
+    int win_my = ui->mouse_y + g_pop_off_y;
     bool l_press = kbit_ui_mouse_pressed(ui, KBIT_BTN_LEFT);
     bool r_press = kbit_ui_mouse_pressed(ui, KBIT_BTN_RIGHT);
     bool in_pop = ui->mouse_in && kbit_rect_contains(r, ui->mouse_x, ui->mouse_y);
     bool in_anc = ui->mouse_in && kbit_rect_contains(anchor, ui->mouse_x, ui->mouse_y);
+    bool in_child_dd = child_dd_open && ui->mouse_in &&
+                       kbit_rect_contains(g_last_dd.win_pop, win_mx, win_my);
 
-    if ((l_press || r_press) && !in_pop && !in_anc) {
+    if ((l_press || r_press) && !in_pop && !in_anc && !in_child_dd) {
         *open = false;
         ui->overlay_hit_block = true;
         ui->wants_redraw = true;
@@ -431,22 +611,93 @@ bool kbit_popover_begin(kbit_ui_t *ui, const char *id, kbit_rect_t anchor,
     char nid[KBIT_UI_ID_MAX];
     kbit_ui_make_id(ui, id, nid, sizeof(nid));
 
-    ui->overlay_depth++;
-    kbit_ui_copy_str(ui->overlay_id, sizeof(ui->overlay_id), nid);
-    ui->overlay_x = r.x;
-    ui->overlay_y = r.y;
-    ui->overlay_w = r.w;
-    ui->overlay_h = r.h;
+    kbit_overlay_push_layer(ui, nid, r);
     if (in_pop) {
         ui->overlay_hit_block = true;
     }
 
+    bool can_redirect = (r.w > 0 && r.h > 0 &&
+                         (size_t)r.w <= KBIT_POP_SCRATCH_MAX_PX / (size_t)r.h &&
+                         g_pop_arena_used + (size_t)r.w * (size_t)r.h <= KBIT_POP_SCRATCH_MAX_PX &&
+                         g_def_pop_count < KBIT_POP_MAX_DEFERRED &&
+                         g_pop_rec_depth < KBIT_POP_STACK_MAX);
+
+    kbit_rect_t draw_r = r;
     kbit_rect_t prev_clip = ui->canvas.clip;
-    ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
 
-    draw_overlay_surface(&ui->canvas, r, &ui->theme);
+    if (can_redirect) {
+        size_t need_px = (size_t)r.w * (size_t)r.h;
+        size_t arena_off = g_pop_arena_used;
+        g_pop_arena_used += need_px;
 
-    int nidx = kbit_ui_add_node(ui, nid, "", KBIT_W_POPOVER, r, false);
+        int pidx = g_def_pop_count++;
+        kbit_def_pop_t *dp = &g_def_pop[pidx];
+        dp->active = true;
+        dp->owner = ui;
+        dp->base_layer = ui->modal_depth;
+        dp->dst = win_r;
+        dp->arena_off = arena_off;
+        dp->stride = r.w;
+        dp->shadow_sc = sc;
+
+        kbit_pop_rec_t *rec = &g_pop_rec[g_pop_rec_depth++];
+        memset(rec, 0, sizeof(*rec));
+        rec->redirected = true;
+        rec->off_x = r.x;
+        rec->off_y = r.y;
+        rec->win_rect = win_r;
+        rec->saved_canvas = ui->canvas;
+        rec->saved_mouse_x = ui->mouse_x;
+        rec->saved_mouse_y = ui->mouse_y;
+        rec->saved_mouse_prev_x = ui->mouse_prev_x;
+        rec->saved_mouse_prev_y = ui->mouse_prev_y;
+        rec->saved_drag_start_x = ui->drag_start_x;
+        rec->saved_drag_start_y = ui->drag_start_y;
+        rec->saved_last_click_x = ui->last_click_x;
+        rec->saved_last_click_y = ui->last_click_y;
+        rec->saved_ime_want = ui->ime_want_active;
+        rec->saved_ime_rect = ui->ime_rect;
+        rec->start_node = ui->node_count;
+        rec->pop_idx = pidx;
+
+        ui->canvas = kbit_canvas_make(g_pop_arena + arena_off, r.w, r.h, r.w, sc);
+        ui->mouse_x -= r.x;
+        ui->mouse_y -= r.y;
+        ui->mouse_prev_x -= r.x;
+        ui->mouse_prev_y -= r.y;
+        ui->drag_start_x -= r.x;
+        ui->drag_start_y -= r.y;
+        ui->last_click_x -= r.x;
+        ui->last_click_y -= r.y;
+        g_pop_off_x += r.x;
+        g_pop_off_y += r.y;
+
+        draw_r = (kbit_rect_t){ 0, 0, r.w, r.h };
+        prev_clip = ui->canvas.clip;
+
+        /* Keep overlay_stack[top] in active local coords while public overlay_* stay window-space */
+        if (ui->overlay_depth > 0 && ui->overlay_depth - 1 < KBIT_UI_OVERLAY_STACK_MAX) {
+            ui->overlay_stack[ui->overlay_depth - 1] = draw_r;
+        }
+        ui->overlay_x = win_r.x;
+        ui->overlay_y = win_r.y;
+        ui->overlay_w = win_r.w;
+        ui->overlay_h = win_r.h;
+
+        kbit_draw_rect(&ui->canvas, draw_r, ui->theme.panel_bg);
+        kbit_draw_rect_outline(&ui->canvas, draw_r, ui->theme.pill_bdr, sc);
+    } else {
+        if (g_pop_rec_depth < KBIT_POP_STACK_MAX) {
+            kbit_pop_rec_t *rec = &g_pop_rec[g_pop_rec_depth++];
+            memset(rec, 0, sizeof(*rec));
+            rec->redirected = false;
+            rec->pop_idx = -1;
+        }
+        ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
+        draw_overlay_surface(&ui->canvas, draw_r, &ui->theme);
+    }
+
+    int nidx = kbit_ui_add_node(ui, nid, "", KBIT_W_POPOVER, draw_r, false);
     if (nidx >= 0) {
         ui->nodes[nidx].parent_idx = -1;
         ui->nodes[nidx].layer = ui->modal_depth + ui->overlay_depth;
@@ -454,20 +705,21 @@ bool kbit_popover_begin(kbit_ui_t *ui, const char *id, kbit_rect_t anchor,
 
     int pad = kbit_ui_sc_px(ui, 8);
     int gap = kbit_ui_sc_px(ui, 6);
-    kbit_rect_t inner = { r.x + sc, r.y + sc, r.w - sc * 2, r.h - sc * 2 };
+    kbit_rect_t inner = { draw_r.x + sc, draw_r.y + sc,
+                          draw_r.w - sc * 2, draw_r.h - sc * 2 };
     if (inner.w < 0) inner.w = 0;
     if (inner.h < 0) inner.h = 0;
     (void)kbit_canvas_clip(&ui->canvas, inner);
 
     kbit_layout_t *lay = &ui->stack[ui->stack_depth++];
     memset(lay, 0, sizeof(*lay));
-    lay->bounds = r;
+    lay->bounds = draw_r;
     lay->clip = ui->canvas.clip;
     lay->prev_clip = prev_clip;
     lay->pad = pad;
     lay->gap = gap;
-    lay->cur_x = r.x + pad;
-    lay->cur_y = r.y + pad;
+    lay->cur_x = draw_r.x + pad;
+    lay->cur_y = draw_r.y + pad;
     lay->dir = 0;
     lay->node_idx = nidx;
     return true;
@@ -476,7 +728,37 @@ bool kbit_popover_begin(kbit_ui_t *ui, const char *id, kbit_rect_t anchor,
 void kbit_popover_end(kbit_ui_t *ui) {
     if (!ui) return;
     kbit_ui_pop_box(ui);
-    if (ui->overlay_depth > 0) ui->overlay_depth--;
+
+    if (g_pop_rec_depth > 0) {
+        kbit_pop_rec_t *rec = &g_pop_rec[--g_pop_rec_depth];
+        if (rec->redirected) {
+            for (int i = rec->start_node; i < ui->node_count; i++) {
+                ui->nodes[i].rect.x += rec->off_x;
+                ui->nodes[i].rect.y += rec->off_y;
+                ui->nodes[i].clip.x += rec->off_x;
+                ui->nodes[i].clip.y += rec->off_y;
+            }
+            if (ui->ime_want_active &&
+                (ui->ime_want_active != rec->saved_ime_want ||
+                 memcmp(&ui->ime_rect, &rec->saved_ime_rect, sizeof(ui->ime_rect)) != 0)) {
+                ui->ime_rect.x += rec->off_x;
+                ui->ime_rect.y += rec->off_y;
+            }
+            ui->canvas = rec->saved_canvas;
+            ui->mouse_x = rec->saved_mouse_x;
+            ui->mouse_y = rec->saved_mouse_y;
+            ui->mouse_prev_x = rec->saved_mouse_prev_x;
+            ui->mouse_prev_y = rec->saved_mouse_prev_y;
+            ui->drag_start_x = rec->saved_drag_start_x;
+            ui->drag_start_y = rec->saved_drag_start_y;
+            ui->last_click_x = rec->saved_last_click_x;
+            ui->last_click_y = rec->saved_last_click_y;
+            g_pop_off_x -= rec->off_x;
+            g_pop_off_y -= rec->off_y;
+        }
+    }
+
+    kbit_overlay_pop_layer(ui);
 }
 
 bool kbit_context_menu_begin(kbit_ui_t *ui, const char *id, bool *open,
@@ -567,14 +849,8 @@ bool kbit_context_menu_begin(kbit_ui_t *ui, const char *id, bool *open,
     g_ctx.item_count = 0;
     kbit_ui_copy_str(g_ctx.cur_id, sizeof(g_ctx.cur_id), nid);
 
-    ui->overlay_depth++;
-    kbit_ui_copy_str(ui->overlay_id, sizeof(ui->overlay_id), nid);
-    if (!fresh) {
-        ui->overlay_x = g_ctx.last_rect.x;
-        ui->overlay_y = g_ctx.last_rect.y;
-        ui->overlay_w = g_ctx.last_rect.w;
-        ui->overlay_h = g_ctx.last_rect.h;
-    }
+    kbit_rect_t push_r = fresh ? (kbit_rect_t){ cur_ax, cur_ay, w, 0 } : g_ctx.last_rect;
+    kbit_overlay_push_layer(ui, nid, push_r);
     if (in_last || fresh) {
         ui->overlay_hit_block = true;
     }
@@ -647,7 +923,7 @@ void kbit_context_menu_end(kbit_ui_t *ui) {
     if (!ui || !g_ctx.active) return;
     if (g_ctx.dismissed_by_item) {
         g_ctx.active = false;
-        if (ui->overlay_depth > 0) ui->overlay_depth--;
+        kbit_overlay_pop_layer(ui);
         return;
     }
 
@@ -680,10 +956,7 @@ void kbit_context_menu_end(kbit_ui_t *ui) {
     g_ctx.has_state = true;
     kbit_ui_copy_str(g_ctx.state_id, sizeof(g_ctx.state_id), g_ctx.cur_id);
 
-    ui->overlay_x = r.x;
-    ui->overlay_y = r.y;
-    ui->overlay_w = r.w;
-    ui->overlay_h = r.h;
+    overlay_update_top_rect(ui, r);
     if (ui->mouse_in && kbit_rect_contains(r, ui->mouse_x, ui->mouse_y)) {
         ui->overlay_hit_block = true;
     }
@@ -692,7 +965,7 @@ void kbit_context_menu_end(kbit_ui_t *ui) {
     g_def_menu.active = true;
     g_def_menu.owner = ui;
     kbit_ui_copy_str(g_def_menu.id, sizeof(g_def_menu.id), g_ctx.cur_id);
-    g_def_menu.rect = r;
+    g_def_menu.rect = (kbit_rect_t){ r.x + g_pop_off_x, r.y + g_pop_off_y, r.w, r.h };
     g_def_menu.base_layer = ui->modal_depth;
     g_def_menu.layer = ui->modal_depth + ui->overlay_depth;
     g_def_menu.pad_x = pad_x;
@@ -711,7 +984,7 @@ void kbit_context_menu_end(kbit_ui_t *ui) {
     }
 
     g_ctx.active = false;
-    if (ui->overlay_depth > 0) ui->overlay_depth--;
+    kbit_overlay_pop_layer(ui);
 }
 
 bool kbit_dropdown(kbit_ui_t *ui, const char *id, const char *label,
@@ -891,13 +1164,15 @@ bool kbit_dropdown(kbit_ui_t *ui, const char *id, const char *label,
                 char menu_id[KBIT_UI_ID_MAX];
                 snprintf(menu_id, sizeof(menu_id), "%.58s_menu", nid);
 
-                ui->overlay_depth++;
-                kbit_ui_copy_str(ui->overlay_id, sizeof(ui->overlay_id), menu_id);
-                ui->overlay_x = pop.x;
-                ui->overlay_y = pop.y;
-                ui->overlay_w = pop.w;
-                ui->overlay_h = pop.h;
+                kbit_overlay_push_layer(ui, menu_id, pop);
                 if (in_pop) ui->overlay_hit_block = true;
+
+                kbit_rect_t win_pop = { pop.x + g_pop_off_x, pop.y + g_pop_off_y,
+                                        pop.w, pop.h };
+                g_last_dd.open_cur = true;
+                g_last_dd.owner = ui;
+                g_last_dd.layer = ui->modal_depth + ui->overlay_depth;
+                g_last_dd.win_pop = win_pop;
 
                 /* Defer popup paint to kbit_ui_end() so later widgets never paint over it. */
                 if (g_def_dd_count < KBIT_DD_MAX_DEFERRED) {
@@ -905,7 +1180,7 @@ bool kbit_dropdown(kbit_ui_t *ui, const char *id, const char *label,
                     dd->active = true;
                     dd->owner = ui;
                     kbit_ui_copy_str(dd->menu_id, sizeof(dd->menu_id), menu_id);
-                    dd->pop = pop;
+                    dd->pop = win_pop;
                     dd->base_layer = ui->modal_depth;
                     dd->layer = ui->modal_depth + ui->overlay_depth;
                     dd->pad_x = pad_x;
@@ -921,7 +1196,7 @@ bool kbit_dropdown(kbit_ui_t *ui, const char *id, const char *label,
                     }
                 }
 
-                if (ui->overlay_depth > 0) ui->overlay_depth--;
+                kbit_overlay_pop_layer(ui);
             }
         }
     }
@@ -996,7 +1271,7 @@ void kbit_tooltip(kbit_ui_t *ui, kbit_rect_t target, const char *text) {
     g_def_tt.owner = ui;
     kbit_ui_copy_str(g_def_tt.tid, sizeof(g_def_tt.tid), tid);
     kbit_ui_copy_str(g_def_tt.text, sizeof(g_def_tt.text), text);
-    g_def_tt.rect = r;
+    g_def_tt.rect = (kbit_rect_t){ r.x + g_pop_off_x, r.y + g_pop_off_y, r.w, r.h };
     g_def_tt.pad_x = pad_x;
     g_def_tt.pad_y = pad_y;
     g_def_tt.base_layer = ui->modal_depth;
