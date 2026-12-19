@@ -7,10 +7,14 @@
 ## 1. Non-Negotiable Invariants
 
 1. **Zero heavyweight toolkits**: Never link OpenGL, EGL, Mesa, GTK, Qt, Cairo, Pango, GLib, ICU, C++, `libsystemd`, or `-pthread`. Allowed runtime deps for a pure `kbit` app: `wayland-client`, `wayland-cursor`, `xkbcommon`, `libm`, `libc`.
-2. **Zero `malloc` per frame**: `kbit_ui_t` uses fixed-size per-frame layout stacks and node tables (`KBIT_UI_MAX_NODES = 256`, `KBIT_UI_MAX_STACK = 24`).
+2. **Zero `malloc` per frame**: `kbit_ui_t` uses fixed-size per-frame layout stacks and node tables (`KBIT_UI_MAX_NODES = 384`, `#ifndef`-overridable; `KBIT_UI_MAX_STACK = 24`).
 3. **Zero idle CPU**: `kbit_loop_run()` sleeps in `poll()` with exact timer/repeat deadlines (or `-1` when idle) — **0 CPU ticks over 500 ms idle**.
-4. **Dead-code stripping**: `libkbit.a` is compiled with `-ffunction-sections -fdata-sections`. Always link apps with `-Wl,--gc-sections` so unused modules (`kbit_proc`, `kbit_picker`, `kbit_ipc`, `kbit_toml`, `kbit_test`) cost **0 bytes**.
-5. **Headless unit tests never link Wayland**: `kbit_ui.c`, `kbit_draw.c`, `kbit_font.c`, `kbit_test.c`, `kbit_toml.c`, `kbit_ipc.c`, `kbit_proc.c`, and `kbit_picker.c` have **zero Wayland headers**.
+4. **Modular UI & dead-code stripping**: UI lives in focused units (`src/kbit_ui_core.c`, `kbit_ui_layout.c`, `kbit_ui_widgets.c`, `kbit_ui_text.c`, `kbit_ui_scroll.c`, `kbit_ui_overlay.c` + private `kbit_ui_internal.h`). `libkbit.a` is compiled with `-ffunction-sections -fdata-sections`; always link apps with `-Wl,--gc-sections` so unused UI slices and system modules (`kbit_proc`, `kbit_picker`, `kbit_ipc`, `kbit_toml`, `kbit_test`) cost **0 bytes**.
+5. **Headless unit tests never link Wayland**: `kbit_ui_*.c`, `kbit_draw.c`, `kbit_font.c`, `kbit_test.c`, `kbit_toml.c`, `kbit_ipc.c`, `kbit_proc.c`, and `kbit_picker.c` have **zero Wayland headers**.
+
+**v0.3 Verified Footprint & Tests (`d3a773c`)**:
+- `make test` & `make test-asan`: **16/16 unit tests**, **9/9 property suites** (`0 [XFAIL]`).
+- Sizes: `libkbit.a` **516K** | `examples/counter` **142K** | `examples/demo` **253K** (zero extra dynamic deps beyond `wayland-cursor`, `wayland-client`, `libm`, `xkbcommon`, `libc`).
 
 ---
 
@@ -50,10 +54,10 @@ static void on_key(void *ud, uint32_t sym, uint32_t u32, uint32_t mods, const ch
     kbit_ui_key(&a->ui, sym, mods, utf8);
     kbit_loop_mark_dirty(&a->loop);
 }
-static void on_move(void *ud, int x, int y) { kbit_ui_mouse_move(&((app_t *)ud)->ui, x, y); kbit_loop_mark_dirty(&((app_t *)ud)->loop); }
-static void on_btn(void *ud, int x, int y, uint32_t b, bool p) { kbit_ui_mouse_button(&((app_t *)ud)->ui, x, y, b, p); kbit_loop_mark_dirty(&((app_t *)ud)->loop); }
+static void on_move(void *ud, int x, int y) { if (kbit_ui_mouse_move(&((app_t *)ud)->ui, x, y)) kbit_loop_mark_dirty(&((app_t *)ud)->loop); }
+static void on_btn_time(void *ud, int x, int y, uint32_t b, bool p, uint32_t t_ms) { kbit_ui_mouse_button_time(&((app_t *)ud)->ui, x, y, b, p, t_ms); kbit_loop_mark_dirty(&((app_t *)ud)->loop); }
 static void on_leave(void *ud) { kbit_ui_mouse_leave(&((app_t *)ud)->ui); kbit_loop_mark_dirty(&((app_t *)ud)->loop); }
-static void on_scroll(void *ud, double dy, double px, double py) { (void)px;(void)py; kbit_ui_scroll(&((app_t *)ud)->ui, dy); kbit_loop_mark_dirty(&((app_t *)ud)->loop); }
+static void on_scroll_xy(void *ud, double dx, double dy, double px, double py) { (void)px;(void)py; kbit_ui_scroll_xy(&((app_t *)ud)->ui, dx, dy); kbit_loop_mark_dirty(&((app_t *)ud)->loop); }
 static void on_resize(void *ud, int pw, int ph, int s120, int sc) { (void)pw;(void)ph;(void)s120;(void)sc; kbit_loop_mark_dirty(&((app_t *)ud)->loop); }
 static void on_close(void *ud) { kbit_loop_quit(&((app_t *)ud)->loop); }
 
@@ -82,8 +86,8 @@ int main(void) {
     kbit_ui_init(&a.ui);
     kbit_wl_config_t cfg = { .app_id = "my-app", .title = "My App", .init_w = 480, .init_h = 260 };
     kbit_wl_callbacks_t cbs = {
-        .on_key = on_key, .on_pointer_move = on_move, .on_pointer_button = on_btn,
-        .on_pointer_leave = on_leave, .on_scroll = on_scroll, .on_resize = on_resize, .on_close = on_close
+        .on_key = on_key, .on_pointer_move = on_move, .on_pointer_button_time = on_btn_time,
+        .on_pointer_leave = on_leave, .on_scroll_xy = on_scroll_xy, .on_resize = on_resize, .on_close = on_close
     };
     a.wl = kbit_wl_create(&cfg, &cbs, &a);
     if (!a.wl) return 1;
@@ -100,6 +104,15 @@ int main(void) {
 
 ## 3. API Cheat Sheet (`#include "kbit.h"`)
 
+### Font, Draw & Input Helpers (v0.3)
+- **Font measurement & wrapping**: `kbit_font_x_for_byte(s, byte_pos, scale)`, `kbit_font_byte_for_x(s, target_x, scale)`, `kbit_font_wrap_next(s, len, max_w, scale, &offset_io, &line_len_out)`
+- **Draw primitives**: `kbit_draw_text_selected(c, x, y, s, sel_start, sel_end, fg, sel_bg, sel_fg)`, `kbit_draw_scrollbar_h(c, track, total_px, view_px, scroll_px, trk, thm)`, `kbit_draw_focus_ring(c, rect, color)`
+- **Pointer, keyboard & selection**:
+  - `kbit_ui_mouse_move(ui, x, y)` returns `bool` (dirty hint — skip `kbit_loop_mark_dirty` when `false` to save redraws).
+  - Timestamped & 2D axis callbacks: `on_pointer_button_time` -> `kbit_ui_mouse_button_time(..., time_ms)` (enables double/triple click); `on_scroll_xy` -> `kbit_ui_scroll_xy(ui, dx, dy)`.
+  - Queries & helpers: `kbit_ui_mouse_down/pressed/released(ui, btn)` (multi-button bitmasks), `kbit_ui_click_count(ui)`, `kbit_ui_drag_dx/dy(ui)`, `kbit_ui_shortcut(ui, keysym, mods)`, `kbit_ui_set_time(ui, now_ms)`, `kbit_ui_set_primary_cb(ui, read_cb, write_cb, user)` (auto-wired to `kbit_wl_primary_read`/`write` by `kbit_loop_set_ui`).
+  - Cursor shapes (`kbit_cursor_t`): includes `KBIT_CURSOR_GRAB`, `KBIT_CURSOR_COL_RESIZE`, `KBIT_CURSOR_ROW_RESIZE`, `KBIT_CURSOR_CROSSHAIR`, `KBIT_CURSOR_NOT_ALLOWED`.
+
 ### Layout Containers (`w <= 0` or `h <= 0` fills remaining parent space)
 - `kbit_topbar_begin(ui, id, h_log)` / `kbit_topbar_end(ui)`
 - `kbit_statusbar_begin(ui, id, h_log)` / `kbit_statusbar_end(ui)` (pinned to canvas bottom)
@@ -108,31 +121,40 @@ int main(void) {
 - `kbit_vbox_begin(ui, id, w_px, h_px, pad_log, gap_log)` / `kbit_vbox_end(ui)`
 - `kbit_hbox_begin(ui, id, w_px, h_px, pad_log, gap_log)` / `kbit_hbox_end(ui)`
 - `kbit_panel_begin(ui, id, w_px, h_px, pad_log, gap_log, bg_rgb, bdr_rgb)` / `kbit_panel_end(ui)`
-- `kbit_split_begin(ui, id, vertical, ratio, gap_log)` -> `kbit_split_next(ui)` -> `kbit_split_end(ui)`
+- `kbit_split_begin(ui, id, vertical, ratio, gap_log)` or draggable `kbit_split_begin_drag(ui, id, vertical, &ratio, min_frac, max_frac, gap_log)` -> `kbit_split_next(ui)` -> `kbit_split_end(ui)`
+- `kbit_grid_begin(ui, id, &grid, cols, gap_log, row_h_log)` -> `kbit_grid_cell(ui, &grid, colspan)` -> `kbit_grid_end(ui, &grid)`
+- `kbit_canvas_begin(ui, id, w, h, &state)` / `kbit_canvas_end(ui)` (interactive custom surface with `local_mx/my`, `drag_dx/dy`, `hovered/pressed/dragging/clicked/right_clicked/double_clicked`, `scroll_x/y`)
 - `kbit_spacer(ui, size_log)`, `kbit_spacer_flex(ui, reserve_tail_px)` (right/bottom align!)
 - `kbit_measure_button_w(ui, label)`, `kbit_measure_badge_w(ui, text)` (exact physical width for `kbit_spacer_flex`)
 - `kbit_divider(ui)`
 - Escape hatch for dense custom rows: `kbit_alloc_rect(ui, w_px, h_px)` + `kbit_register_custom(ui, id, label, rect, interactive, &clicked, &hovered)`
 
 ### Widgets (Every widget takes a stable string `id` for focus, testing & linting)
-- `kbit_label(ui, id, text, color_rgb)` (`0` uses `theme.text_pri`), `kbit_label_centered(ui, id, text, color_rgb)`
+- `kbit_label(ui, id, text, color_rgb)` (`0` uses `theme.text_pri`), `kbit_label_centered(ui, id, text, color_rgb)`, `kbit_label_selectable(ui, id, text, color_rgb)` (drag-select + primary/clipboard copy)
+- `kbit_text_view(ui, id, text, h_px, &scroll_px)` (wrapped, scrollable, selectable multi-line read-only viewer)
 - `kbit_badge(ui, id, text, fg, bg, bdr, clickable)` -> `bool clicked`
 - `kbit_button(ui, id, label, KBIT_BTN_NORMAL|PRIMARY|ACTIVE|DANGER|DISABLED|GHOST)` -> `bool clicked`
 - `kbit_toggle(ui, id, label, &bool_val)` -> `bool changed`
 - `kbit_checkbox(ui, id, label, &bool_val)` -> `bool changed`
 - `kbit_radio(ui, id, label, &int_val, option_val)` -> `bool changed`
+- `kbit_stepper_i(ui, id, label, &int_val, min_v, max_v, step)` -> `bool changed`
+- `kbit_chip(ui, id, label, selected, removable, &removed_out)` -> `bool clicked`
+- `kbit_accordion_begin(ui, id, title, &open)` / `kbit_accordion_end(ui)`
 - `kbit_tabs(ui, id, labels, count, &active_idx)` -> `bool changed` (node IDs: `<id>_0`, `<id>_1`, ...)
 - `kbit_pills(ui, id, labels, count, &active_idx)` -> `bool changed` (node IDs: `<id>_0`, `<id>_1`, ...)
 - `kbit_select(ui, id, label, options, count, &idx)` -> `bool changed` (compact click / Left / Right cycle selector)
+- `kbit_dropdown(ui, id, label, options, count, &idx, &open)` -> `bool changed` (floating menu overlay)
 - `kbit_kv_row(ui, id, key, val, val_color, clickable)` -> `bool clicked` (key-value inspector/settings row)
 - `kbit_slider_f(ui, id, label, &float_val, min, max, width_log)` -> `bool changed`
 - `kbit_slider_i(ui, id, label, &int_val, min, max, width_log)` -> `bool changed`
 - `kbit_progress(ui, id, frac_0_to_1, height_log, fill_rgb, label_or_null)`
 - `kbit_text_input(ui, id, buf, cap, placeholder, width_log, &submitted)` -> `bool edited`
-  - Built-in editing: click-to-place-caret, `Return`/`KP_Enter` submit, `Esc` blur, `Left`/`Right`/`Home`/`End`, `Ctrl+Left`/`Ctrl+Right` word jump, `Ctrl+W` delete word, `Ctrl+U` clear, `Ctrl+A` select all, `Ctrl+C`/`Ctrl+V` clipboard (auto-wired by `kbit_loop_set_ui`, or mockable via `kbit_ui_set_clipboard`).
-- Virtualized scroll list (`O(visible)`, `int64_t` overflow-safe, `Tab`-focusable with Up/Down/PgUp/PgDn/Home/End):
+- `kbit_text_input_ex(ui, id, buf, cap, width_log, &opts)` -> `bool edited` (`kbit_text_input_opts_t`: `placeholder`, `prefix`, `locked_suffix`, `select_all_on_focus`, `password`, `read_only`, `auto_focus`, `out_submitted`)
+  - Built-in editing: click/drag-to-select, `Return`/`KP_Enter` submit, `Esc` blur, `Left`/`Right`/`Home`/`End`, `Ctrl+Left`/`Ctrl+Right` word jump, `Ctrl+W` delete word, `Ctrl+U` clear, `Ctrl+A` select all, `Ctrl+C`/`Ctrl+V` clipboard + primary selection (auto-wired by `kbit_loop_set_ui`, or mockable via `kbit_ui_set_clipboard` / `kbit_ui_set_primary_cb`).
+- Virtualized scroll list (`O(visible)`, `int64_t` overflow-safe, draggable scrollbar thumb + track click + fractional wheel, `Tab`-focusable with Up/Down/PgUp/PgDn/Home/End) + `kbit_scroll_section(ui, title)`:
   ```c
   kbit_scroll_list_begin(ui, "list", &st, total_count, 28, 0);
+  kbit_scroll_section(ui, "Items"); /* optional section header */
   for (int i = st.visible_first; i < st.visible_last; i++) {
       kbit_rect_t rr; bool clicked, hovered;
       if (kbit_scroll_list_item(ui, &st, i, id, label, &rr, &clicked, &hovered)) {
@@ -141,25 +163,36 @@ int main(void) {
   }
   kbit_scroll_list_end(ui, &st);
   ```
-- Modal dialog overlay (centered bordered dialog on `layer = 1`, dims backdrop, isolates background pointer/key input, zero false-positive overlap lint):
+- Sortable, resizable data table (`kbit_table_col_t`, `kbit_table_sort_t`, `kbit_table_t`):
   ```c
-  if (show_modal) {
-      kbit_modal_begin(ui, "dlg", "Confirm", 340, 160);
-      kbit_label(ui, "dlg_msg", "Continue?", ui->theme.text_pri);
-      kbit_modal_end(ui);
+  if (kbit_table_begin(ui, "tbl", &tb, cols, ncols, &scroll, content_h, &sort, h_px)) {
+      for (int r = 0; r < nrows; r++) {
+          bool clicked = false;
+          if (kbit_table_row_begin(ui, &tb, r, 24, r == sel, &clicked)) {
+              kbit_rect_t c0 = kbit_table_cell(ui, &tb, 0);
+              kbit_draw_text_clipped(&ui->canvas, c0.x + 6, c0.y + 4, c0.w - 12, name, ui->theme.text_pri);
+              kbit_table_row_end(ui, &tb);
+          }
+      }
+      kbit_table_end(ui, &tb);
   }
   ```
+- Overlays (non-modal overlays + modal dialog on `layer = 1`, zero false-positive overlap lint):
+  - `kbit_modal_begin(ui, id, title, w_log, h_log)` / `kbit_modal_end(ui)` (dims backdrop, isolates background pointer/key input)
+  - `kbit_popover_begin(ui, id, anchor_rect, w_log, h_log, &open)` / `kbit_popover_end(ui)`
+  - `kbit_context_menu_begin(ui, id, &open, &ax, &ay, w_log)` -> `kbit_context_menu_item(ui, label, shortcut, disabled)` / `kbit_context_menu_sep(ui)` -> `kbit_context_menu_end(ui)`
+  - `kbit_tooltip(ui, target_rect, text)` (hover-delayed floating label)
 - `kbit_toast_show(ui, msg, duration_ms, ui->now_ms)` (auto-rendered on top in `kbit_ui_end`)
 - `kbit_ui_handle_csd(ui, wl, loop, title)` (one-line CSD titlebar + action dispatch; safe no-op when `wl == NULL` in headless tests or when compositor uses SSD). Low-level primitive: `kbit_csd_titlebar(ui, title, maximized)`.
 
 ### Systems Modules
-- **Event Loop (`kbit_loop_*`)**: `watch_fd` / `unwatch_fd` / `clear_fds` (up to 192 dynamic fds), `add_timer` / `cancel_timer`, `set_sigchld`, `set_ui` (auto-wires Wayland clipboard into `kbit_ui_t`), `mark_dirty`, `quit`, `step`, `run` (handles `SIGTERM`/`SIGINT`/`SIGCHLD` and ignores `SIGPIPE`).
+- **Event Loop (`kbit_loop_*`)**: `watch_fd` / `unwatch_fd` / `clear_fds` (up to 192 dynamic fds), `add_timer` / `cancel_timer`, `set_sigchld`, `set_ui` (auto-wires Wayland clipboard & primary selection into `kbit_ui_t`), `mark_dirty`, `quit`, `step`, `run` (handles `SIGTERM`/`SIGINT`/`SIGCHLD` and ignores `SIGPIPE`).
 - **Subprocess (`kbit_proc_*`)**: `spawn(p, argv, merge_stderr, cwd)` (`setsid`, `PR_SET_PDEATHSIG(SIGTERM)`, `SIGCHLD`/`SIGPIPE` reset), `read`, `poll_exit`, `kill(p, grace_ms)` (process-group `SIGTERM` -> `SIGKILL` + reap).
 - **Portal Picker (`kbit_picker_*`)**: `open(&pk, &opts)` / `open_dir` / `open_files` (child-only `dlopen(libsystemd/libelogind/libbasu)`, zero parent RSS/ldd bloat, parent-exit auto-cancel, zenity/kdialog fallback), `poll`, `cancel`, `decode_uri`.
 - **IPC (`kbit_ipc_*`)**: `socket_path`, `server_init` (mode `0600`), `server_accept`, `server_read_client` (non-blocking line reassembly), `send_line`, `server_close`.
 - **TOML & Config (`kbit_toml_*`)**: `parse_str`, `parse_file` (streaming `fread`, works on `<(...)`), `bootstrap` (`fopen(..., "wx")`), `escape`, `kbit_config_path(app, file, out, cap)`, `kbit_expand_tilde`, `kbit_mkdir_p`, `kbit_parse_{bool,int,double,hex_rgb,hex_byte}`.
 - **Wayland Backend (`kbit_wl_*`)**:
-  - Mode 1: standard 2-slot `XRGB8888` memfd SHM canvas (`kbit_wl_begin_frame` / `kbit_wl_end_frame`), clipboard read & write (`kbit_wl_clipboard_read` / `kbit_wl_clipboard_write`), DnD, fractional scaling, `cursor-shape-v1`, SSD + CSD fallback.
+  - Mode 1: standard 2-slot `XRGB8888` memfd SHM canvas (`kbit_wl_begin_frame` / `kbit_wl_end_frame`), clipboard & primary selection read/write (`kbit_wl_clipboard_{read,write}`, `kbit_wl_primary_{read,write}`), DnD, fractional scaling, `cursor-shape-v1` (13 shapes incl. grab/col-resize/row-resize/crosshair/not-allowed), SSD + CSD fallback.
   - Mode 2: zero-CPU-rasterize subsurface + viewporter + lazy `ARGB8888` overlays + `xdg-foreign` (`kbit_wl_sub_set_bg`, `kbit_wl_sub_present`, `kbit_wl_sub_begin_overlay`, `kbit_wl_sub_commit_overlay`, `kbit_wl_sub_hide_overlay`, `kbit_wl_sub_begin_cpu`, `kbit_wl_sub_end_cpu`, `kbit_wl_export_toplevel`).
   - Note: `wlr-layer-shell` is currently not bundled (deferred to keep protocol footprint strictly freedesktop `wayland-protocols`).
 
@@ -197,12 +230,19 @@ kbit_png_write("/tmp/screen.png", t.px, t.w, t.h, t.w);
 kbit_test_free(&t);
 ```
 
+Additional headless helpers (v0.3): `kbit_test_move`, `kbit_test_mouse_down`, `kbit_test_mouse_up`, `kbit_test_rclick`, `kbit_test_rclick_xy`, `kbit_test_mclick_xy`, `kbit_test_dblclick`, `kbit_test_dblclick_xy`, `kbit_test_tripleclick_xy`, `kbit_test_hscroll`, `kbit_test_advance_ms` (for tooltip/multi-click timers).
+
 ### Live Runtime Inspection (`KBIT_INSPECT=1`)
 Run any `kbit` app with `KBIT_INSPECT=1 ./my-app` to expose `$XDG_RUNTIME_DIR/kbit-inspect-<pid>.sock` (mode `0600`; **zero overhead when unset**). Send one-line commands via `nc -U` or `socat`:
 - `TREE` -> JSON widget tree
 - `LINT` -> JSON layout lint report (`{"count":0,"issues":[]}`)
 - `CLICK <widget_id>` or `CLICK <x> <y>`
+- `MOVE <widget_id>` or `MOVE <x> <y>`
+- `DRAG <x0> <y0> <x1> <y1> [steps]`
+- `DBLCLICK <widget_id>` or `DBLCLICK <x> <y>`
+- `RCLICK <widget_id>` or `RCLICK <x> <y>`
 - `SCROLL <widget_id> <delta>` or `SCROLL <x> <y> <delta>`
+- `HSCROLL <widget_id> <dx> <dy>` or `HSCROLL <x> <y> <dx> <dy>`
 - `KEY <hex_keysym> [hex_mods]`
 - `TYPE <utf8_text>` (dispatches per UTF-8 codepoint)
 - `SNAP <path.png>` -> renders & writes PNG snapshot

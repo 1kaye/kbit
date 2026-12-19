@@ -212,13 +212,14 @@ static void on_key(void *ud, uint32_t sym, uint32_t utf32, uint32_t mods, const 
 
 static void on_move(void *ud, int x, int y) {
     runtime_t *rt = ud;
-    kbit_ui_mouse_move(&rt->ui, x, y);
-    kbit_loop_mark_dirty(&rt->loop);
+    if (kbit_ui_mouse_move(&rt->ui, x, y)) {
+        kbit_loop_mark_dirty(&rt->loop);
+    }
 }
 
-static void on_button(void *ud, int x, int y, uint32_t btn, bool pressed) {
+static void on_button_time(void *ud, int x, int y, uint32_t btn, bool pressed, uint32_t time_ms) {
     runtime_t *rt = ud;
-    kbit_ui_mouse_button(&rt->ui, x, y, btn, pressed);
+    kbit_ui_mouse_button_time(&rt->ui, x, y, btn, pressed, time_ms);
     kbit_loop_mark_dirty(&rt->loop);
 }
 
@@ -228,10 +229,10 @@ static void on_leave(void *ud) {
     kbit_loop_mark_dirty(&rt->loop);
 }
 
-static void on_scroll(void *ud, double delta_y, double px, double py) {
+static void on_scroll_xy(void *ud, double delta_x, double delta_y, double px, double py) {
     (void)px; (void)py;
     runtime_t *rt = ud;
-    kbit_ui_scroll(&rt->ui, delta_y);
+    kbit_ui_scroll_xy(&rt->ui, delta_x, delta_y);
     kbit_loop_mark_dirty(&rt->loop);
 }
 
@@ -267,9 +268,9 @@ int main(void) {
     kbit_wl_callbacks_t cbs = {
         .on_key = on_key,
         .on_pointer_move = on_move,
-        .on_pointer_button = on_button,
+        .on_pointer_button_time = on_button_time,
         .on_pointer_leave = on_leave,
-        .on_scroll = on_scroll,
+        .on_scroll_xy = on_scroll_xy,
         .on_resize = on_resize,
         .on_close = on_close,
     };

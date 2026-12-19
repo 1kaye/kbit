@@ -5,7 +5,7 @@ includedir=${prefix}/include
 
 Name: kbit
 Description: Ultra-low-RAM single-threaded pure C11 native Wayland UI micro-framework
-Version: 0.2.0
+Version: 0.3.0
 Requires: wayland-client wayland-cursor xkbcommon
 Libs: -L${libdir} -lkbit -lm
 Cflags: -I${includedir}
