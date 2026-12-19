@@ -247,6 +247,48 @@ int kbit_draw_text_clipped(kbit_canvas_t *c, int x, int y, int max_w,
     return cx;
 }
 
+void kbit_draw_text_selected(kbit_canvas_t *c, int x, int y, const char *s,
+                             int sel_start, int sel_end,
+                             uint32_t fg, uint32_t sel_bg, uint32_t sel_fg) {
+    if (!c || !s) return;
+    int s0 = sel_start < sel_end ? sel_start : sel_end;
+    int s1 = sel_start < sel_end ? sel_end : sel_start;
+    if (s0 < 0) s0 = 0;
+    if (s1 < 0) s1 = 0;
+    bool has_sel = (s0 < s1);
+
+    int sc = kbit_font_clamp_scale(c->scale);
+    int adv = KBIT_FONT_W * sc;
+    int line_h = KBIT_FONT_H * sc;
+    int clip_x0 = c->clip.x;
+    int clip_x1 = (c->clip.w > 0 && c->clip.x <= INT_MAX - c->clip.w)
+        ? c->clip.x + c->clip.w : c->clip.x;
+
+    int cx = x;
+    const char *p = s;
+    while (*p) {
+        if (cx >= clip_x1) break;
+        const char *cur = p;
+        uint32_t cp = kbit_utf8_next(&p);
+        if (cp == 0) break;
+        if (cp == '\n' || cp == '\r') continue;
+        if (cp == '\t') cp = ' ';
+        int b0 = (int)(cur - s);
+        int b1 = (int)(p - s);
+        bool in_sel = has_sel && b0 < s1 && b1 > s0;
+        if (cx + adv > clip_x0) {
+            if (in_sel) {
+                kbit_draw_rect(c, (kbit_rect_t){ cx, y, adv, line_h }, sel_bg);
+                draw_glyph_clipped(c, cx, y, cp, sel_fg);
+            } else {
+                draw_glyph_clipped(c, cx, y, cp, fg);
+            }
+        }
+        if (cx > INT_MAX - adv) break;
+        cx += adv;
+    }
+}
+
 void kbit_draw_progress(kbit_canvas_t *c, kbit_rect_t r, float frac,
                         uint32_t track_rgb, uint32_t fill_rgb) {
     if (!c || r.w <= 0 || r.h <= 0) return;
@@ -279,4 +321,32 @@ void kbit_draw_scrollbar(kbit_canvas_t *c, kbit_rect_t track,
     int avail = track.h - thm_h;
     int thm_y = track.y + (max_scroll > 0 ? (int)(((int64_t)avail * (int64_t)scroll_px) / (int64_t)max_scroll) : 0);
     kbit_draw_rect(c, (kbit_rect_t){ track.x, thm_y, track.w, thm_h }, thm_rgb);
+}
+
+void kbit_draw_scrollbar_h(kbit_canvas_t *c, kbit_rect_t track,
+                           int total_px, int view_px, int scroll_px,
+                           uint32_t trk_rgb, uint32_t thm_rgb) {
+    if (!c || track.w <= 0 || track.h <= 0) return;
+    if (total_px <= view_px || view_px <= 0) return;
+    kbit_draw_rect(c, track, trk_rgb);
+
+    int min_thm = 16 * kbit_font_clamp_scale(c->scale);
+    if (min_thm > track.w) min_thm = track.w;
+    int64_t thm_w64 = ((int64_t)track.w * (int64_t)view_px) / (int64_t)total_px;
+    int thm_w = (int)thm_w64;
+    if (thm_w < min_thm) thm_w = min_thm;
+    if (thm_w > track.w) thm_w = track.w;
+
+    int max_scroll = total_px - view_px;
+    if (scroll_px < 0) scroll_px = 0;
+    if (scroll_px > max_scroll) scroll_px = max_scroll;
+    int avail = track.w - thm_w;
+    int thm_x = track.x + (max_scroll > 0 ? (int)(((int64_t)avail * (int64_t)scroll_px) / (int64_t)max_scroll) : 0);
+    kbit_draw_rect(c, (kbit_rect_t){ thm_x, track.y, thm_w, track.h }, thm_rgb);
+}
+
+void kbit_draw_focus_ring(kbit_canvas_t *c, kbit_rect_t r, uint32_t color) {
+    if (!c || r.w <= 0 || r.h <= 0) return;
+    int sc = kbit_font_clamp_scale(c->scale);
+    kbit_draw_rect_outline(c, r, color, sc);
 }

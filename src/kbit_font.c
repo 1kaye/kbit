@@ -313,6 +313,177 @@ int kbit_font_text_width(const char *s, int scale) {
     return n * adv;
 }
 
+int kbit_font_x_for_byte(const char *s, int byte_pos, int scale) {
+    if (!s || byte_pos <= 0) return 0;
+    int sc = kbit_font_clamp_scale(scale);
+    int adv = KBIT_FONT_W * sc;
+    int x = 0;
+    const char *p = s;
+    while (*p) {
+        if ((int)(p - s) >= byte_pos) break;
+        const char *next = p;
+        uint32_t cp = kbit_utf8_next(&next);
+        if (cp == 0) break;
+        if ((int)(next - s) > byte_pos) break;
+        p = next;
+        if (x > INT_MAX - adv) return INT_MAX;
+        x += adv;
+    }
+    return x;
+}
+
+int kbit_font_byte_for_x(const char *s, int target_x, int scale) {
+    if (!s || target_x <= 0) return 0;
+    int sc = kbit_font_clamp_scale(scale);
+    int adv = KBIT_FONT_W * sc;
+    int x = 0;
+    const char *p = s;
+    while (*p) {
+        const char *cur = p;
+        uint32_t cp = kbit_utf8_next(&p);
+        if (cp == 0) break;
+        if (target_x < x + adv / 2) {
+            return (int)(cur - s);
+        }
+        if (x > INT_MAX - adv) {
+            return (int)(p - s);
+        }
+        x += adv;
+    }
+    return (int)(p - s);
+}
+
+static uint32_t utf8_next_bounded(const char *s, size_t len, size_t *pos_io) {
+    size_t i = *pos_io;
+    if (i >= len) return 0;
+    unsigned char c0 = (unsigned char)s[i];
+    if (c0 < 0x80u) {
+        *pos_io = i + 1;
+        return c0;
+    }
+    if ((c0 & 0xE0u) == 0xC0u) {
+        if (i + 1 < len && ((unsigned char)s[i + 1] & 0xC0u) == 0x80u) {
+            uint32_t cp = ((uint32_t)(c0 & 0x1Fu) << 6) |
+                          (uint32_t)((unsigned char)s[i + 1] & 0x3Fu);
+            *pos_io = i + 2;
+            return cp >= 0x80u ? cp : 0xFFFDu;
+        }
+        *pos_io = i + 1;
+        return 0xFFFDu;
+    }
+    if ((c0 & 0xF0u) == 0xE0u) {
+        if (i + 2 < len &&
+            ((unsigned char)s[i + 1] & 0xC0u) == 0x80u &&
+            ((unsigned char)s[i + 2] & 0xC0u) == 0x80u) {
+            uint32_t cp = ((uint32_t)(c0 & 0x0Fu) << 12) |
+                          ((uint32_t)((unsigned char)s[i + 1] & 0x3Fu) << 6) |
+                          (uint32_t)((unsigned char)s[i + 2] & 0x3Fu);
+            *pos_io = i + 3;
+            return (cp >= 0x800u && !(cp >= 0xD800u && cp <= 0xDFFFu)) ? cp : 0xFFFDu;
+        }
+        *pos_io = i + 1;
+        return 0xFFFDu;
+    }
+    if ((c0 & 0xF8u) == 0xF0u) {
+        if (i + 3 < len &&
+            ((unsigned char)s[i + 1] & 0xC0u) == 0x80u &&
+            ((unsigned char)s[i + 2] & 0xC0u) == 0x80u &&
+            ((unsigned char)s[i + 3] & 0xC0u) == 0x80u) {
+            uint32_t cp = ((uint32_t)(c0 & 0x07u) << 18) |
+                          ((uint32_t)((unsigned char)s[i + 1] & 0x3Fu) << 12) |
+                          ((uint32_t)((unsigned char)s[i + 2] & 0x3Fu) << 6) |
+                          (uint32_t)((unsigned char)s[i + 3] & 0x3Fu);
+            *pos_io = i + 4;
+            return (cp >= 0x10000u && cp <= 0x10FFFFu) ? cp : 0xFFFDu;
+        }
+        *pos_io = i + 1;
+        return 0xFFFDu;
+    }
+    *pos_io = i + 1;
+    return 0xFFFDu;
+}
+
+bool kbit_font_wrap_next(const char *s, size_t len, int max_w, int scale,
+                         size_t *offset_io, size_t *line_len_out) {
+    if (!s || !offset_io || !line_len_out) return false;
+    size_t start = *offset_io;
+    if (start >= len) {
+        *line_len_out = 0;
+        return false;
+    }
+
+    int sc = kbit_font_clamp_scale(scale);
+    int adv = KBIT_FONT_W * sc;
+    int max_chars = (max_w > 0) ? (max_w / adv) : 0;
+
+    size_t pos = start;
+    size_t last_break_end = start;
+    size_t last_break_next = start;
+    bool has_break = false;
+    bool in_space = false;
+    int col = 0;
+
+    while (pos < len) {
+        size_t cur = pos;
+        size_t next = pos;
+        uint32_t cp = utf8_next_bounded(s, len, &next);
+
+        if (cp == '\n') {
+            size_t end = cur;
+            if (end > start && s[end - 1] == '\r') end--;
+            *line_len_out = end - start;
+            *offset_io = next;
+            return true;
+        }
+
+        if (max_w > 0 && col >= max_chars) {
+            if (max_chars <= 0) {
+                /* Ensure strict forward progress even when max_w < glyph width. */
+                *line_len_out = next - start;
+                *offset_io = next;
+                return true;
+            }
+            if (cp == ' ' || cp == '\t') {
+                size_t skip = next;
+                while (skip < len && (s[skip] == ' ' || s[skip] == '\t')) skip++;
+                if (skip < len && s[skip] == '\n') skip++;
+                *line_len_out = cur - start;
+                *offset_io = skip;
+                return true;
+            }
+            if (has_break && last_break_end > start) {
+                *line_len_out = last_break_end - start;
+                *offset_io = last_break_next;
+                return true;
+            }
+            /* Unbreakable token (e.g. URL/path): break at character boundary. */
+            *line_len_out = cur - start;
+            *offset_io = cur;
+            return true;
+        }
+
+        if (cp == ' ' || cp == '\t') {
+            if (!in_space) {
+                last_break_end = cur;
+                in_space = true;
+            }
+            last_break_next = next;
+            has_break = (last_break_end > start);
+        } else {
+            in_space = false;
+        }
+
+        pos = next;
+        col++;
+    }
+
+    size_t end = pos;
+    if (end > start && s[end - 1] == '\r') end--;
+    *line_len_out = end - start;
+    *offset_io = len;
+    return true;
+}
+
 void kbit_font_draw_glyph(uint32_t *buf, int bw, int bh, int stride,
                           int x, int y, uint32_t cp, uint32_t fg, int scale) {
     if (!buf || bw <= 0 || bh <= 0 || stride <= 0) return;

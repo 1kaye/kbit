@@ -20,6 +20,7 @@
 
 #include "cursor-shape-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
+#include "primary-selection-unstable-v1-client-protocol.h"
 #include "tablet-unstable-v2-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
@@ -64,6 +65,14 @@ typedef struct kbit_offer_node {
     struct kbit_offer_node *next;
 } kbit_offer_node_t;
 
+typedef struct kbit_prim_offer_node {
+    struct zwp_primary_selection_offer_v1 *offer;
+    bool has_uri_list;
+    bool has_utf8;
+    bool has_plain;
+    struct kbit_prim_offer_node *next;
+} kbit_prim_offer_node_t;
+
 struct kbit_wl {
     /* Core Wayland globals */
     struct wl_display *display;
@@ -78,6 +87,7 @@ struct kbit_wl {
     struct zxdg_decoration_manager_v1 *deco_mgr;
     struct wp_cursor_shape_manager_v1 *cursor_shape_mgr;
     struct wl_data_device_manager *data_dev_mgr;
+    struct zwp_primary_selection_device_manager_v1 *primary_mgr;
     struct zxdg_exporter_v2 *exporter;
 
     /* Toplevel, surface, decoration, scaling, export */
@@ -114,6 +124,7 @@ struct kbit_wl {
     struct wl_pointer *pointer;
     struct wp_cursor_shape_device_v1 *cursor_shape_dev;
     struct wl_data_device *data_dev;
+    struct zwp_primary_selection_device_v1 *primary_dev;
     uint32_t data_dev_mgr_ver;
     bool want_data_dev;
     bool enable_dnd;
@@ -139,6 +150,7 @@ struct kbit_wl {
     /* Pointer state */
     bool ptr_inside;
     bool dragging;
+    uint32_t ptr_down_mask;
     uint32_t ptr_enter_serial;
     uint32_t last_btn_serial;
     uint32_t last_input_serial;
@@ -147,6 +159,7 @@ struct kbit_wl {
     int ptr_px;
     int ptr_py;
     double scroll_accum;
+    double scroll_accum_x;
 
     /* Tracked data offers (clipboard + DnD) & owned clipboard source */
     kbit_offer_node_t *offers;
@@ -156,6 +169,13 @@ struct kbit_wl {
     struct wl_data_source *sel_source;
     char *sel_text;
     size_t sel_len;
+
+    /* Tracked primary-selection offers & owned source */
+    kbit_prim_offer_node_t *prim_offers;
+    kbit_prim_offer_node_t *prim_offer;
+    struct zwp_primary_selection_source_v1 *prim_source;
+    char *prim_text;
+    size_t prim_len;
 
     /* Geometry & scaling */
     int init_w;
@@ -439,6 +459,11 @@ static enum wp_cursor_shape_device_v1_shape cursor_to_shape(kbit_cursor_t c) {
     case KBIT_CURSOR_NS_RESIZE:   return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE;
     case KBIT_CURSOR_NWSE_RESIZE: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NWSE_RESIZE;
     case KBIT_CURSOR_NESW_RESIZE: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NESW_RESIZE;
+    case KBIT_CURSOR_GRAB:        return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRAB;
+    case KBIT_CURSOR_COL_RESIZE:  return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_COL_RESIZE;
+    case KBIT_CURSOR_ROW_RESIZE:  return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ROW_RESIZE;
+    case KBIT_CURSOR_CROSSHAIR:   return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CROSSHAIR;
+    case KBIT_CURSOR_NOT_ALLOWED: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NOT_ALLOWED;
     case KBIT_CURSOR_DEFAULT:
     default:                      return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
     }
@@ -455,6 +480,11 @@ static struct wl_cursor *lookup_fallback_cursor(struct wl_cursor_theme *th,
         [KBIT_CURSOR_NS_RESIZE]   = { "ns-resize", "sb_v_double_arrow", "left_ptr" },
         [KBIT_CURSOR_NWSE_RESIZE] = { "nwse-resize", "bd_double_arrow", "left_ptr" },
         [KBIT_CURSOR_NESW_RESIZE] = { "nesw-resize", "fd_double_arrow", "left_ptr" },
+        [KBIT_CURSOR_GRAB]        = { "grab", "hand1", "left_ptr" },
+        [KBIT_CURSOR_COL_RESIZE]  = { "col-resize", "ew-resize", "sb_h_double_arrow" },
+        [KBIT_CURSOR_ROW_RESIZE]  = { "row-resize", "ns-resize", "sb_v_double_arrow" },
+        [KBIT_CURSOR_CROSSHAIR]   = { "crosshair", "cross", "left_ptr" },
+        [KBIT_CURSOR_NOT_ALLOWED] = { "not-allowed", "crossed_circle", "left_ptr" },
     };
     unsigned idx = (unsigned)c < (sizeof(names) / sizeof(names[0])) ? (unsigned)c : 0u;
     for (int i = 0; i < 3 && names[idx][i]; i++) {
@@ -774,14 +804,27 @@ static const struct wl_keyboard_listener kbd_listener = {
 
 /* --- Pointer --- */
 
+static uint32_t ptr_btn_bit(uint32_t button) {
+    if (button >= BTN_LEFT && button < BTN_LEFT + 32u) {
+        return 1u << (button - BTN_LEFT);
+    }
+    return 0u;
+}
+
 static void flush_scroll(kbit_wl_t *wl) {
-    if (wl->scroll_accum == 0.0) return;
-    double d = wl->scroll_accum;
+    if (wl->scroll_accum_x == 0.0 && wl->scroll_accum == 0.0) return;
+    double dx = wl->scroll_accum_x;
+    double dy = wl->scroll_accum;
+    wl->scroll_accum_x = 0.0;
     wl->scroll_accum = 0.0;
-    if (wl->cbs.on_scroll) {
-        double sx = wl->logical_w > 0 ? (double)wl->phys_w / (double)wl->logical_w : 1.0;
-        double sy = wl->logical_h > 0 ? (double)wl->phys_h / (double)wl->logical_h : 1.0;
-        wl->cbs.on_scroll(wl->ud, d, wl->ptr_lx * sx, wl->ptr_ly * sy);
+    double sx = wl->logical_w > 0 ? (double)wl->phys_w / (double)wl->logical_w : 1.0;
+    double sy = wl->logical_h > 0 ? (double)wl->phys_h / (double)wl->logical_h : 1.0;
+    double px = wl->ptr_lx * sx;
+    double py = wl->ptr_ly * sy;
+    if (wl->cbs.on_scroll_xy) {
+        wl->cbs.on_scroll_xy(wl->ud, dx, dy, px, py);
+    } else if (dy != 0.0 && wl->cbs.on_scroll) {
+        wl->cbs.on_scroll(wl->ud, dy, px, py);
     }
 }
 
@@ -808,8 +851,10 @@ static void ptr_leave(void *data, struct wl_pointer *ptr, uint32_t serial,
     kbit_wl_t *wl = data;
     wl->ptr_inside = false;
     wl->dragging = false;
+    wl->ptr_down_mask = 0;
     wl->ptr_enter_serial = 0;
     wl->scroll_accum = 0.0;
+    wl->scroll_accum_x = 0.0;
     if (wl->cbs.on_pointer_leave) wl->cbs.on_pointer_leave(wl->ud);
 }
 
@@ -835,19 +880,32 @@ static void ptr_motion(void *data, struct wl_pointer *ptr, uint32_t time_ms,
 
 static void ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
                        uint32_t time_ms, uint32_t button, uint32_t state) {
-    (void)ptr; (void)time_ms;
+    (void)ptr;
     kbit_wl_t *wl = data;
     bool pressed = (state == WL_POINTER_BUTTON_STATE_PRESSED);
     if (pressed) {
         wl->last_btn_serial = serial;
         wl->last_input_serial = serial;
     }
-    if (button == BTN_LEFT && wl->cbs.on_pointer_drag) {
-        wl->dragging = pressed;
-        apply_cursor(wl, pressed ? KBIT_CURSOR_GRABBING : wl->want_cursor, false);
+    uint32_t bit = ptr_btn_bit(button);
+    if (bit) {
+        if (pressed) wl->ptr_down_mask |= bit;
+        else wl->ptr_down_mask &= ~bit;
+    }
+    if (wl->cbs.on_pointer_drag) {
+        if (button == BTN_LEFT) {
+            wl->dragging = pressed;
+            apply_cursor(wl, pressed ? KBIT_CURSOR_GRABBING : wl->want_cursor, false);
+        }
+    } else {
+        wl->dragging = (wl->ptr_down_mask != 0u);
     }
     if (wl->cbs.on_pointer_button) {
         wl->cbs.on_pointer_button(wl->ud, wl->ptr_px, wl->ptr_py, button, pressed);
+    }
+    if (wl->cbs.on_pointer_button_time) {
+        wl->cbs.on_pointer_button_time(wl->ud, wl->ptr_px, wl->ptr_py,
+                                       button, pressed, time_ms);
     }
 }
 
@@ -855,8 +913,13 @@ static void ptr_axis(void *data, struct wl_pointer *ptr, uint32_t time_ms,
                      uint32_t axis, wl_fixed_t value) {
     (void)time_ms;
     kbit_wl_t *wl = data;
-    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
-    wl->scroll_accum += wl_fixed_to_double(value) / 15.0;
+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+        wl->scroll_accum += wl_fixed_to_double(value) / 15.0;
+    } else if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) {
+        wl->scroll_accum_x += wl_fixed_to_double(value) / 15.0;
+    } else {
+        return;
+    }
     if (wl_pointer_get_version(ptr) < 5) flush_scroll(wl);
 }
 
@@ -917,9 +980,11 @@ static void destroy_pointer(kbit_wl_t *wl, bool notify_leave) {
     wl->pointer = NULL;
     wl->ptr_inside = false;
     wl->dragging = false;
+    wl->ptr_down_mask = 0;
     wl->ptr_enter_serial = 0;
     wl->last_btn_serial = 0;
     wl->scroll_accum = 0.0;
+    wl->scroll_accum_x = 0.0;
     if (notify_leave && wl->cbs.on_pointer_leave) {
         wl->cbs.on_pointer_leave(wl->ud);
     }
@@ -1001,17 +1066,8 @@ static const char *pick_dnd_mime(const kbit_offer_node_t *n) {
     return NULL;
 }
 
-static bool read_offer_mime(kbit_wl_t *wl, struct wl_data_offer *offer,
-                            const char *mime, char *buf, size_t cap,
-                            size_t *out_len, int timeout_ms) {
-    if (!wl || !offer || !mime || !buf || cap < 2) return false;
-    int pfd[2];
-    if (pipe2(pfd, O_NONBLOCK | O_CLOEXEC) != 0) return false;
-
-    wl_data_offer_receive(offer, mime, pfd[1]);
-    close(pfd[1]);
-    wl_display_flush(wl->display);
-
+static bool read_pipe_bounded(int rfd, char *buf, size_t cap,
+                              size_t *out_len, int timeout_ms) {
     size_t max_read = cap - 1;
     if (max_read > KBIT_WL_DROP_MAX_BYTES) max_read = KBIT_WL_DROP_MAX_BYTES;
     size_t total = 0;
@@ -1020,7 +1076,7 @@ static bool read_offer_mime(kbit_wl_t *wl, struct wl_data_offer *offer,
     for (;;) {
         int64_t now = now_mono_ms();
         int rem = (now < deadline) ? (int)(deadline - now) : 0;
-        struct pollfd fds[1] = {{ .fd = pfd[0], .events = POLLIN }};
+        struct pollfd fds[1] = {{ .fd = rfd, .events = POLLIN }};
         int pr = poll(fds, 1, rem);
         if (pr < 0) {
             if (errno == EINTR) continue;
@@ -1029,7 +1085,7 @@ static bool read_offer_mime(kbit_wl_t *wl, struct wl_data_offer *offer,
         if (pr == 0) break;
 
         if (fds[0].revents & (POLLIN | POLLHUP)) {
-            ssize_t r = read(pfd[0], buf + total, max_read - total);
+            ssize_t r = read(rfd, buf + total, max_read - total);
             if (r > 0) {
                 total += (size_t)r;
                 if (total >= max_read) break;
@@ -1042,10 +1098,50 @@ static bool read_offer_mime(kbit_wl_t *wl, struct wl_data_offer *offer,
         if (fds[0].revents & POLLERR) break;
     }
 
-    close(pfd[0]);
+    close(rfd);
     buf[total] = '\0';
     if (out_len) *out_len = total;
     return total > 0;
+}
+
+static bool is_text_mime(const char *mime) {
+    return mime &&
+           (strcmp(mime, "text/plain;charset=utf-8") == 0 ||
+            strcmp(mime, "text/plain") == 0 ||
+            strcmp(mime, "UTF8_STRING") == 0 ||
+            strcmp(mime, "STRING") == 0);
+}
+
+static void write_all_nosigpipe(int fd, const char *text, size_t len) {
+    struct sigaction ign, old_sa;
+    memset(&ign, 0, sizeof(ign));
+    ign.sa_handler = SIG_IGN;
+    sigemptyset(&ign.sa_mask);
+    bool swapped = (sigaction(SIGPIPE, &ign, &old_sa) == 0);
+
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, text + off, len - off);
+        if (n > 0) off += (size_t)n;
+        else if (n < 0 && errno == EINTR) continue;
+        else break;
+    }
+
+    if (swapped) (void)sigaction(SIGPIPE, &old_sa, NULL);
+}
+
+static bool read_offer_mime(kbit_wl_t *wl, struct wl_data_offer *offer,
+                            const char *mime, char *buf, size_t cap,
+                            size_t *out_len, int timeout_ms) {
+    if (!wl || !offer || !mime || !buf || cap < 2) return false;
+    int pfd[2];
+    if (pipe2(pfd, O_NONBLOCK | O_CLOEXEC) != 0) return false;
+
+    wl_data_offer_receive(offer, mime, pfd[1]);
+    close(pfd[1]);
+    wl_display_flush(wl->display);
+
+    return read_pipe_bounded(pfd[0], buf, cap, out_len, timeout_ms);
 }
 
 static void dd_offer(void *data, struct wl_data_device *dev,
@@ -1159,26 +1255,8 @@ static void ds_target(void *data, struct wl_data_source *src, const char *mime) 
 static void ds_send(void *data, struct wl_data_source *src, const char *mime, int32_t fd) {
     (void)src;
     kbit_wl_t *wl = data;
-    if (wl && wl->sel_text && wl->sel_len > 0 && mime &&
-        (strcmp(mime, "text/plain;charset=utf-8") == 0 ||
-         strcmp(mime, "text/plain") == 0 ||
-         strcmp(mime, "UTF8_STRING") == 0 ||
-         strcmp(mime, "STRING") == 0)) {
-        struct sigaction ign, old_sa;
-        memset(&ign, 0, sizeof(ign));
-        ign.sa_handler = SIG_IGN;
-        sigemptyset(&ign.sa_mask);
-        bool swapped = (sigaction(SIGPIPE, &ign, &old_sa) == 0);
-
-        size_t off = 0;
-        while (off < wl->sel_len) {
-            ssize_t n = write(fd, wl->sel_text + off, wl->sel_len - off);
-            if (n > 0) off += (size_t)n;
-            else if (n < 0 && errno == EINTR) continue;
-            else break;
-        }
-
-        if (swapped) (void)sigaction(SIGPIPE, &old_sa, NULL);
+    if (wl && wl->sel_text && wl->sel_len > 0 && is_text_mime(mime)) {
+        write_all_nosigpipe(fd, wl->sel_text, wl->sel_len);
     }
     close(fd);
 }
@@ -1217,6 +1295,120 @@ static void ensure_data_device(kbit_wl_t *wl) {
                                                           wl->seat);
     if (wl->data_dev) {
         wl_data_device_add_listener(wl->data_dev, &dd_listener, wl);
+    }
+}
+
+/* --- Primary Selection (zwp_primary_selection_unstable_v1) --- */
+
+static kbit_prim_offer_node_t *prim_offer_find(
+    kbit_wl_t *wl, struct zwp_primary_selection_offer_v1 *off) {
+    for (kbit_prim_offer_node_t *n = wl->prim_offers; n; n = n->next) {
+        if (n->offer == off) return n;
+    }
+    return NULL;
+}
+
+static void prim_offer_destroy(kbit_wl_t *wl, kbit_prim_offer_node_t *target) {
+    if (!target) return;
+    for (kbit_prim_offer_node_t **pp = &wl->prim_offers; *pp; pp = &(*pp)->next) {
+        if (*pp == target) {
+            *pp = target->next;
+            break;
+        }
+    }
+    if (wl->prim_offer == target) wl->prim_offer = NULL;
+    KBIT_D(target->offer, zwp_primary_selection_offer_v1_destroy);
+    free(target);
+}
+
+static void prim_offer_mime(void *data,
+                            struct zwp_primary_selection_offer_v1 *off,
+                            const char *mime) {
+    (void)off;
+    kbit_prim_offer_node_t *n = data;
+    if (!n || !mime) return;
+    if (strcmp(mime, "text/uri-list") == 0) n->has_uri_list = true;
+    else if (strcmp(mime, "text/plain;charset=utf-8") == 0) n->has_utf8 = true;
+    else if (strcmp(mime, "text/plain") == 0) n->has_plain = true;
+}
+
+static const struct zwp_primary_selection_offer_v1_listener prim_offer_listener = {
+    .offer = prim_offer_mime,
+};
+
+static void pd_offer(void *data, struct zwp_primary_selection_device_v1 *dev,
+                     struct zwp_primary_selection_offer_v1 *id) {
+    (void)dev;
+    kbit_wl_t *wl = data;
+    if (!id) return;
+    kbit_prim_offer_node_t *n = calloc(1, sizeof(*n));
+    if (!n) {
+        zwp_primary_selection_offer_v1_destroy(id);
+        return;
+    }
+    n->offer = id;
+    n->next = wl->prim_offers;
+    wl->prim_offers = n;
+    zwp_primary_selection_offer_v1_add_listener(id, &prim_offer_listener, n);
+}
+
+static void pd_selection(void *data, struct zwp_primary_selection_device_v1 *dev,
+                         struct zwp_primary_selection_offer_v1 *id) {
+    (void)dev;
+    kbit_wl_t *wl = data;
+    if (wl->prim_offer && wl->prim_offer->offer != id) {
+        prim_offer_destroy(wl, wl->prim_offer);
+    }
+    wl->prim_offer = id ? prim_offer_find(wl, id) : NULL;
+}
+
+static const struct zwp_primary_selection_device_v1_listener pd_listener = {
+    .data_offer = pd_offer,
+    .selection = pd_selection,
+};
+
+static void clear_prim_source(kbit_wl_t *wl) {
+    if (!wl) return;
+    KBIT_D(wl->prim_source, zwp_primary_selection_source_v1_destroy);
+    wl->prim_source = NULL;
+    free(wl->prim_text);
+    wl->prim_text = NULL;
+    wl->prim_len = 0;
+}
+
+static void ps_send(void *data, struct zwp_primary_selection_source_v1 *src,
+                    const char *mime, int32_t fd) {
+    (void)src;
+    kbit_wl_t *wl = data;
+    if (wl && wl->prim_text && wl->prim_len > 0 && is_text_mime(mime)) {
+        write_all_nosigpipe(fd, wl->prim_text, wl->prim_len);
+    }
+    close(fd);
+}
+
+static void ps_cancelled(void *data, struct zwp_primary_selection_source_v1 *src) {
+    kbit_wl_t *wl = data;
+    if (wl && wl->prim_source == src) {
+        clear_prim_source(wl);
+    } else if (src) {
+        zwp_primary_selection_source_v1_destroy(src);
+    }
+}
+
+static const struct zwp_primary_selection_source_v1_listener ps_listener = {
+    .send = ps_send,
+    .cancelled = ps_cancelled,
+};
+
+static void ensure_primary_device(kbit_wl_t *wl) {
+    if (!wl->want_data_dev || wl->primary_dev || !wl->primary_mgr || !wl->seat) {
+        return;
+    }
+    wl->primary_dev = zwp_primary_selection_device_manager_v1_get_device(
+        wl->primary_mgr, wl->seat);
+    if (wl->primary_dev) {
+        zwp_primary_selection_device_v1_add_listener(
+            wl->primary_dev, &pd_listener, wl);
     }
 }
 
@@ -1260,12 +1452,18 @@ static void reg_global(void *data, struct wl_registry *reg, uint32_t id,
                                     ver < 5 ? ver : 5);
         wl_seat_add_listener(wl->seat, &seat_listener, wl);
         ensure_data_device(wl);
+        ensure_primary_device(wl);
     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0 &&
                wl->want_data_dev && !wl->data_dev_mgr) {
         wl->data_dev_mgr_ver = ver < 3 ? ver : 3;
         wl->data_dev_mgr = wl_registry_bind(
             reg, id, &wl_data_device_manager_interface, wl->data_dev_mgr_ver);
         ensure_data_device(wl);
+    } else if (strcmp(iface, zwp_primary_selection_device_manager_v1_interface.name) == 0 &&
+               wl->want_data_dev && !wl->primary_mgr) {
+        wl->primary_mgr = wl_registry_bind(
+            reg, id, &zwp_primary_selection_device_manager_v1_interface, 1);
+        ensure_primary_device(wl);
     }
 }
 
@@ -1477,9 +1675,13 @@ void kbit_wl_destroy(kbit_wl_t *wl) {
 
     clear_sel_source(wl);
     while (wl->offers) offer_destroy(wl, wl->offers);
+    clear_prim_source(wl);
+    while (wl->prim_offers) prim_offer_destroy(wl, wl->prim_offers);
 
     KBIT_D(wl->empty_reg, wl_region_destroy);
     KBIT_D(wl->frame_cb, wl_callback_destroy);
+    KBIT_D(wl->primary_dev, zwp_primary_selection_device_v1_destroy);
+    KBIT_D(wl->primary_mgr, zwp_primary_selection_device_manager_v1_destroy);
     if (wl->data_dev) {
         if (wl_data_device_get_version(wl->data_dev) >= 2) {
             wl_data_device_release(wl->data_dev);
@@ -1764,6 +1966,82 @@ bool kbit_wl_clipboard_write(kbit_wl_t *wl, const char *utf8) {
     wl->sel_text = copy;
     wl->sel_len = len;
     wl_data_device_set_selection(wl->data_dev, src, serial);
+    return kbit_wl_flush(wl);
+}
+
+bool kbit_wl_primary_read(kbit_wl_t *wl, char *buf, size_t cap,
+                          size_t *out_len) {
+    if (!wl || !buf || cap < 2) {
+        if (out_len) *out_len = 0;
+        return false;
+    }
+    if (!wl->primary_dev) {
+        if (out_len) *out_len = 0;
+        return false;
+    }
+    /* Avoid self-pipe deadlock if we currently own the primary selection */
+    if (wl->prim_source && wl->prim_text) {
+        size_t n = wl->prim_len < cap - 1 ? wl->prim_len : cap - 1;
+        memcpy(buf, wl->prim_text, n);
+        buf[n] = '\0';
+        if (out_len) *out_len = n;
+        return n > 0;
+    }
+    if (!wl->prim_offer || !wl->prim_offer->offer) {
+        if (out_len) *out_len = 0;
+        return false;
+    }
+    const char *mime = NULL;
+    if (wl->prim_offer->has_utf8) mime = "text/plain;charset=utf-8";
+    else if (wl->prim_offer->has_plain) mime = "text/plain";
+    else if (wl->prim_offer->has_uri_list) mime = "text/uri-list";
+    if (!mime) {
+        if (out_len) *out_len = 0;
+        return false;
+    }
+    int pfd[2];
+    if (pipe2(pfd, O_NONBLOCK | O_CLOEXEC) != 0) {
+        if (out_len) *out_len = 0;
+        return false;
+    }
+    zwp_primary_selection_offer_v1_receive(wl->prim_offer->offer, mime, pfd[1]);
+    close(pfd[1]);
+    wl_display_flush(wl->display);
+    return read_pipe_bounded(pfd[0], buf, cap, out_len, KBIT_WL_CLIP_TIMEOUT_MS);
+}
+
+bool kbit_wl_primary_write(kbit_wl_t *wl, const char *utf8) {
+    if (!wl || !wl->primary_mgr || !wl->primary_dev) return false;
+    uint32_t serial = wl->last_input_serial ? wl->last_input_serial : wl->ptr_enter_serial;
+    if (serial == 0) return false;
+
+    clear_prim_source(wl);
+    if (!utf8 || !*utf8) {
+        zwp_primary_selection_device_v1_set_selection(wl->primary_dev, NULL, serial);
+        return kbit_wl_flush(wl);
+    }
+
+    size_t len = strlen(utf8);
+    char *copy = malloc(len + 1);
+    if (!copy) return false;
+    memcpy(copy, utf8, len + 1);
+
+    struct zwp_primary_selection_source_v1 *src =
+        zwp_primary_selection_device_manager_v1_create_source(wl->primary_mgr);
+    if (!src) {
+        free(copy);
+        return false;
+    }
+    zwp_primary_selection_source_v1_offer(src, "text/plain;charset=utf-8");
+    zwp_primary_selection_source_v1_offer(src, "text/plain");
+    zwp_primary_selection_source_v1_offer(src, "UTF8_STRING");
+    zwp_primary_selection_source_v1_offer(src, "STRING");
+    zwp_primary_selection_source_v1_add_listener(src, &ps_listener, wl);
+
+    wl->prim_source = src;
+    wl->prim_text = copy;
+    wl->prim_len = len;
+    zwp_primary_selection_device_v1_set_selection(wl->primary_dev, src, serial);
     return kbit_wl_flush(wl);
 }
 

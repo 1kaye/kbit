@@ -150,6 +150,131 @@ static void handle_inspect_client(kbit_loop_t *loop, int cfd) {
         } else {
             write_all_fd(cfd, "ERR not_found\n", 14);
         }
+    } else if (strncmp(cmd, "MOVE ", 5) == 0 && loop->ui) {
+        const char *arg = cmd + 5;
+        int x = 0, y = 0;
+        bool ok = false;
+        if (sscanf(arg, "%d %d", &x, &y) == 2) {
+            ok = true;
+        } else {
+            const kbit_node_t *node = kbit_ui_find_node(loop->ui, arg);
+            if (node) {
+                x = node->rect.x + node->rect.w / 2;
+                y = node->rect.y + node->rect.h / 2;
+                ok = true;
+            }
+        }
+        if (ok) {
+            kbit_ui_mouse_move(loop->ui, x, y);
+            inspect_dummy_frame(loop);
+            loop->dirty = true;
+            write_all_fd(cfd, "OK\n", 3);
+        } else {
+            write_all_fd(cfd, "ERR not_found\n", 14);
+        }
+    } else if (strncmp(cmd, "DRAG ", 5) == 0 && loop->ui) {
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0, steps = 8;
+        int matched = sscanf(cmd + 5, "%d %d %d %d %d", &x0, &y0, &x1, &y1, &steps);
+        if (matched >= 4) {
+            if (steps < 1) steps = 1;
+            if (steps > 256) steps = 256;
+            kbit_ui_mouse_move(loop->ui, x0, y0);
+            kbit_ui_mouse_button(loop->ui, x0, y0, KBIT_BTN_LEFT, true);
+            inspect_dummy_frame(loop);
+            for (int i = 1; i <= steps; i++) {
+                int x = x0 + (int)(((int64_t)(x1 - x0) * i) / steps);
+                int y = y0 + (int)(((int64_t)(y1 - y0) * i) / steps);
+                kbit_ui_mouse_move(loop->ui, x, y);
+                inspect_dummy_frame(loop);
+            }
+            kbit_ui_mouse_button(loop->ui, x1, y1, KBIT_BTN_LEFT, false);
+            inspect_dummy_frame(loop);
+            loop->dirty = true;
+            write_all_fd(cfd, "OK\n", 3);
+        } else {
+            write_all_fd(cfd, "ERR bad_drag\n", 13);
+        }
+    } else if (strncmp(cmd, "DBLCLICK ", 9) == 0 && loop->ui) {
+        const char *arg = cmd + 9;
+        int x = 0, y = 0;
+        bool ok = false;
+        if (sscanf(arg, "%d %d", &x, &y) == 2) {
+            ok = true;
+        } else {
+            const kbit_node_t *node = kbit_ui_find_node(loop->ui, arg);
+            if (node) {
+                x = node->rect.x + node->rect.w / 2;
+                y = node->rect.y + node->rect.h / 2;
+                ok = true;
+            }
+        }
+        if (ok) {
+            loop->ui->now_ms = kbit_now_ms();
+            kbit_ui_mouse_move(loop->ui, x, y);
+            kbit_ui_mouse_button(loop->ui, x, y, KBIT_BTN_LEFT, true);
+            inspect_dummy_frame(loop);
+            kbit_ui_mouse_button(loop->ui, x, y, KBIT_BTN_LEFT, false);
+            inspect_dummy_frame(loop);
+            kbit_ui_mouse_button(loop->ui, x, y, KBIT_BTN_LEFT, true);
+            inspect_dummy_frame(loop);
+            kbit_ui_mouse_button(loop->ui, x, y, KBIT_BTN_LEFT, false);
+            inspect_dummy_frame(loop);
+            loop->dirty = true;
+            write_all_fd(cfd, "OK\n", 3);
+        } else {
+            write_all_fd(cfd, "ERR not_found\n", 14);
+        }
+    } else if (strncmp(cmd, "RCLICK ", 7) == 0 && loop->ui) {
+        const char *arg = cmd + 7;
+        int x = 0, y = 0;
+        bool ok = false;
+        if (sscanf(arg, "%d %d", &x, &y) == 2) {
+            ok = true;
+        } else {
+            const kbit_node_t *node = kbit_ui_find_node(loop->ui, arg);
+            if (node) {
+                x = node->rect.x + node->rect.w / 2;
+                y = node->rect.y + node->rect.h / 2;
+                ok = true;
+            }
+        }
+        if (ok) {
+            kbit_ui_mouse_move(loop->ui, x, y);
+            kbit_ui_mouse_button(loop->ui, x, y, KBIT_BTN_RIGHT, true);
+            inspect_dummy_frame(loop);
+            kbit_ui_mouse_button(loop->ui, x, y, KBIT_BTN_RIGHT, false);
+            inspect_dummy_frame(loop);
+            loop->dirty = true;
+            write_all_fd(cfd, "OK\n", 3);
+        } else {
+            write_all_fd(cfd, "ERR not_found\n", 14);
+        }
+    } else if (strncmp(cmd, "HSCROLL ", 8) == 0 && loop->ui) {
+        const char *arg = cmd + 8;
+        int x = 0, y = 0;
+        double dx = 0.0, dy = 0.0;
+        char idbuf[KBIT_UI_ID_MAX];
+        bool ok = false;
+        if (sscanf(arg, "%d %d %lf %lf", &x, &y, &dx, &dy) == 4) {
+            ok = true;
+        } else if (sscanf(arg, "%63s %lf %lf", idbuf, &dx, &dy) == 3) {
+            const kbit_node_t *node = kbit_ui_find_node(loop->ui, idbuf);
+            if (node) {
+                x = node->rect.x + node->rect.w / 2;
+                y = node->rect.y + node->rect.h / 2;
+                ok = true;
+            }
+        }
+        if (ok) {
+            kbit_ui_mouse_move(loop->ui, x, y);
+            loop->ui->scroll_delta_x += dx;
+            kbit_ui_scroll(loop->ui, dy);
+            inspect_dummy_frame(loop);
+            loop->dirty = true;
+            write_all_fd(cfd, "OK\n", 3);
+        } else {
+            write_all_fd(cfd, "ERR bad_hscroll\n", 16);
+        }
     } else if (strncmp(cmd, "SCROLL ", 7) == 0 && loop->ui) {
         const char *arg = cmd + 7;
         int x = 0, y = 0;
@@ -318,6 +443,14 @@ static bool wl_clip_write_bridge(void *user, const char *utf8) {
     return kbit_wl_clipboard_write((kbit_wl_t *)user, utf8);
 }
 
+static bool wl_primary_read_bridge(void *user, char *buf, size_t cap, size_t *out_len) {
+    return kbit_wl_primary_read((kbit_wl_t *)user, buf, cap, out_len);
+}
+
+static bool wl_primary_write_bridge(void *user, const char *utf8) {
+    return kbit_wl_primary_write((kbit_wl_t *)user, utf8);
+}
+
 void kbit_loop_set_ui(kbit_loop_t *loop, kbit_ui_t *ui, kbit_draw_cb draw_cb, void *draw_user) {
     if (!loop) return;
     loop->ui = ui;
@@ -325,6 +458,11 @@ void kbit_loop_set_ui(kbit_loop_t *loop, kbit_ui_t *ui, kbit_draw_cb draw_cb, vo
     loop->draw_user = draw_user;
     if (ui && loop->wl && !ui->clip_read_cb && !ui->clip_write_cb) {
         kbit_ui_set_clipboard(ui, wl_clip_read_bridge, wl_clip_write_bridge, loop->wl);
+    }
+    if (ui && loop->wl && !ui->primary_read_cb && !ui->primary_write_cb) {
+        ui->primary_read_cb = wl_primary_read_bridge;
+        ui->primary_write_cb = wl_primary_write_bridge;
+        ui->primary_user = loop->wl;
     }
 }
 
