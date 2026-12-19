@@ -44,4 +44,8 @@ int  kbit_ui_utf8_next_byte(const char *s, int len, int pos);
 int  kbit_ui_utf8_prev_word(const char *s, int pos);
 int  kbit_ui_utf8_next_word(const char *s, int len, int pos);
 
+/* Defined in src/kbit_ui_overlay.c */
+void kbit_overlay_begin_frame(kbit_ui_t *ui);
+void kbit_overlay_draw_deferred(kbit_ui_t *ui);
+
 #endif /* KBIT_UI_INTERNAL_H */

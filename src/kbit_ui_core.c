@@ -120,6 +120,8 @@ void kbit_ui_begin(kbit_ui_t *ui, kbit_canvas_t canvas, int64_t now_ms) {
     ui->modal_active = false;
     ui->modal_input_stashed = false;
     ui->overlay_depth = 0;
+    ui->overlay_hit_block = false;
+    kbit_overlay_begin_frame(ui);
 
     if (ui->prev_modal_active) {
         ui->stash_mouse_pressed = ui->mouse_pressed;
@@ -278,6 +280,9 @@ void kbit_ui_end(kbit_ui_t *ui) {
             ui->key_consumed = true;
         }
     }
+
+    /* Draw deferred overlays (context menu, dropdowns, tooltip) above widgets */
+    kbit_overlay_draw_deferred(ui);
 
     /* Draw toast on top if active */
     kbit_toast_draw(ui);

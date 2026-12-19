@@ -5,7 +5,9 @@
 
 /* Modal dialogs, popovers, context menus, dropdowns, and tooltips. */
 
-#define KBIT_MENU_MAX_ITEMS 32
+#define KBIT_MENU_MAX_ITEMS  32
+#define KBIT_DD_MAX_OPTS     64
+#define KBIT_DD_MAX_DEFERRED 4
 #define KBIT_TOOLTIP_DELAY_MS 400
 
 typedef struct {
@@ -16,6 +18,53 @@ typedef struct {
     bool disabled;
     bool is_sep;
 } kbit_menu_item_buf_t;
+
+typedef struct {
+    bool                 active;
+    const kbit_ui_t     *owner;
+    char                 id[KBIT_UI_ID_MAX];
+    kbit_rect_t          rect;
+    int                  base_layer;
+    int                  layer;
+    int                  pad_x;
+    int                  pad_y;
+    int                  item_count;
+    int                  kb_idx;
+    kbit_menu_item_buf_t items[KBIT_MENU_MAX_ITEMS];
+} kbit_def_menu_t;
+
+typedef struct {
+    bool            active;
+    const kbit_ui_t *owner;
+    char            menu_id[KBIT_UI_ID_MAX];
+    kbit_rect_t     pop;
+    int             base_layer;
+    int             layer;
+    int             pad_x;
+    int             item_pad_y;
+    int             item_h;
+    int             cur_idx;
+    int             kb_idx;
+    int             opt_count;
+    char            opts[KBIT_DD_MAX_OPTS][KBIT_UI_LABEL_MAX];
+} kbit_def_dd_t;
+
+typedef struct {
+    bool            active;
+    const kbit_ui_t *owner;
+    char            tid[KBIT_UI_ID_MAX];
+    char            text[256];
+    kbit_rect_t     rect;
+    int             pad_x;
+    int             pad_y;
+    int             base_layer;
+    int             layer;
+} kbit_def_tt_t;
+
+static kbit_def_menu_t g_def_menu;
+static kbit_def_dd_t   g_def_dd[KBIT_DD_MAX_DEFERRED];
+static int             g_def_dd_count;
+static kbit_def_tt_t   g_def_tt;
 
 static struct {
     bool                 active;
@@ -119,6 +168,152 @@ static inline bool overlay_hit_visible(const kbit_ui_t *ui, kbit_rect_t r) {
     if (!ui->mouse_in) return false;
     if (ui->prev_modal_active && ui->modal_depth == 0) return false;
     return kbit_ui_hit_visible_layer(ui, r, ui->modal_depth + ui->overlay_depth);
+}
+
+static void draw_deferred_menu(kbit_ui_t *ui, const kbit_def_menu_t *m) {
+    if (!m->active || m->owner != ui) return;
+    if (ui->modal_active && m->base_layer == 0) return;
+
+    int sc = ui->canvas.scale;
+    kbit_rect_t r = m->rect;
+    kbit_rect_t prev_clip = ui->canvas.clip;
+    ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
+
+    draw_overlay_surface(&ui->canvas, r, &ui->theme);
+
+    int nidx = kbit_ui_add_node(ui, m->id, "", KBIT_W_MENU, r, false);
+    if (nidx >= 0) {
+        ui->nodes[nidx].parent_idx = -1;
+        ui->nodes[nidx].layer = m->layer;
+    }
+
+    for (int i = 0; i < m->item_count; i++) {
+        const kbit_menu_item_buf_t *it = &m->items[i];
+        int iy = r.y + m->pad_y + it->y_off;
+        if (it->is_sep) {
+            int ly = iy + it->h / 2;
+            kbit_draw_hline(&ui->canvas, r.x + sc * 2, ly, r.w - sc * 4,
+                            ui->theme.hairline, sc);
+            continue;
+        }
+        kbit_rect_t item_r = { r.x + sc, iy, r.w - sc * 2, it->h };
+        bool hov = !it->disabled && ui->mouse_in &&
+                   kbit_rect_contains(item_r, ui->mouse_x, ui->mouse_y);
+        bool sel = !it->disabled && (i == m->kb_idx);
+        if (hov || sel) {
+            kbit_draw_rect(&ui->canvas, item_r,
+                           sel ? ui->theme.row_sel : ui->theme.row_hover);
+        }
+
+        int ty = item_r.y + (item_r.h - KBIT_FONT_H * sc) / 2;
+        int sc_w = 0;
+        if (it->shortcut[0]) {
+            sc_w = kbit_font_text_width(it->shortcut, sc);
+            int sx = r.x + r.w - m->pad_x - sc_w;
+            kbit_draw_text_clipped(&ui->canvas, sx, ty, sc_w, it->shortcut,
+                                   it->disabled ? ui->theme.btn_dis_fg : ui->theme.text_dim);
+        }
+        int lbl_gap = sc_w > 0 ? kbit_ui_sc_px(ui, 12) : 0;
+        int max_lw = (r.w - m->pad_x * 2) - sc_w - lbl_gap;
+        if (max_lw > 0 && it->label[0]) {
+            uint32_t fg = it->disabled ? ui->theme.btn_dis_fg
+                                       : ((hov || sel) ? ui->theme.accent : ui->theme.text_pri);
+            kbit_draw_text_clipped(&ui->canvas, r.x + m->pad_x, ty, max_lw, it->label, fg);
+        }
+    }
+
+    ui->canvas.clip = prev_clip;
+}
+
+static void draw_deferred_dd(kbit_ui_t *ui, const kbit_def_dd_t *dd) {
+    if (!dd->active || dd->owner != ui) return;
+    if (ui->modal_active && dd->base_layer == 0) return;
+
+    int sc = ui->canvas.scale;
+    kbit_rect_t pop = dd->pop;
+    kbit_rect_t prev_clip = ui->canvas.clip;
+    ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
+
+    draw_overlay_surface(&ui->canvas, pop, &ui->theme);
+
+    int midx = kbit_ui_add_node(ui, dd->menu_id, "", KBIT_W_DROPDOWN, pop, false);
+    if (midx >= 0) {
+        ui->nodes[midx].parent_idx = -1;
+        ui->nodes[midx].layer = dd->layer;
+    }
+
+    for (int i = 0; i < dd->opt_count; i++) {
+        kbit_rect_t ir = {
+            pop.x + sc,
+            pop.y + dd->item_pad_y + i * dd->item_h,
+            pop.w - sc * 2,
+            dd->item_h
+        };
+        if (ir.y + ir.h > pop.y + pop.h - sc) break;
+        bool ihov = ui->mouse_in && kbit_rect_contains(ir, ui->mouse_x, ui->mouse_y);
+        bool is_cur = (i == dd->cur_idx);
+        bool is_kb = (i == dd->kb_idx);
+        if (ihov || is_kb) {
+            kbit_draw_rect(&ui->canvas, ir,
+                           is_kb ? ui->theme.row_sel : ui->theme.row_hover);
+        }
+        if (is_cur) {
+            kbit_draw_vline(&ui->canvas, ir.x, ir.y, ir.h, ui->theme.accent, sc * 2);
+        }
+        int ity = ir.y + (ir.h - KBIT_FONT_H * sc) / 2;
+        uint32_t fg = is_cur ? ui->theme.accent
+                             : ((ihov || is_kb) ? ui->theme.text_pri : ui->theme.text_sec);
+        kbit_draw_text_clipped(&ui->canvas, ir.x + dd->pad_x, ity,
+                               ir.w - dd->pad_x * 2, dd->opts[i], fg);
+    }
+
+    ui->canvas.clip = prev_clip;
+}
+
+static void draw_deferred_tooltip(kbit_ui_t *ui, const kbit_def_tt_t *tt) {
+    if (!tt->active || tt->owner != ui) return;
+    if (ui->modal_active && tt->base_layer == 0) return;
+
+    kbit_rect_t r = tt->rect;
+    kbit_rect_t prev_clip = ui->canvas.clip;
+    ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
+
+    draw_overlay_surface(&ui->canvas, r, &ui->theme);
+    kbit_draw_text_clipped(&ui->canvas, r.x + tt->pad_x, r.y + tt->pad_y,
+                           r.w - tt->pad_x * 2, tt->text, ui->theme.text_pri);
+
+    int tidx = kbit_ui_add_node(ui, tt->tid, tt->text, KBIT_W_TOOLTIP, r, false);
+    if (tidx >= 0) {
+        ui->nodes[tidx].parent_idx = -1;
+        ui->nodes[tidx].layer = tt->layer;
+    }
+
+    ui->canvas.clip = prev_clip;
+}
+
+void kbit_overlay_begin_frame(kbit_ui_t *ui) {
+    (void)ui;
+    g_def_menu.active = false;
+    g_def_menu.owner = NULL;
+    g_def_dd_count = 0;
+    g_def_tt.active = false;
+    g_def_tt.owner = NULL;
+}
+
+void kbit_overlay_draw_deferred(kbit_ui_t *ui) {
+    if (!ui) return;
+    if (g_def_menu.active && g_def_menu.owner == ui) {
+        draw_deferred_menu(ui, &g_def_menu);
+    }
+    for (int i = 0; i < g_def_dd_count; i++) {
+        if (g_def_dd[i].active && g_def_dd[i].owner == ui) {
+            draw_deferred_dd(ui, &g_def_dd[i]);
+        }
+    }
+    if (g_def_tt.active && g_def_tt.owner == ui) {
+        draw_deferred_tooltip(ui, &g_def_tt);
+    }
+    kbit_overlay_begin_frame(ui);
 }
 
 void kbit_modal_begin(kbit_ui_t *ui, const char *id, const char *title,
@@ -493,54 +688,28 @@ void kbit_context_menu_end(kbit_ui_t *ui) {
         ui->overlay_hit_block = true;
     }
 
-    kbit_rect_t prev_clip = ui->canvas.clip;
-    ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
-
-    draw_overlay_surface(&ui->canvas, r, &ui->theme);
-
-    int nidx = kbit_ui_add_node(ui, g_ctx.cur_id, "", KBIT_W_MENU, r, false);
-    if (nidx >= 0) {
-        ui->nodes[nidx].parent_idx = -1;
-        ui->nodes[nidx].layer = ui->modal_depth + ui->overlay_depth;
-    }
-
+    /* Defer context menu paint to kbit_ui_end() so later widgets never paint over it. */
+    g_def_menu.active = true;
+    g_def_menu.owner = ui;
+    kbit_ui_copy_str(g_def_menu.id, sizeof(g_def_menu.id), g_ctx.cur_id);
+    g_def_menu.rect = r;
+    g_def_menu.base_layer = ui->modal_depth;
+    g_def_menu.layer = ui->modal_depth + ui->overlay_depth;
+    g_def_menu.pad_x = pad_x;
+    g_def_menu.pad_y = pad_y;
+    g_def_menu.item_count = n;
+    g_def_menu.kb_idx = g_ctx.kb_idx;
     for (int i = 0; i < n; i++) {
-        const kbit_menu_item_buf_t *it = &g_ctx.items[i];
-        int iy = r.y + pad_y + it->y_off;
-        if (it->is_sep) {
-            int ly = iy + it->h / 2;
-            kbit_draw_hline(&ui->canvas, r.x + sc * 2, ly, r.w - sc * 4,
-                            ui->theme.hairline, sc);
-            continue;
-        }
-        kbit_rect_t item_r = { r.x + sc, iy, r.w - sc * 2, it->h };
-        bool hov = !it->disabled && ui->mouse_in &&
-                   kbit_rect_contains(item_r, ui->mouse_x, ui->mouse_y);
-        bool sel = !it->disabled && (i == g_ctx.kb_idx);
-        if (hov) ui->cursor = KBIT_CURSOR_POINTER;
-        if (hov || sel) {
-            kbit_draw_rect(&ui->canvas, item_r,
-                           sel ? ui->theme.row_sel : ui->theme.row_hover);
-        }
-
-        int ty = item_r.y + (item_r.h - KBIT_FONT_H * sc) / 2;
-        int sc_w = 0;
-        if (it->shortcut[0]) {
-            sc_w = kbit_font_text_width(it->shortcut, sc);
-            int sx = r.x + r.w - pad_x - sc_w;
-            kbit_draw_text_clipped(&ui->canvas, sx, ty, sc_w, it->shortcut,
-                                   it->disabled ? ui->theme.btn_dis_fg : ui->theme.text_dim);
-        }
-        int lbl_gap = sc_w > 0 ? kbit_ui_sc_px(ui, 12) : 0;
-        int max_lw = (r.w - pad_x * 2) - sc_w - lbl_gap;
-        if (max_lw > 0 && it->label[0]) {
-            uint32_t fg = it->disabled ? ui->theme.btn_dis_fg
-                                       : ((hov || sel) ? ui->theme.accent : ui->theme.text_pri);
-            kbit_draw_text_clipped(&ui->canvas, r.x + pad_x, ty, max_lw, it->label, fg);
+        g_def_menu.items[i] = g_ctx.items[i];
+        if (!g_ctx.items[i].is_sep && !g_ctx.items[i].disabled && ui->mouse_in) {
+            kbit_rect_t item_r = { r.x + sc, r.y + pad_y + g_ctx.items[i].y_off,
+                                   r.w - sc * 2, g_ctx.items[i].h };
+            if (kbit_rect_contains(item_r, ui->mouse_x, ui->mouse_y)) {
+                ui->cursor = KBIT_CURSOR_POINTER;
+            }
         }
     }
 
-    ui->canvas.clip = prev_clip;
     g_ctx.active = false;
     if (ui->overlay_depth > 0) ui->overlay_depth--;
 }
@@ -730,44 +899,28 @@ bool kbit_dropdown(kbit_ui_t *ui, const char *id, const char *label,
                 ui->overlay_h = pop.h;
                 if (in_pop) ui->overlay_hit_block = true;
 
-                kbit_rect_t prev_clip = ui->canvas.clip;
-                ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
-
-                draw_overlay_surface(&ui->canvas, pop, &ui->theme);
-
-                int midx = kbit_ui_add_node(ui, menu_id, "", KBIT_W_DROPDOWN, pop, false);
-                if (midx >= 0) {
-                    ui->nodes[midx].parent_idx = -1;
-                    ui->nodes[midx].layer = ui->modal_depth + ui->overlay_depth;
+                /* Defer popup paint to kbit_ui_end() so later widgets never paint over it. */
+                if (g_def_dd_count < KBIT_DD_MAX_DEFERRED) {
+                    kbit_def_dd_t *dd = &g_def_dd[g_def_dd_count++];
+                    dd->active = true;
+                    dd->owner = ui;
+                    kbit_ui_copy_str(dd->menu_id, sizeof(dd->menu_id), menu_id);
+                    dd->pop = pop;
+                    dd->base_layer = ui->modal_depth;
+                    dd->layer = ui->modal_depth + ui->overlay_depth;
+                    dd->pad_x = pad_x;
+                    dd->item_pad_y = item_pad_y;
+                    dd->item_h = item_h;
+                    dd->cur_idx = *idx;
+                    dd->kb_idx = g_dd.kb_idx;
+                    int copy_n = count < KBIT_DD_MAX_OPTS ? count : KBIT_DD_MAX_OPTS;
+                    dd->opt_count = copy_n;
+                    for (int i = 0; i < copy_n; i++) {
+                        kbit_ui_copy_str(dd->opts[i], sizeof(dd->opts[i]),
+                                         options[i] ? options[i] : "");
+                    }
                 }
 
-                for (int i = 0; i < count; i++) {
-                    kbit_rect_t ir = {
-                        pop.x + sc,
-                        pop.y + item_pad_y + i * item_h,
-                        pop.w - sc * 2,
-                        item_h
-                    };
-                    if (ir.y + ir.h > pop.y + pop.h - sc) break;
-                    bool ihov = ui->mouse_in && kbit_rect_contains(ir, ui->mouse_x, ui->mouse_y);
-                    bool is_cur = (i == *idx);
-                    bool is_kb = (i == g_dd.kb_idx);
-                    if (ihov || is_kb) {
-                        kbit_draw_rect(&ui->canvas, ir,
-                                       is_kb ? ui->theme.row_sel : ui->theme.row_hover);
-                    }
-                    if (is_cur) {
-                        kbit_draw_vline(&ui->canvas, ir.x, ir.y, ir.h, ui->theme.accent, sc * 2);
-                    }
-                    int ity = ir.y + (ir.h - KBIT_FONT_H * sc) / 2;
-                    const char *opt = options[i] ? options[i] : "";
-                    uint32_t fg = is_cur ? ui->theme.accent
-                                         : ((ihov || is_kb) ? ui->theme.text_pri : ui->theme.text_sec);
-                    kbit_draw_text_clipped(&ui->canvas, ir.x + pad_x, ity,
-                                           ir.w - pad_x * 2, opt, fg);
-                }
-
-                ui->canvas.clip = prev_clip;
                 if (ui->overlay_depth > 0) ui->overlay_depth--;
             }
         }
@@ -838,18 +991,14 @@ void kbit_tooltip(kbit_ui_t *ui, kbit_rect_t target, const char *text) {
         r = clamp_to_viewport(ui, tx, above_y, w, box_h);
     }
 
-    kbit_rect_t prev_clip = ui->canvas.clip;
-    ui->canvas.clip = (kbit_rect_t){ 0, 0, ui->canvas.w, ui->canvas.h };
-
-    draw_overlay_surface(&ui->canvas, r, &ui->theme);
-    kbit_draw_text_clipped(&ui->canvas, r.x + pad_x, r.y + pad_y,
-                           r.w - pad_x * 2, text, ui->theme.text_pri);
-
-    int tidx = kbit_ui_add_node(ui, tid, text, KBIT_W_TOOLTIP, r, false);
-    if (tidx >= 0) {
-        ui->nodes[tidx].parent_idx = -1;
-        ui->nodes[tidx].layer = ui->modal_depth + ui->overlay_depth + 1;
-    }
-
-    ui->canvas.clip = prev_clip;
+    /* Defer tooltip paint to kbit_ui_end() so later widgets never paint over it. */
+    g_def_tt.active = true;
+    g_def_tt.owner = ui;
+    kbit_ui_copy_str(g_def_tt.tid, sizeof(g_def_tt.tid), tid);
+    kbit_ui_copy_str(g_def_tt.text, sizeof(g_def_tt.text), text);
+    g_def_tt.rect = r;
+    g_def_tt.pad_x = pad_x;
+    g_def_tt.pad_y = pad_y;
+    g_def_tt.base_layer = ui->modal_depth;
+    g_def_tt.layer = ui->modal_depth + ui->overlay_depth + 1;
 }

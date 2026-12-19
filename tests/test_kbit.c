@@ -1257,6 +1257,135 @@ static void test_input_dirty_leave_multiclick_shortcut(void) {
     kbit_test_free(&t);
 }
 
+typedef struct {
+    bool dd_open;
+    int  dd_idx;
+    char text[64];
+    bool menu_open;
+    int  menu_ax, menu_ay;
+    int  menu_action;
+} overlay_z_t;
+
+static void draw_overlay_z_scene(kbit_ui_t *ui, void *ud) {
+    overlay_z_t *s = ud;
+    kbit_panel_begin(ui, "p", 0, 0, 12, 8, ui->theme.panel_bg, ui->theme.hairline);
+
+    static const char *const sorts[] = { "Newest", "Name", "Size" };
+    kbit_dropdown(ui, "dd_sort", "Sort Order", sorts, 3, &s->dd_idx, &s->dd_open);
+
+    /* Directly overlaps the open dropdown popup rect and mimics demo.c */
+    kbit_text_input_opts_t iopts = {
+        .placeholder = "output-name",
+        .locked_suffix = ".png",
+    };
+    kbit_text_input_ex(ui, "txt_file", s->text, sizeof(s->text), 0, &iopts);
+
+    /* Tooltip issued BEFORE an overlapping high-contrast panel */
+    kbit_rect_t tip_target = { 20, 140, 80, 24 };
+    kbit_draw_rect(&ui->canvas, tip_target, ui->theme.pill_bg);
+    kbit_tooltip(ui, tip_target, "Topmost tooltip text");
+    kbit_draw_rect(&ui->canvas, (kbit_rect_t){ 20, 150, 220, 60 }, 0xFF00FFu);
+
+    /* Context menu issued BEFORE an overlapping high-contrast filled rect */
+    if (kbit_context_menu_begin(ui, "ctx_z", &s->menu_open, &s->menu_ax, &s->menu_ay, 140)) {
+        if (kbit_context_menu_item(ui, "Pick Me", "", false)) s->menu_action = 1;
+        kbit_context_menu_end(ui);
+    }
+    kbit_draw_rect(&ui->canvas, (kbit_rect_t){ 260, 140, 140, 60 }, 0x00FF00u);
+
+    kbit_panel_end(ui);
+}
+
+static void test_overlay_z_order(void) {
+    kbit_test_t t;
+    assert(kbit_test_init(&t, 440, 260, 1));
+    overlay_z_t s;
+    memset(&s, 0, sizeof(s));
+
+    /* Closed dropdown: capture pixel inside txt_file right under dd_sort */
+    kbit_test_frame(&t, draw_overlay_z_scene, &s);
+    const kbit_node_t *dd = kbit_test_find(&t, "dd_sort");
+    const kbit_node_t *txt = kbit_test_find(&t, "txt_file");
+    assert(dd != NULL && txt != NULL);
+
+    /* Sample locked ".png" pill interior that sits directly under dd_sort's popup */
+    int sx = dd->rect.x + dd->rect.w - 16;
+    int sy = txt->rect.y + txt->rect.h / 2;
+    assert(sx >= txt->rect.x && sx < txt->rect.x + txt->rect.w);
+    uint32_t px_closed = t.px[sy * t.w + sx] & 0xFFFFFFu;
+    assert(px_closed == (t.ui.theme.pill_bg & 0xFFFFFFu) ||
+           px_closed == (t.ui.theme.text_dim & 0xFFFFFFu));
+
+    /* Open dropdown: popup must paint ON TOP of txt_file (.png pill / input box) */
+    assert(kbit_test_click(&t, "dd_sort", draw_overlay_z_scene, &s));
+    assert(s.dd_open == true);
+    const kbit_node_t *pop = kbit_test_find(&t, "dd_sort_menu");
+    assert(pop != NULL);
+    /* Verify the popup genuinely overlaps txt_file */
+    kbit_rect_t inter = kbit_rect_intersect(pop->rect, txt->rect);
+    assert(inter.w > 0 && inter.h > 0);
+    /* Sample an interior background pixel of the overlapping popup region */
+    int ov_x = inter.x + inter.w - 3;
+    int ov_y = inter.y + inter.h / 2;
+    uint32_t px_open = t.px[ov_y * t.w + ov_x] & 0xFFFFFFu;
+    assert(px_open == (t.ui.theme.panel_bg & 0xFFFFFFu) ||
+           px_open == (t.ui.theme.row_sel & 0xFFFFFFu) ||
+           px_open == (t.ui.theme.row_hover & 0xFFFFFFu) ||
+           px_open == (t.ui.theme.pill_bdr & 0xFFFFFFu));
+    /* Specifically verify input's bg/pill color did NOT bleed over the popup border/interior */
+    int bdr_x = inter.x + inter.w - 1;
+    assert((t.px[ov_y * t.w + bdr_x] & 0xFFFFFFu) == (t.ui.theme.pill_bdr & 0xFFFFFFu));
+
+    /* Hovering an overlapping option sets POINTER cursor and keeps txt_file unhovered */
+    int opt_y = pop->rect.y + 4 + (KBIT_FONT_H + 8) / 2;
+    if (opt_y < inter.y || opt_y >= inter.y + inter.h) opt_y = inter.y + inter.h / 2;
+    int opt_x = inter.x + inter.w / 2;
+    kbit_test_move(&t, opt_x, opt_y, draw_overlay_z_scene, &s);
+    assert(kbit_ui_cursor(&t.ui) == KBIT_CURSOR_POINTER);
+    txt = kbit_test_find(&t, "txt_file");
+    assert(txt != NULL && txt->hovered == false);
+
+    /* Click the overlapping option directly over txt_file: selects option, closes, no focus steal */
+    int expect_opt = (opt_y - (pop->rect.y + 4)) / (KBIT_FONT_H + 8);
+    if (expect_opt < 0) expect_opt = 0;
+    if (expect_opt > 2) expect_opt = 2;
+    kbit_test_click_xy(&t, opt_x, opt_y, draw_overlay_z_scene, &s);
+    assert(s.dd_open == false);
+    assert(s.dd_idx == expect_opt);
+    assert(strcmp(kbit_ui_focused_id(&t.ui), "txt_file") != 0);
+
+    /* Tooltip issued before overlapping 0xFF00FF rect must render ON TOP after 400ms */
+    kbit_test_move(&t, 30, 145, draw_overlay_z_scene, &s);
+    kbit_test_advance_ms(&t, 450);
+    kbit_test_frame(&t, draw_overlay_z_scene, &s);
+    const kbit_node_t *tt = NULL;
+    for (int i = 0; i < t.ui.node_count; i++) {
+        if (t.ui.nodes[i].kind == KBIT_W_TOOLTIP) {
+            tt = &t.ui.nodes[i];
+            break;
+        }
+    }
+    assert(tt != NULL);
+    int tt_x = tt->rect.x + 2;
+    int tt_y = tt->rect.y + tt->rect.h / 2;
+    assert((t.px[tt_y * t.w + tt_x] & 0xFFFFFFu) == (t.ui.theme.panel_bg & 0xFFFFFFu));
+    assert((t.px[tt_y * t.w + tt->rect.x] & 0xFFFFFFu) == (t.ui.theme.pill_bdr & 0xFFFFFFu));
+
+    /* Context menu issued before overlapping 0x00FF00 rect must render ON TOP */
+    s.menu_open = true;
+    s.menu_ax = 265;
+    s.menu_ay = 142;
+    kbit_test_frame(&t, draw_overlay_z_scene, &s);
+    const kbit_node_t *mn = kbit_test_find(&t, "ctx_z");
+    assert(mn != NULL);
+    assert((t.px[(mn->rect.y + 4) * t.w + (mn->rect.x + 4)] & 0xFFFFFFu) ==
+           (t.ui.theme.panel_bg & 0xFFFFFFu));
+    assert((t.px[(mn->rect.y + 4) * t.w + mn->rect.x] & 0xFFFFFFu) ==
+           (t.ui.theme.pill_bdr & 0xFFFFFFu));
+
+    kbit_test_free(&t);
+}
+
 int main(void) {
     printf("Running kbit unit tests:\n");
     RUN_TEST(test_font_utf8_and_bar);
@@ -1275,6 +1404,7 @@ int main(void) {
     RUN_TEST(test_scroll_table_split_grid_canvas);
     RUN_TEST(test_widgets_and_overlays);
     RUN_TEST(test_input_dirty_leave_multiclick_shortcut);
+    RUN_TEST(test_overlay_z_order);
     printf("All %d kbit unit tests passed.\n", g_tests_run);
     return 0;
 }
