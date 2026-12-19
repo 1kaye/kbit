@@ -22,6 +22,7 @@
 #include "fractional-scale-v1-client-protocol.h"
 #include "primary-selection-unstable-v1-client-protocol.h"
 #include "tablet-unstable-v2-client-protocol.h"
+#include "text-input-unstable-v3-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-foreign-unstable-v2-client-protocol.h"
@@ -73,6 +74,30 @@ typedef struct kbit_prim_offer_node {
     struct kbit_prim_offer_node *next;
 } kbit_prim_offer_node_t;
 
+struct kbit_popup {
+    kbit_wl_t *wl;
+    struct wl_surface *surface;
+    struct xdg_surface *xdg_surf;
+    struct xdg_popup *popup;
+    struct wp_viewport *vp;
+    kbit_shm_buf_t shm;
+    int logical_w;
+    int logical_h;
+    int phys_w;
+    int phys_h;
+    int anchor_x;
+    int anchor_y;
+    int anchor_w;
+    int anchor_h;
+    int pending_w;
+    int pending_h;
+    bool configured;
+    bool dismissed;
+    bool attached;
+    bool pending_present;
+    struct kbit_popup *next;
+};
+
 struct kbit_wl {
     /* Core Wayland globals */
     struct wl_display *display;
@@ -88,6 +113,7 @@ struct kbit_wl {
     struct wp_cursor_shape_manager_v1 *cursor_shape_mgr;
     struct wl_data_device_manager *data_dev_mgr;
     struct zwp_primary_selection_device_manager_v1 *primary_mgr;
+    struct zwp_text_input_manager_v3 *ti_mgr;
     struct zxdg_exporter_v2 *exporter;
 
     /* Toplevel, surface, decoration, scaling, export */
@@ -177,9 +203,40 @@ struct kbit_wl {
     char *prim_text;
     size_t prim_len;
 
+    /* Text input (IME, zwp_text_input_v3) */
+    struct zwp_text_input_v3 *text_input;
+    struct wl_surface *ti_surface;
+    uint32_t ti_commit_serial;
+    bool ti_want_enabled;
+    int ti_want_x;
+    int ti_want_y;
+    int ti_want_w;
+    int ti_want_h;
+    bool ti_sent_enabled;
+    bool ti_sent_has_rect;
+    int ti_sent_x;
+    int ti_sent_y;
+    int ti_sent_w;
+    int ti_sent_h;
+    bool ti_preedit_active;
+    char *ti_pending_preedit;
+    int32_t ti_pending_c0;
+    int32_t ti_pending_c1;
+    bool ti_has_preedit;
+    char *ti_pending_commit;
+    bool ti_has_commit;
+
+    /* Optional child xdg_popup surfaces (cleaned up on kbit_wl_destroy) */
+    kbit_popup_t *popups;
+    bool destroying;
+
     /* Geometry & scaling */
     int init_w;
     int init_h;
+    int min_w;
+    int min_h;
+    int max_w;
+    int max_h;
     int logical_w;
     int logical_h;
     int pending_w;
@@ -1412,6 +1469,187 @@ static void ensure_primary_device(kbit_wl_t *wl) {
     }
 }
 
+/* --- Text Input / IME (zwp_text_input_unstable_v3) --- */
+
+static void ti_clear_pending(kbit_wl_t *wl) {
+    if (!wl) return;
+    free(wl->ti_pending_preedit);
+    wl->ti_pending_preedit = NULL;
+    wl->ti_pending_c0 = 0;
+    wl->ti_pending_c1 = 0;
+    wl->ti_has_preedit = false;
+    free(wl->ti_pending_commit);
+    wl->ti_pending_commit = NULL;
+    wl->ti_has_commit = false;
+}
+
+static void ti_send_state(kbit_wl_t *wl, bool enable,
+                          int x, int y, int w, int h) {
+    if (!wl || !wl->text_input || !wl->ti_surface) return;
+
+    if (enable) {
+        bool has_rect = (w > 0 && h > 0);
+        if (wl->ti_sent_enabled &&
+            wl->ti_sent_has_rect == has_rect &&
+            (!has_rect ||
+             (wl->ti_sent_x == x && wl->ti_sent_y == y &&
+              wl->ti_sent_w == w && wl->ti_sent_h == h))) {
+            return;
+        }
+        if (!wl->ti_sent_enabled) {
+            zwp_text_input_v3_enable(wl->text_input);
+        }
+        if (has_rect) {
+            zwp_text_input_v3_set_cursor_rectangle(wl->text_input, x, y, w, h);
+        }
+        zwp_text_input_v3_commit(wl->text_input);
+        wl->ti_commit_serial++;
+        wl->ti_sent_enabled = true;
+        wl->ti_sent_has_rect = has_rect;
+        wl->ti_sent_x = x;
+        wl->ti_sent_y = y;
+        wl->ti_sent_w = w;
+        wl->ti_sent_h = h;
+        kbit_wl_flush(wl);
+    } else {
+        if (!wl->ti_sent_enabled) return;
+        zwp_text_input_v3_disable(wl->text_input);
+        zwp_text_input_v3_commit(wl->text_input);
+        wl->ti_commit_serial++;
+        wl->ti_sent_enabled = false;
+        wl->ti_sent_has_rect = false;
+        if (wl->ti_preedit_active) {
+            wl->ti_preedit_active = false;
+            if (wl->cbs.on_text_preedit) {
+                wl->cbs.on_text_preedit(wl->ud, "", 0, 0);
+            }
+        }
+        kbit_wl_flush(wl);
+    }
+}
+
+static void ti_enter(void *data, struct zwp_text_input_v3 *ti,
+                     struct wl_surface *surface) {
+    (void)ti;
+    kbit_wl_t *wl = data;
+    wl->ti_surface = surface;
+    wl->ti_sent_enabled = false;
+    wl->ti_sent_has_rect = false;
+    wl->ti_preedit_active = false;
+    ti_clear_pending(wl);
+    if (surface == wl->surface && wl->ti_want_enabled) {
+        ti_send_state(wl, true, wl->ti_want_x, wl->ti_want_y,
+                      wl->ti_want_w, wl->ti_want_h);
+    }
+}
+
+static void ti_leave(void *data, struct zwp_text_input_v3 *ti,
+                     struct wl_surface *surface) {
+    (void)ti;
+    kbit_wl_t *wl = data;
+    if (wl->ti_surface && surface && wl->ti_surface != surface) return;
+    wl->ti_surface = NULL;
+    wl->ti_sent_enabled = false;
+    wl->ti_sent_has_rect = false;
+    ti_clear_pending(wl);
+    if (wl->ti_preedit_active) {
+        wl->ti_preedit_active = false;
+        if (wl->cbs.on_text_preedit) {
+            wl->cbs.on_text_preedit(wl->ud, "", 0, 0);
+        }
+    }
+}
+
+static void ti_preedit_string(void *data, struct zwp_text_input_v3 *ti,
+                              const char *text, int32_t cursor_begin,
+                              int32_t cursor_end) {
+    (void)ti;
+    kbit_wl_t *wl = data;
+    free(wl->ti_pending_preedit);
+    wl->ti_pending_preedit = strdup(text ? text : "");
+    wl->ti_pending_c0 = cursor_begin;
+    wl->ti_pending_c1 = cursor_end;
+    wl->ti_has_preedit = true;
+}
+
+static void ti_commit_string(void *data, struct zwp_text_input_v3 *ti,
+                             const char *text) {
+    (void)ti;
+    kbit_wl_t *wl = data;
+    free(wl->ti_pending_commit);
+    wl->ti_pending_commit = strdup(text ? text : "");
+    wl->ti_has_commit = true;
+}
+
+static void ti_delete_surrounding_text(void *data, struct zwp_text_input_v3 *ti,
+                                       uint32_t before_length,
+                                       uint32_t after_length) {
+    (void)data; (void)ti; (void)before_length; (void)after_length;
+}
+
+static void ti_done(void *data, struct zwp_text_input_v3 *ti, uint32_t serial) {
+    (void)ti; (void)serial;
+    kbit_wl_t *wl = data;
+
+    /* Snapshot and clear double-buffered state before user callbacks */
+    bool has_commit = wl->ti_has_commit;
+    char *commit_str = wl->ti_pending_commit;
+    bool has_preedit = wl->ti_has_preedit;
+    char *preedit_str = wl->ti_pending_preedit;
+    int32_t c0 = wl->ti_pending_c0;
+    int32_t c1 = wl->ti_pending_c1;
+    bool was_preedit = wl->ti_preedit_active;
+
+    wl->ti_has_commit = false;
+    wl->ti_pending_commit = NULL;
+    wl->ti_has_preedit = false;
+    wl->ti_pending_preedit = NULL;
+    wl->ti_pending_c0 = 0;
+    wl->ti_pending_c1 = 0;
+
+    if (has_preedit) {
+        const char *pe = preedit_str ? preedit_str : "";
+        wl->ti_preedit_active = (pe[0] != '\0');
+    } else if (was_preedit) {
+        wl->ti_preedit_active = false;
+    }
+
+    if (has_commit && commit_str && commit_str[0] && wl->cbs.on_text_commit) {
+        wl->cbs.on_text_commit(wl->ud, commit_str);
+    }
+    if (has_preedit) {
+        if (wl->cbs.on_text_preedit) {
+            wl->cbs.on_text_preedit(wl->ud, preedit_str ? preedit_str : "",
+                                    (int)c0, (int)c1);
+        }
+    } else if (was_preedit) {
+        if (wl->cbs.on_text_preedit) {
+            wl->cbs.on_text_preedit(wl->ud, "", 0, 0);
+        }
+    }
+
+    free(commit_str);
+    free(preedit_str);
+}
+
+static const struct zwp_text_input_v3_listener ti_listener = {
+    .enter = ti_enter,
+    .leave = ti_leave,
+    .preedit_string = ti_preedit_string,
+    .commit_string = ti_commit_string,
+    .delete_surrounding_text = ti_delete_surrounding_text,
+    .done = ti_done,
+};
+
+static void ensure_text_input(kbit_wl_t *wl) {
+    if (!wl || wl->text_input || !wl->ti_mgr || !wl->seat) return;
+    wl->text_input = zwp_text_input_manager_v3_get_text_input(
+        wl->ti_mgr, wl->seat);
+    if (wl->text_input) {
+        zwp_text_input_v3_add_listener(wl->text_input, &ti_listener, wl);
+    }
+}
+
 /* --- Table-Driven Registry --- */
 
 static void reg_global(void *data, struct wl_registry *reg, uint32_t id,
@@ -1453,6 +1691,7 @@ static void reg_global(void *data, struct wl_registry *reg, uint32_t id,
         wl_seat_add_listener(wl->seat, &seat_listener, wl);
         ensure_data_device(wl);
         ensure_primary_device(wl);
+        ensure_text_input(wl);
     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0 &&
                wl->want_data_dev && !wl->data_dev_mgr) {
         wl->data_dev_mgr_ver = ver < 3 ? ver : 3;
@@ -1464,6 +1703,11 @@ static void reg_global(void *data, struct wl_registry *reg, uint32_t id,
         wl->primary_mgr = wl_registry_bind(
             reg, id, &zwp_primary_selection_device_manager_v1_interface, 1);
         ensure_primary_device(wl);
+    } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 &&
+               !wl->ti_mgr) {
+        wl->ti_mgr = wl_registry_bind(
+            reg, id, &zwp_text_input_manager_v3_interface, 1);
+        ensure_text_input(wl);
     }
 }
 
@@ -1601,10 +1845,15 @@ kbit_wl_t *kbit_wl_create(const kbit_wl_config_t *cfg,
     const char *title = (cfg && cfg->title && cfg->title[0]) ? cfg->title : app_id;
     xdg_toplevel_set_app_id(wl->toplevel, app_id);
     xdg_toplevel_set_title(wl->toplevel, title);
-    if (cfg && (cfg->min_w > 0 || cfg->min_h > 0)) {
-        xdg_toplevel_set_min_size(wl->toplevel,
-                                  cfg->min_w > 0 ? cfg->min_w : 0,
-                                  cfg->min_h > 0 ? cfg->min_h : 0);
+    if (cfg) {
+        wl->min_w = cfg->min_w > 0 ? cfg->min_w : 0;
+        wl->min_h = cfg->min_h > 0 ? cfg->min_h : 0;
+    }
+    if (wl->min_w > 0 || wl->min_h > 0) {
+        xdg_toplevel_set_min_size(wl->toplevel, wl->min_w, wl->min_h);
+    }
+    if (wl->max_w > 0 || wl->max_h > 0) {
+        xdg_toplevel_set_max_size(wl->toplevel, wl->max_w, wl->max_h);
     }
 
     if (wl->deco_mgr) {
@@ -1659,10 +1908,13 @@ kbit_wl_t *kbit_wl_create(const kbit_wl_config_t *cfg,
 
 void kbit_wl_destroy(kbit_wl_t *wl) {
     if (!wl) return;
+    wl->destroying = true;
     if (wl->read_prepared && wl->display) {
         wl_display_cancel_read(wl->display);
         wl->read_prepared = false;
     }
+
+    while (wl->popups) kbit_wl_popup_destroy(wl->popups);
 
     KBIT_D(wl->img_buf, wl_buffer_destroy);
     shm_free_pair(wl->parent_slots, true);
@@ -1680,6 +1932,9 @@ void kbit_wl_destroy(kbit_wl_t *wl) {
 
     KBIT_D(wl->empty_reg, wl_region_destroy);
     KBIT_D(wl->frame_cb, wl_callback_destroy);
+    ti_clear_pending(wl);
+    KBIT_D(wl->text_input, zwp_text_input_v3_destroy);
+    KBIT_D(wl->ti_mgr, zwp_text_input_manager_v3_destroy);
     KBIT_D(wl->primary_dev, zwp_primary_selection_device_v1_destroy);
     KBIT_D(wl->primary_mgr, zwp_primary_selection_device_manager_v1_destroy);
     if (wl->data_dev) {
@@ -1854,6 +2109,256 @@ void kbit_wl_set_title(kbit_wl_t *wl, const char *title) {
     if (!wl || !wl->toplevel || !title) return;
     xdg_toplevel_set_title(wl->toplevel, title);
     kbit_wl_flush(wl);
+}
+
+void kbit_wl_set_min_size(kbit_wl_t *wl, int w, int h) {
+    if (!wl) return;
+    wl->min_w = w > 0 ? w : 0;
+    wl->min_h = h > 0 ? h : 0;
+    if (wl->toplevel) {
+        xdg_toplevel_set_min_size(wl->toplevel, wl->min_w, wl->min_h);
+        kbit_wl_flush(wl);
+    }
+}
+
+void kbit_wl_set_max_size(kbit_wl_t *wl, int w, int h) {
+    if (!wl) return;
+    wl->max_w = w > 0 ? w : 0;
+    wl->max_h = h > 0 ? h : 0;
+    if (wl->toplevel) {
+        xdg_toplevel_set_max_size(wl->toplevel, wl->max_w, wl->max_h);
+        kbit_wl_flush(wl);
+    }
+}
+
+void kbit_wl_text_input_enable(kbit_wl_t *wl, bool enable,
+                               int x, int y, int w, int h) {
+    if (!wl) return;
+    wl->ti_want_enabled = enable;
+    wl->ti_want_x = x;
+    wl->ti_want_y = y;
+    wl->ti_want_w = w;
+    wl->ti_want_h = h;
+    ti_send_state(wl, enable, x, y, w, h);
+}
+
+/* --- Optional native xdg_popup surface (single-buffer SHM) --- */
+
+static void popup_recompute_dims(kbit_popup_t *p) {
+    if (!p || !p->wl) return;
+    kbit_wl_t *wl = p->wl;
+    int lw = clamp_dim(p->logical_w, 1);
+    int lh = clamp_dim(p->logical_h, 1);
+    p->logical_w = lw;
+    p->logical_h = lh;
+    if (p->vp && wl->frac_scale) {
+        int s120 = wl->scale_120;
+        if (s120 < 60) s120 = 120;
+        if (s120 > 1920) s120 = 1920;
+        p->phys_w = clamp_dim((int)(((int64_t)lw * s120 + 60) / 120), 1);
+        p->phys_h = clamp_dim((int)(((int64_t)lh * s120 + 60) / 120), 1);
+    } else {
+        int sc = wl->int_scale > 0 ? wl->int_scale : 1;
+        p->phys_w = clamp_dim(lw * sc, 1);
+        p->phys_h = clamp_dim(lh * sc, 1);
+    }
+}
+
+static bool popup_commit_shm(kbit_popup_t *p) {
+    if (!p || !p->wl || !p->surface || !p->xdg_surf || !p->popup ||
+        p->dismissed || !p->configured || !p->shm.buf) {
+        return false;
+    }
+    p->pending_present = false;
+    p->shm.busy = true;
+    p->attached = true;
+    wl_surface_attach(p->surface, p->shm.buf, 0, 0);
+    if (p->vp) {
+        wp_viewport_set_source(p->vp,
+                               wl_fixed_from_int(-1), wl_fixed_from_int(-1),
+                               wl_fixed_from_int(-1), wl_fixed_from_int(-1));
+        wp_viewport_set_destination(p->vp, p->logical_w, p->logical_h);
+    } else {
+        int sc = p->wl->int_scale > 0 ? p->wl->int_scale : 1;
+        wl_surface_set_buffer_scale(p->surface, sc);
+    }
+    xdg_surface_set_window_geometry(p->xdg_surf, 0, 0,
+                                    p->logical_w, p->logical_h);
+    wl_surface_damage_buffer(p->surface, 0, 0, p->shm.w, p->shm.h);
+    set_opaque(p->wl, p->surface, p->logical_w, p->logical_h);
+    wl_surface_commit(p->surface);
+    return kbit_wl_flush(p->wl);
+}
+
+static void popup_xdg_surf_configure(void *data, struct xdg_surface *sf,
+                                     uint32_t serial) {
+    kbit_popup_t *p = data;
+    xdg_surface_ack_configure(sf, serial);
+    if (p->pending_w > 0 && p->pending_h > 0) {
+        p->logical_w = clamp_dim(p->pending_w, p->logical_w);
+        p->logical_h = clamp_dim(p->pending_h, p->logical_h);
+        popup_recompute_dims(p);
+    }
+    p->configured = true;
+    if (p->pending_present && p->shm.buf && !p->dismissed) {
+        (void)popup_commit_shm(p);
+    }
+}
+
+static const struct xdg_surface_listener popup_xdg_surf_listener = {
+    .configure = popup_xdg_surf_configure,
+};
+
+static void popup_configure(void *data, struct xdg_popup *popup,
+                            int32_t x, int32_t y,
+                            int32_t width, int32_t height) {
+    (void)popup; (void)x; (void)y;
+    kbit_popup_t *p = data;
+    p->pending_w = width;
+    p->pending_h = height;
+}
+
+static void popup_done(void *data, struct xdg_popup *popup) {
+    (void)popup;
+    kbit_popup_t *p = data;
+    p->dismissed = true;
+}
+
+static const struct xdg_popup_listener popup_listener = {
+    .configure = popup_configure,
+    .popup_done = popup_done,
+};
+
+kbit_popup_t *kbit_wl_popup_create(kbit_wl_t *wl, int anchor_x, int anchor_y,
+                                   int anchor_w, int anchor_h, int w, int h) {
+    if (!wl || !wl->compositor || !wl->wm_base || !wl->shm || !wl->xdg_surf ||
+        w <= 0 || h <= 0) {
+        return NULL;
+    }
+
+    kbit_popup_t *p = calloc(1, sizeof(*p));
+    if (!p) return NULL;
+    p->wl = wl;
+    p->logical_w = clamp_dim(w, 1);
+    p->logical_h = clamp_dim(h, 1);
+    p->anchor_x = anchor_x;
+    p->anchor_y = anchor_y;
+    p->anchor_w = anchor_w >= 0 ? anchor_w : 0;
+    p->anchor_h = anchor_h >= 0 ? anchor_h : 0;
+
+    p->surface = wl_compositor_create_surface(wl->compositor);
+    if (!p->surface) {
+        kbit_wl_popup_destroy(p);
+        return NULL;
+    }
+    p->xdg_surf = xdg_wm_base_get_xdg_surface(wl->wm_base, p->surface);
+    if (!p->xdg_surf) {
+        kbit_wl_popup_destroy(p);
+        return NULL;
+    }
+    xdg_surface_add_listener(p->xdg_surf, &popup_xdg_surf_listener, p);
+
+    struct xdg_positioner *pos = xdg_wm_base_create_positioner(wl->wm_base);
+    if (!pos) {
+        kbit_wl_popup_destroy(p);
+        return NULL;
+    }
+    xdg_positioner_set_size(pos, p->logical_w, p->logical_h);
+    xdg_positioner_set_anchor_rect(pos, p->anchor_x, p->anchor_y,
+                                   p->anchor_w, p->anchor_h);
+    xdg_positioner_set_anchor(pos, XDG_POSITIONER_ANCHOR_BOTTOM_LEFT);
+    xdg_positioner_set_gravity(pos, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+    xdg_positioner_set_constraint_adjustment(
+        pos,
+        XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X |
+        XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y |
+        XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X |
+        XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y);
+
+    p->popup = xdg_surface_get_popup(p->xdg_surf, wl->xdg_surf, pos);
+    xdg_positioner_destroy(pos);
+    if (!p->popup) {
+        kbit_wl_popup_destroy(p);
+        return NULL;
+    }
+    xdg_popup_add_listener(p->popup, &popup_listener, p);
+
+    if (wl->viewporter) {
+        p->vp = wp_viewporter_get_viewport(wl->viewporter, p->surface);
+    }
+    popup_recompute_dims(p);
+    xdg_surface_set_window_geometry(p->xdg_surf, 0, 0,
+                                    p->logical_w, p->logical_h);
+
+    /* Initial empty commit triggers compositor's xdg_surface.configure */
+    wl_surface_commit(p->surface);
+    p->next = wl->popups;
+    wl->popups = p;
+    kbit_wl_flush(wl);
+    return p;
+}
+
+uint32_t *kbit_wl_popup_pixels(kbit_popup_t *p, int *w, int *h,
+                               int *stride_px, int *ui_scale) {
+    if (!p || !p->wl || p->dismissed) return NULL;
+    popup_recompute_dims(p);
+    if (!p->shm.buf || p->shm.w != p->phys_w || p->shm.h != p->phys_h) {
+        if (!shm_alloc_slot(p->wl, &p->shm, p->phys_w, p->phys_h,
+                            WL_SHM_FORMAT_XRGB8888)) {
+            return NULL;
+        }
+    }
+    if (w) *w = p->shm.w;
+    if (h) *h = p->shm.h;
+    if (stride_px) *stride_px = p->shm.w;
+    if (ui_scale) *ui_scale = p->wl->ui_scale > 0 ? p->wl->ui_scale : 1;
+    return p->shm.pixels;
+}
+
+bool kbit_wl_popup_present(kbit_popup_t *p) {
+    if (!p || !p->wl || !p->surface || !p->xdg_surf || !p->popup ||
+        p->dismissed || !p->shm.buf) {
+        return false;
+    }
+    if (!p->configured) {
+        /* Defer commit until initial xdg_surface.configure arrives */
+        p->pending_present = true;
+        return kbit_wl_flush(p->wl);
+    }
+    return popup_commit_shm(p);
+}
+
+bool kbit_wl_popup_resize(kbit_popup_t *p, int w, int h) {
+    if (!p || !p->wl || !p->xdg_surf || p->dismissed || w <= 0 || h <= 0) {
+        return false;
+    }
+    p->logical_w = clamp_dim(w, 1);
+    p->logical_h = clamp_dim(h, 1);
+    popup_recompute_dims(p);
+    xdg_surface_set_window_geometry(p->xdg_surf, 0, 0,
+                                    p->logical_w, p->logical_h);
+    return shm_alloc_slot(p->wl, &p->shm, p->phys_w, p->phys_h,
+                          WL_SHM_FORMAT_XRGB8888);
+}
+
+void kbit_wl_popup_destroy(kbit_popup_t *p) {
+    if (!p) return;
+    kbit_wl_t *wl = p->wl;
+    if (wl) {
+        for (kbit_popup_t **pp = &wl->popups; *pp; pp = &(*pp)->next) {
+            if (*pp == p) {
+                *pp = p->next;
+                break;
+            }
+        }
+    }
+    shm_destroy(&p->shm);
+    KBIT_D(p->vp, wp_viewport_destroy);
+    KBIT_D(p->popup, xdg_popup_destroy);
+    KBIT_D(p->xdg_surf, xdg_surface_destroy);
+    KBIT_D(p->surface, wl_surface_destroy);
+    if (wl && !wl->destroying) kbit_wl_flush(wl);
+    free(p);
 }
 
 void kbit_wl_set_fullscreen(kbit_wl_t *wl, bool fs) {

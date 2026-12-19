@@ -500,13 +500,33 @@ static void render_ui_frame(kbit_loop_t *loop) {
     loop->draw_cb(loop->ui, loop->draw_user);
     kbit_ui_end(loop->ui);
     kbit_wl_set_cursor(loop->wl, kbit_ui_cursor(loop->ui));
+    if (loop->ui->ime_want_active) {
+        int ix = loop->ui->ime_rect.x;
+        int iy = loop->ui->ime_rect.y;
+        int iw = loop->ui->ime_rect.w;
+        int ih = loop->ui->ime_rect.h;
+        int lw = 0, lh = 0;
+        kbit_wl_logical_size(loop->wl, &lw, &lh);
+        if (pw > 0 && ph > 0 && lw > 0 && lh > 0) {
+            ix = (int)(((int64_t)ix * lw + pw / 2) / pw);
+            iy = (int)(((int64_t)iy * lh + ph / 2) / ph);
+            iw = (int)(((int64_t)iw * lw + pw / 2) / pw);
+            ih = (int)(((int64_t)ih * lh + ph / 2) / ph);
+            if (loop->ui->ime_rect.w > 0 && iw < 1) iw = 1;
+            if (loop->ui->ime_rect.h > 0 && ih < 1) ih = 1;
+        }
+        kbit_wl_text_input_enable(loop->wl, true, ix, iy, iw, ih);
+    } else {
+        kbit_wl_text_input_enable(loop->wl, false, 0, 0, 0, 0);
+    }
     (void)kbit_wl_end_frame(loop->wl);
     loop->dirty = kbit_ui_wants_redraw(loop->ui);
 }
 
-static int compute_timeout(const kbit_loop_t *loop, int max_timeout_ms) {
+static int compute_timeout(const kbit_loop_t *loop, int max_timeout_ms,
+                           int64_t now, int64_t *out_ui_wake_at) {
     int timeout = max_timeout_ms;
-    int64_t now = kbit_now_ms();
+    int64_t ui_wake = -1;
 
     if (loop->wl) {
         int rep = kbit_wl_repeat_timeout_ms(loop->wl);
@@ -515,6 +535,7 @@ static int compute_timeout(const kbit_loop_t *loop, int max_timeout_ms) {
     if (loop->ui) {
         int64_t ut = kbit_ui_next_timer_ms(loop->ui);
         if (ut >= 0) {
+            ui_wake = (ut > INT64_MAX - now) ? INT64_MAX : (now + ut);
             int uti = ut > INT_MAX ? INT_MAX : (int)ut;
             if (timeout < 0 || uti < timeout) timeout = uti;
         }
@@ -525,6 +546,7 @@ static int compute_timeout(const kbit_loop_t *loop, int max_timeout_ms) {
         int r = rem <= 0 ? 0 : (rem > INT_MAX ? INT_MAX : (int)rem);
         if (timeout < 0 || r < timeout) timeout = r;
     }
+    if (out_ui_wake_at) *out_ui_wake_at = ui_wake;
     return timeout;
 }
 
@@ -611,7 +633,8 @@ int kbit_loop_step(kbit_loop_t *loop, int max_timeout_ms) {
         nfds++;
     }
 
-    int timeout = compute_timeout(loop, max_timeout_ms);
+    int64_t ui_wake_at = -1;
+    int timeout = compute_timeout(loop, max_timeout_ms, kbit_now_ms(), &ui_wake_at);
     int pr = poll(pfds, (nfds_t)nfds, timeout);
     if (pr < 0) {
         if (loop->wl) (void)kbit_wl_finish_read(loop->wl, false, false);
@@ -624,6 +647,10 @@ int kbit_loop_step(kbit_loop_t *loop, int max_timeout_ms) {
         }
         loop->running = false;
         return -1;
+    }
+
+    if (loop->ui && ui_wake_at >= 0 && kbit_now_ms() >= ui_wake_at) {
+        loop->dirty = true;
     }
 
     if (loop->wl) {
