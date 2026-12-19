@@ -350,3 +350,437 @@ void kbit_draw_focus_ring(kbit_canvas_t *c, kbit_rect_t r, uint32_t color) {
     int sc = kbit_font_clamp_scale(c->scale);
     kbit_draw_rect_outline(c, r, color, sc);
 }
+
+int kbit_draw_text_styled(kbit_canvas_t *c, int x, int y, const char *s,
+                          uint32_t rgb, uint32_t style) {
+    if (!c || !s) return x;
+    if (!c->px || c->w <= 0 || c->h <= 0 || c->stride <= 0) return x;
+    kbit_rect_t full = { 0, 0, c->w, c->h };
+    kbit_rect_t clip = kbit_rect_intersect(c->clip, full);
+    if (clip.w <= 0 || clip.h <= 0) return x;
+
+    uint32_t *sub = c->px + (size_t)clip.y * (size_t)c->stride + (size_t)clip.x;
+    int64_t rx = (int64_t)x - (int64_t)clip.x;
+    int64_t ry = (int64_t)y - (int64_t)clip.y;
+    if (rx < INT_MIN) rx = INT_MIN;
+    if (rx > INT_MAX) rx = INT_MAX;
+    if (ry < INT_MIN) ry = INT_MIN;
+    if (ry > INT_MAX) ry = INT_MAX;
+
+    int end_x = kbit_font_draw_text_styled(sub, clip.w, clip.h, c->stride,
+                                           (int)rx, (int)ry, s, rgb,
+                                           c->scale, style);
+    int64_t out_x = (int64_t)clip.x + (int64_t)end_x;
+    if (out_x > INT_MAX) return INT_MAX;
+    if (out_x < INT_MIN) return INT_MIN;
+    return (int)out_x;
+}
+
+static size_t encode_utf8(uint32_t cp, char out[4]) {
+    if (cp < 0x80u) {
+        out[0] = (char)cp;
+        return 1;
+    }
+    if (cp < 0x800u) {
+        out[0] = (char)(0xC0u | (cp >> 6));
+        out[1] = (char)(0x80u | (cp & 0x3Fu));
+        return 2;
+    }
+    if (cp < 0x10000u) {
+        out[0] = (char)(0xE0u | (cp >> 12));
+        out[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        out[2] = (char)(0x80u | (cp & 0x3Fu));
+        return 3;
+    }
+    out[0] = (char)(0xF0u | (cp >> 18));
+    out[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+    out[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+    out[3] = (char)(0x80u | (cp & 0x3Fu));
+    return 4;
+}
+
+int kbit_draw_text_styled_clipped(kbit_canvas_t *c, int x, int y, int max_w,
+                                  const char *s, uint32_t rgb, uint32_t style) {
+    if (!c || !s || max_w <= 0) return x;
+    int sc = kbit_font_clamp_scale(c->scale);
+    const kbit_font_backend_t *b = kbit_font_get_backend();
+    int total_w = kbit_font_text_width(s, sc);
+    if (total_w <= max_w) {
+        return kbit_draw_text_styled(c, x, y, s, rgb, style);
+    }
+
+    int dot_w = (b && b->glyph_w) ? b->glyph_w(b->ud, '.', sc) : (KBIT_FONT_W * sc);
+    if (dot_w < 0) dot_w = 0;
+    int ell_w = (dot_w > INT_MAX / 3) ? INT_MAX : (dot_w * 3);
+
+    if (ell_w > max_w) {
+        int dots = (dot_w > 0) ? (max_w / dot_w) : 3;
+        if (dots > 3) dots = 3;
+        if (dots <= 0) return x;
+        const char *dot_str = (dots == 1) ? "." : (dots == 2 ? ".." : "...");
+        return kbit_draw_text_styled(c, x, y, dot_str, rgb, style);
+    }
+
+    int limit = max_w - ell_w;
+    int used = 0;
+    int cx = x;
+    char chunk[256];
+    size_t clen = 0;
+    const char *p = s;
+    uint32_t cp;
+
+    while ((cp = kbit_utf8_next(&p)) != 0) {
+        if (cp == '\n' || cp == '\r' || cp == '\t') cp = ' ';
+        int gw = (b && b->glyph_w) ? b->glyph_w(b->ud, cp, sc) : (KBIT_FONT_W * sc);
+        if (gw < 0) gw = 0;
+        if (gw > limit - used) break;
+        used += gw;
+
+        char enc[4];
+        size_t elen = encode_utf8(cp, enc);
+        if (clen + elen >= sizeof(chunk)) {
+            chunk[clen] = '\0';
+            cx = kbit_draw_text_styled(c, cx, y, chunk, rgb, style);
+            clen = 0;
+        }
+        for (size_t i = 0; i < elen; i++) {
+            chunk[clen++] = enc[i];
+        }
+    }
+    if (clen > 0) {
+        chunk[clen] = '\0';
+        cx = kbit_draw_text_styled(c, cx, y, chunk, rgb, style);
+    }
+    return kbit_draw_text_styled(c, cx, y, "...", rgb, style);
+}
+
+static inline uint32_t draw_div255(uint32_t v) {
+    return (v + 1u + (v >> 8)) >> 8;
+}
+
+static inline uint32_t draw_blend_straight(uint32_t dst, uint32_t r, uint32_t g,
+                                           uint32_t b, uint32_t a) {
+    if (a == 255u) return 0xFF000000u | (r << 16) | (g << 8) | b;
+    if (a == 0u)   return dst;
+    uint32_t inv = 255u - a;
+    uint32_t dr = (dst >> 16) & 0xFFu;
+    uint32_t dg = (dst >> 8)  & 0xFFu;
+    uint32_t db =  dst        & 0xFFu;
+    uint32_t or_ = draw_div255(r * a + dr * inv);
+    uint32_t og  = draw_div255(g * a + dg * inv);
+    uint32_t ob  = draw_div255(b * a + db * inv);
+    return 0xFF000000u | (or_ << 16) | (og << 8) | ob;
+}
+
+static inline void img_decode_px(uint32_t p, kbit_img_fmt_t fmt,
+                                 uint32_t *r, uint32_t *g,
+                                 uint32_t *b, uint32_t *a) {
+    if (fmt == KBIT_IMG_RGBA8888) {
+        *r =  p        & 0xFFu;
+        *g = (p >> 8)  & 0xFFu;
+        *b = (p >> 16) & 0xFFu;
+        *a = (p >> 24) & 0xFFu;
+    } else if (fmt == KBIT_IMG_ARGB8888) {
+        *r = (p >> 16) & 0xFFu;
+        *g = (p >> 8)  & 0xFFu;
+        *b =  p        & 0xFFu;
+        *a = (p >> 24) & 0xFFu;
+    } else {
+        *r = (p >> 16) & 0xFFu;
+        *g = (p >> 8)  & 0xFFu;
+        *b =  p        & 0xFFu;
+        *a = 255u;
+    }
+}
+
+static inline bool img_fmt_valid(kbit_img_fmt_t fmt) {
+    return fmt == KBIT_IMG_XRGB8888 ||
+           fmt == KBIT_IMG_ARGB8888 ||
+           fmt == KBIT_IMG_RGBA8888;
+}
+
+void kbit_draw_image(kbit_canvas_t *c, int x, int y,
+                     const kbit_image_t *img, uint8_t alpha) {
+    if (!c || !c->px || !img || !img->px || alpha == 0u) return;
+    if (c->w <= 0 || c->h <= 0 || c->stride < c->w) return;
+    if (img->w <= 0 || img->h <= 0 || img->stride < img->w) return;
+    if (!img_fmt_valid(img->fmt)) return;
+
+    kbit_rect_t full = { 0, 0, c->w, c->h };
+    kbit_rect_t clip = kbit_rect_intersect(c->clip, full);
+    if (clip.w <= 0 || clip.h <= 0) return;
+
+    int64_t dx0 = (int64_t)x;
+    int64_t dy0 = (int64_t)y;
+    int64_t dx1 = dx0 + (int64_t)img->w;
+    int64_t dy1 = dy0 + (int64_t)img->h;
+    int64_t cx1 = (int64_t)clip.x + (int64_t)clip.w;
+    int64_t cy1 = (int64_t)clip.y + (int64_t)clip.h;
+
+    if (dx0 < clip.x) dx0 = clip.x;
+    if (dy0 < clip.y) dy0 = clip.y;
+    if (dx1 > cx1) dx1 = cx1;
+    if (dy1 > cy1) dy1 = cy1;
+    if (dx1 <= dx0 || dy1 <= dy0) return;
+
+    int sx0 = (int)(dx0 - (int64_t)x);
+    int sy0 = (int)(dy0 - (int64_t)y);
+    int cw  = (int)(dx1 - dx0);
+    int ch  = (int)(dy1 - dy0);
+
+    if (img->fmt == KBIT_IMG_XRGB8888 && alpha == 255u) {
+        for (int row = 0; row < ch; row++) {
+            const uint32_t *src = img->px + (size_t)(sy0 + row) * (size_t)img->stride + (size_t)sx0;
+            uint32_t *dst = c->px + (size_t)((int)dy0 + row) * (size_t)c->stride + (size_t)(int)dx0;
+            for (int col = 0; col < cw; col++) {
+                dst[col] = src[col] | 0xFF000000u;
+            }
+        }
+        return;
+    }
+
+    uint32_t ga = alpha;
+    if (img->fmt == KBIT_IMG_XRGB8888) {
+        for (int row = 0; row < ch; row++) {
+            const uint32_t *src = img->px + (size_t)(sy0 + row) * (size_t)img->stride + (size_t)sx0;
+            uint32_t *dst = c->px + (size_t)((int)dy0 + row) * (size_t)c->stride + (size_t)(int)dx0;
+            for (int col = 0; col < cw; col++) {
+                uint32_t p = src[col];
+                dst[col] = draw_blend_straight(dst[col],
+                                               (p >> 16) & 0xFFu,
+                                               (p >> 8)  & 0xFFu,
+                                                p        & 0xFFu, ga);
+            }
+        }
+        return;
+    }
+
+    for (int row = 0; row < ch; row++) {
+        const uint32_t *src = img->px + (size_t)(sy0 + row) * (size_t)img->stride + (size_t)sx0;
+        uint32_t *dst = c->px + (size_t)((int)dy0 + row) * (size_t)c->stride + (size_t)(int)dx0;
+        for (int col = 0; col < cw; col++) {
+            uint32_t r, g, b, sa;
+            img_decode_px(src[col], img->fmt, &r, &g, &b, &sa);
+            uint32_t a = (ga == 255u) ? sa : draw_div255(sa * ga);
+            if (a == 0u) continue;
+            dst[col] = draw_blend_straight(dst[col], r, g, b, a);
+        }
+    }
+}
+
+static inline void bilinear_coord(int64_t i, int64_t src_n, int64_t dst_n,
+                                  int *out0, int *out1, uint32_t *out_f) {
+    if (src_n <= 1) {
+        *out0 = 0;
+        *out1 = 0;
+        *out_f = 0;
+        return;
+    }
+    int64_t prod = i * src_n;
+    int64_t q = prod / dst_n;
+    int64_t r = prod % dst_n;
+    int64_t den = 2 * dst_n;
+    int64_t num = 2 * r + src_n - dst_n;
+    if (num < 0) {
+        int64_t borrow = (-num + den - 1) / den;
+        q -= borrow;
+        num += borrow * den;
+    } else if (num >= den) {
+        int64_t carry = num / den;
+        q += carry;
+        num -= carry * den;
+    }
+    if (q < 0) {
+        *out0 = 0;
+        *out1 = 0;
+        *out_f = 0;
+        return;
+    }
+    if (q >= src_n - 1) {
+        *out0 = (int)(src_n - 1);
+        *out1 = (int)(src_n - 1);
+        *out_f = 0;
+        return;
+    }
+    *out0 = (int)q;
+    *out1 = (int)(q + 1);
+    *out_f = (uint32_t)((num * 256) / den);
+}
+
+static inline uint32_t sample_bilinear_px(uint32_t p00, uint32_t p10,
+                                          uint32_t p01, uint32_t p11,
+                                          uint32_t fx, uint32_t fy,
+                                          kbit_img_fmt_t fmt, uint32_t ga,
+                                          uint32_t dst_px) {
+    uint32_t r00, g00, b00, a00;
+    uint32_t r10, g10, b10, a10;
+    uint32_t r01, g01, b01, a01;
+    uint32_t r11, g11, b11, a11;
+    img_decode_px(p00, fmt, &r00, &g00, &b00, &a00);
+    img_decode_px(p10, fmt, &r10, &g10, &b10, &a10);
+    img_decode_px(p01, fmt, &r01, &g01, &b01, &a01);
+    img_decode_px(p11, fmt, &r11, &g11, &b11, &a11);
+
+    uint32_t w00 = (256u - fx) * (256u - fy);
+    uint32_t w10 = fx * (256u - fy);
+    uint32_t w01 = (256u - fx) * fy;
+    uint32_t w11 = fx * fy;
+
+    uint32_t r, g, b, sa;
+    if (a00 == a10 && a10 == a01 && a01 == a11) {
+        sa = a00;
+        if (sa == 0u) return dst_px;
+        r = (r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11 + 32768u) >> 16;
+        g = (g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11 + 32768u) >> 16;
+        b = (b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11 + 32768u) >> 16;
+    } else {
+        uint32_t a_sum = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+        if (a_sum == 0u) return dst_px;
+        sa = (a_sum + 32768u) >> 16;
+        uint32_t half_a = a_sum >> 1;
+        r = (r00 * a00 * w00 + r10 * a10 * w10 + r01 * a01 * w01 + r11 * a11 * w11 + half_a) / a_sum;
+        g = (g00 * a00 * w00 + g10 * a10 * w10 + g01 * a01 * w01 + g11 * a11 * w11 + half_a) / a_sum;
+        b = (b00 * a00 * w00 + b10 * a10 * w10 + b01 * a01 * w01 + b11 * a11 * w11 + half_a) / a_sum;
+        if (r > 255u) r = 255u;
+        if (g > 255u) g = 255u;
+        if (b > 255u) b = 255u;
+    }
+    uint32_t a = (ga == 255u) ? sa : draw_div255(sa * ga);
+    return draw_blend_straight(dst_px, r, g, b, a);
+}
+
+void kbit_draw_image_scaled(kbit_canvas_t *c, kbit_rect_t dst,
+                            const kbit_image_t *img, bool bilinear, uint8_t alpha) {
+    if (!c || !c->px || !img || !img->px || alpha == 0u) return;
+    if (c->w <= 0 || c->h <= 0 || c->stride < c->w) return;
+    if (img->w <= 0 || img->h <= 0 || img->stride < img->w) return;
+    if (dst.w <= 0 || dst.h <= 0) return;
+    if (!img_fmt_valid(img->fmt)) return;
+
+    if (dst.w == img->w && dst.h == img->h) {
+        kbit_draw_image(c, dst.x, dst.y, img, alpha);
+        return;
+    }
+
+    kbit_rect_t full = { 0, 0, c->w, c->h };
+    kbit_rect_t clip = kbit_rect_intersect(c->clip, full);
+    if (clip.w <= 0 || clip.h <= 0) return;
+
+    int64_t dx0 = (int64_t)dst.x;
+    int64_t dy0 = (int64_t)dst.y;
+    int64_t dx1 = dx0 + (int64_t)dst.w;
+    int64_t dy1 = dy0 + (int64_t)dst.h;
+    int64_t cx1 = (int64_t)clip.x + (int64_t)clip.w;
+    int64_t cy1 = (int64_t)clip.y + (int64_t)clip.h;
+
+    if (dx0 < clip.x) dx0 = clip.x;
+    if (dy0 < clip.y) dy0 = clip.y;
+    if (dx1 > cx1) dx1 = cx1;
+    if (dy1 > cy1) dy1 = cy1;
+    if (dx1 <= dx0 || dy1 <= dy0) return;
+
+    uint32_t ga = alpha;
+    kbit_img_fmt_t fmt = img->fmt;
+    int64_t src_w = img->w;
+    int64_t src_h = img->h;
+    int64_t dst_w = dst.w;
+    int64_t dst_h = dst.h;
+    int64_t start_x = dx0 - (int64_t)dst.x;
+
+    if (!bilinear) {
+        int64_t num_x0 = start_x * src_w;
+        int64_t sx_init = num_x0 / dst_w;
+        int64_t rx_init = num_x0 % dst_w;
+        int64_t step_q = src_w / dst_w;
+        int64_t step_r = src_w % dst_w;
+
+        for (int64_t dy = dy0; dy < dy1; dy++) {
+            int64_t sy = ((dy - (int64_t)dst.y) * src_h) / dst_h;
+            const uint32_t *srow = img->px + (size_t)sy * (size_t)img->stride;
+            uint32_t *drow = c->px + (size_t)dy * (size_t)c->stride;
+            int64_t sx = sx_init;
+            int64_t rx = rx_init;
+
+            if (fmt == KBIT_IMG_XRGB8888 && ga == 255u) {
+                for (int64_t dx = dx0; dx < dx1; dx++) {
+                    drow[dx] = srow[sx] | 0xFF000000u;
+                    sx += step_q;
+                    rx += step_r;
+                    if (rx >= dst_w) {
+                        rx -= dst_w;
+                        sx++;
+                    }
+                }
+            } else {
+                for (int64_t dx = dx0; dx < dx1; dx++) {
+                    uint32_t r, g, b, sa;
+                    img_decode_px(srow[sx], fmt, &r, &g, &b, &sa);
+                    uint32_t a = (ga == 255u) ? sa : draw_div255(sa * ga);
+                    if (a != 0u) {
+                        drow[dx] = draw_blend_straight(drow[dx], r, g, b, a);
+                    }
+                    sx += step_q;
+                    rx += step_r;
+                    if (rx >= dst_w) {
+                        rx -= dst_w;
+                        sx++;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    bool fast_x = (src_w <= 32768 && dst_w <= 32768);
+    int64_t fp_x0 = 0;
+    int64_t fp_step = 0;
+    int64_t max_fp_x = (src_w - 1) << 24;
+    int w_m1 = (int)(src_w - 1);
+    if (fast_x && src_w > 1) {
+        fp_x0 = (((2 * start_x + 1) * src_w - dst_w) * (1LL << 23)) / dst_w;
+        fp_step = (src_w * (1LL << 24)) / dst_w;
+    }
+
+    for (int64_t dy = dy0; dy < dy1; dy++) {
+        int y0, y1;
+        uint32_t fy;
+        bilinear_coord(dy - (int64_t)dst.y, src_h, dst_h, &y0, &y1, &fy);
+        const uint32_t *srow0 = img->px + (size_t)y0 * (size_t)img->stride;
+        const uint32_t *srow1 = img->px + (size_t)y1 * (size_t)img->stride;
+        uint32_t *drow = c->px + (size_t)dy * (size_t)c->stride;
+
+        if (fast_x && src_w > 1) {
+            int64_t fp = fp_x0;
+            for (int64_t dx = dx0; dx < dx1; dx++) {
+                int x0, x1;
+                uint32_t fx;
+                if (fp <= 0) {
+                    x0 = 0;
+                    x1 = 0;
+                    fx = 0;
+                } else if (fp >= max_fp_x) {
+                    x0 = w_m1;
+                    x1 = w_m1;
+                    fx = 0;
+                } else {
+                    x0 = (int)(fp >> 24);
+                    x1 = x0 + 1;
+                    fx = (uint32_t)((fp >> 16) & 255);
+                }
+                drow[dx] = sample_bilinear_px(srow0[x0], srow0[x1],
+                                              srow1[x0], srow1[x1],
+                                              fx, fy, fmt, ga, drow[dx]);
+                fp += fp_step;
+            }
+        } else {
+            for (int64_t dx = dx0; dx < dx1; dx++) {
+                int x0, x1;
+                uint32_t fx;
+                bilinear_coord(dx - (int64_t)dst.x, src_w, dst_w, &x0, &x1, &fx);
+                drow[dx] = sample_bilinear_px(srow0[x0], srow0[x1],
+                                              srow1[x0], srow1[x1],
+                                              fx, fy, fmt, ga, drow[dx]);
+            }
+        }
+    }
+}

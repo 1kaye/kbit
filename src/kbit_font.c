@@ -199,20 +199,131 @@ static const uint8_t kbit_font8x16[95][16] = {
     {0x00,0x00,0x00,0x00,0x00,0x32,0x4C,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
 };
 
-/* Extra UI glyphs */
-static const uint8_t glyph_middot[16]   = {0,0,0,0,0,0,0,0x18,0x18,0,0,0,0,0,0,0};
-static const uint8_t glyph_bullet[16]   = {0,0,0,0,0,0,0x18,0x3C,0x3C,0x18,0,0,0,0,0,0};
-static const uint8_t glyph_ellipsis[16] = {0,0,0,0,0,0,0,0,0,0,0,0x54,0x54,0,0,0};
-static const uint8_t glyph_emdash[16]   = {0,0,0,0,0,0,0,0xFE,0,0,0,0,0,0,0,0};
-static const uint8_t glyph_check[16]    = {0,0,0,0,0x02,0x04,0x08,0x50,0x20,0,0,0,0,0,0,0};
-static const uint8_t glyph_cross[16]    = {0,0,0,0,0x42,0x24,0x18,0x18,0x24,0x42,0,0,0,0,0,0};
-static const uint8_t glyph_arr_r[16]    = {0,0,0,0,0,0x08,0x04,0x7E,0x04,0x08,0,0,0,0,0,0};
-static const uint8_t glyph_arr_l[16]    = {0,0,0,0,0,0x10,0x20,0x7E,0x20,0x10,0,0,0,0,0,0};
-static const uint8_t glyph_arr_u[16]    = {0,0,0,0,0x18,0x3C,0x5A,0x18,0x18,0x18,0x18,0,0,0,0,0};
-static const uint8_t glyph_arr_d[16]    = {0,0,0,0,0x18,0x18,0x18,0x18,0x5A,0x3C,0x18,0,0,0,0,0};
-static const uint8_t glyph_tri_r[16]    = {0,0,0,0,0x20,0x30,0x38,0x3C,0x38,0x30,0x20,0,0,0,0,0};
-static const uint8_t glyph_tri_d[16]    = {0,0,0,0,0,0,0x7E,0x3C,0x18,0,0,0,0,0,0,0};
-static const uint8_t glyph_box[16]      = {0,0,0,0x7E,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x7E,0,0,0};
+/* Extra UI, Latin-1, currency, punctuation & symbol glyphs */
+static const uint8_t glyph_middot[16]     = {0,0,0,0,0,0,0,0x18,0x18,0,0,0,0,0,0,0};
+static const uint8_t glyph_bullet[16]     = {0,0,0,0,0,0,0x18,0x3C,0x3C,0x18,0,0,0,0,0,0};
+static const uint8_t glyph_ellipsis[16]   = {0,0,0,0,0,0,0,0,0,0,0,0x54,0x54,0,0,0};
+static const uint8_t glyph_endash[16]     = {0,0,0,0,0,0,0,0x7E,0,0,0,0,0,0,0,0};
+static const uint8_t glyph_emdash[16]     = {0,0,0,0,0,0,0,0xFE,0,0,0,0,0,0,0,0};
+static const uint8_t glyph_check[16]      = {0,0,0,0,0x02,0x04,0x08,0x50,0x20,0,0,0,0,0,0,0};
+static const uint8_t glyph_cross[16]      = {0,0,0,0,0x42,0x24,0x18,0x18,0x24,0x42,0,0,0,0,0,0};
+static const uint8_t glyph_ballot_x[16]   = {0,0,0,0,0x66,0x3C,0x18,0x18,0x3C,0x66,0,0,0,0,0,0};
+static const uint8_t glyph_arr_r[16]      = {0,0,0,0,0,0x08,0x04,0x7E,0x04,0x08,0,0,0,0,0,0};
+static const uint8_t glyph_arr_l[16]      = {0,0,0,0,0,0x10,0x20,0x7E,0x20,0x10,0,0,0,0,0,0};
+static const uint8_t glyph_arr_u[16]      = {0,0,0,0,0x18,0x3C,0x5A,0x18,0x18,0x18,0x18,0,0,0,0,0};
+static const uint8_t glyph_arr_d[16]      = {0,0,0,0,0x18,0x18,0x18,0x18,0x5A,0x3C,0x18,0,0,0,0,0};
+static const uint8_t glyph_arr_lr[16]     = {0,0,0,0,0,0x28,0x44,0xFE,0x44,0x28,0,0,0,0,0,0};
+static const uint8_t glyph_tri_u[16]      = {0,0,0,0,0,0,0x18,0x3C,0x7E,0,0,0,0,0,0,0};
+static const uint8_t glyph_tri_r[16]      = {0,0,0,0,0x20,0x30,0x38,0x3C,0x38,0x30,0x20,0,0,0,0,0};
+static const uint8_t glyph_tri_l[16]      = {0,0,0,0,0x08,0x18,0x38,0x78,0x38,0x18,0x08,0,0,0,0,0};
+static const uint8_t glyph_tri_d[16]      = {0,0,0,0,0,0,0x7E,0x3C,0x18,0,0,0,0,0,0,0};
+static const uint8_t glyph_box[16]        = {0,0,0,0x7E,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x7E,0,0,0};
+static const uint8_t glyph_star_fill[16]  = {0,0,0,0x18,0x18,0x7E,0x3C,0x3C,0x3C,0x66,0x42,0,0,0,0,0};
+static const uint8_t glyph_star_open[16]  = {0,0,0,0x18,0x24,0x66,0x42,0x24,0x24,0x5A,0x42,0,0,0,0,0};
+static const uint8_t glyph_ge[16]         = {0,0,0,0,0x40,0x20,0x10,0x08,0x10,0x20,0x40,0,0x7E,0,0,0};
+static const uint8_t glyph_le[16]         = {0,0,0,0,0x04,0x08,0x10,0x20,0x10,0x08,0x04,0,0x7E,0,0,0};
+static const uint8_t glyph_ne[16]         = {0,0,0,0,0x04,0x08,0x7E,0x10,0x20,0x7E,0x40,0,0,0,0,0};
+static const uint8_t glyph_approx[16]     = {0,0,0,0,0,0x32,0x4C,0,0,0x32,0x4C,0,0,0,0,0};
+static const uint8_t glyph_inf[16]        = {0,0,0,0,0,0,0x6C,0x92,0x92,0x6C,0,0,0,0,0,0};
+
+/* Currency & punctuation */
+static const uint8_t glyph_euro[16]       = {0,0,0,0x1E,0x20,0x20,0x7C,0x20,0x20,0x7C,0x20,0x20,0x1E,0,0,0};
+static const uint8_t glyph_pound[16]      = {0,0,0,0x1C,0x22,0x20,0x20,0x20,0x78,0x20,0x20,0x20,0x7E,0,0,0};
+static const uint8_t glyph_yen[16]        = {0,0,0,0x42,0x42,0x24,0x18,0x7E,0x18,0x7E,0x18,0x18,0x18,0,0,0};
+static const uint8_t glyph_cent[16]       = {0,0,0,0x10,0x10,0x3C,0x52,0x50,0x50,0x50,0x52,0x3C,0x10,0x10,0,0};
+static const uint8_t glyph_lquote[16]     = {0,0,0,0x24,0x48,0x48,0x6C,0x6C,0,0,0,0,0,0,0,0};
+static const uint8_t glyph_rquote[16]     = {0,0,0,0x6C,0x6C,0x24,0x24,0x48,0,0,0,0,0,0,0,0};
+static const uint8_t glyph_lsquote[16]    = {0,0,0,0x0C,0x18,0x18,0x1C,0x1C,0,0,0,0,0,0,0,0};
+static const uint8_t glyph_rsquote[16]    = {0,0,0,0x18,0x18,0x08,0x08,0x10,0,0,0,0,0,0,0,0};
+static const uint8_t glyph_laquo[16]      = {0,0,0,0,0,0,0x12,0x24,0x48,0x24,0x12,0,0,0,0,0};
+static const uint8_t glyph_raquo[16]      = {0,0,0,0,0,0,0x48,0x24,0x12,0x24,0x48,0,0,0,0,0};
+static const uint8_t glyph_deg[16]        = {0,0,0,0x18,0x24,0x24,0x18,0,0,0,0,0,0,0,0,0};
+static const uint8_t glyph_sect[16]       = {0,0,0,0x1C,0x22,0x20,0x1C,0x22,0x22,0x1C,0x02,0x22,0x1C,0,0,0};
+static const uint8_t glyph_plusminus[16]  = {0,0,0,0,0x18,0x18,0x7E,0x18,0x18,0,0x7E,0,0,0,0,0};
+static const uint8_t glyph_div[16]        = {0,0,0,0,0x18,0x18,0,0x7E,0,0x18,0x18,0,0,0,0,0};
+
+/* Latin-1 uppercase accented letters (accent rows 0..1, body rows 3..12) */
+static const uint8_t glyph_A_grave[16]    = {0x20,0x10,0,0x18,0x24,0x24,0x42,0x42,0x7E,0x42,0x42,0x42,0x42,0,0,0};
+static const uint8_t glyph_A_acute[16]    = {0x08,0x10,0,0x18,0x24,0x24,0x42,0x42,0x7E,0x42,0x42,0x42,0x42,0,0,0};
+static const uint8_t glyph_A_circ[16]     = {0x18,0x24,0,0x18,0x24,0x24,0x42,0x42,0x7E,0x42,0x42,0x42,0x42,0,0,0};
+static const uint8_t glyph_A_tilde[16]    = {0x24,0x58,0,0x18,0x24,0x24,0x42,0x42,0x7E,0x42,0x42,0x42,0x42,0,0,0};
+static const uint8_t glyph_A_uml[16]      = {0x24,0x24,0,0x18,0x24,0x24,0x42,0x42,0x7E,0x42,0x42,0x42,0x42,0,0,0};
+static const uint8_t glyph_A_ring[16]     = {0x18,0x24,0x18,0x18,0x24,0x24,0x42,0x42,0x7E,0x42,0x42,0x42,0x42,0,0,0};
+static const uint8_t glyph_C_ced[16]      = {0,0,0,0x3C,0x42,0x40,0x40,0x40,0x40,0x40,0x40,0x42,0x3C,0x10,0x08,0x18};
+static const uint8_t glyph_E_grave[16]    = {0x20,0x10,0,0x7E,0x40,0x40,0x40,0x7C,0x40,0x40,0x40,0x40,0x7E,0,0,0};
+static const uint8_t glyph_E_acute[16]    = {0x08,0x10,0,0x7E,0x40,0x40,0x40,0x7C,0x40,0x40,0x40,0x40,0x7E,0,0,0};
+static const uint8_t glyph_E_circ[16]     = {0x18,0x24,0,0x7E,0x40,0x40,0x40,0x7C,0x40,0x40,0x40,0x40,0x7E,0,0,0};
+static const uint8_t glyph_E_uml[16]      = {0x24,0x24,0,0x7E,0x40,0x40,0x40,0x7C,0x40,0x40,0x40,0x40,0x7E,0,0,0};
+static const uint8_t glyph_I_grave[16]    = {0x20,0x10,0,0x3C,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x3C,0,0,0};
+static const uint8_t glyph_I_acute[16]    = {0x08,0x10,0,0x3C,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x3C,0,0,0};
+static const uint8_t glyph_I_circ[16]     = {0x18,0x24,0,0x3C,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x3C,0,0,0};
+static const uint8_t glyph_I_uml[16]      = {0x24,0x24,0,0x3C,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x3C,0,0,0};
+static const uint8_t glyph_N_tilde[16]    = {0x24,0x58,0,0x42,0x62,0x62,0x52,0x52,0x4A,0x4A,0x46,0x46,0x42,0,0,0};
+static const uint8_t glyph_O_grave[16]    = {0x20,0x10,0,0x3C,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+static const uint8_t glyph_O_acute[16]    = {0x08,0x10,0,0x3C,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+static const uint8_t glyph_O_circ[16]     = {0x18,0x24,0,0x3C,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+static const uint8_t glyph_O_tilde[16]    = {0x24,0x58,0,0x3C,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+static const uint8_t glyph_O_uml[16]      = {0x24,0x24,0,0x3C,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+static const uint8_t glyph_O_slash[16]    = {0,0,0x02,0x3C,0x46,0x4A,0x4A,0x52,0x52,0x62,0x62,0x42,0x3C,0x40,0,0};
+static const uint8_t glyph_U_grave[16]    = {0x20,0x10,0,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+static const uint8_t glyph_U_acute[16]    = {0x08,0x10,0,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+static const uint8_t glyph_U_circ[16]     = {0x18,0x24,0,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+static const uint8_t glyph_U_uml[16]      = {0x24,0x24,0,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+
+/* Latin-1 lowercase accented letters (accent rows 2..4, body rows 6..12) */
+static const uint8_t glyph_a_grave[16]    = {0,0,0x20,0x10,0x08,0,0x3C,0x02,0x02,0x3E,0x42,0x42,0x3E,0,0,0};
+static const uint8_t glyph_a_acute[16]    = {0,0,0x08,0x10,0x20,0,0x3C,0x02,0x02,0x3E,0x42,0x42,0x3E,0,0,0};
+static const uint8_t glyph_a_circ[16]     = {0,0,0x18,0x24,0x42,0,0x3C,0x02,0x02,0x3E,0x42,0x42,0x3E,0,0,0};
+static const uint8_t glyph_a_tilde[16]    = {0,0,0,0x24,0x58,0,0x3C,0x02,0x02,0x3E,0x42,0x42,0x3E,0,0,0};
+static const uint8_t glyph_a_uml[16]      = {0,0,0,0x24,0x24,0,0x3C,0x02,0x02,0x3E,0x42,0x42,0x3E,0,0,0};
+static const uint8_t glyph_a_ring[16]     = {0,0,0x18,0x24,0x18,0,0x3C,0x02,0x02,0x3E,0x42,0x42,0x3E,0,0,0};
+static const uint8_t glyph_c_ced[16]      = {0,0,0,0,0,0,0x3C,0x42,0x40,0x40,0x40,0x42,0x3C,0x10,0x08,0x18};
+static const uint8_t glyph_e_grave[16]    = {0,0,0x20,0x10,0x08,0,0x3C,0x42,0x42,0x7E,0x40,0x42,0x3C,0,0,0};
+static const uint8_t glyph_e_acute[16]    = {0,0,0x08,0x10,0x20,0,0x3C,0x42,0x42,0x7E,0x40,0x42,0x3C,0,0,0};
+static const uint8_t glyph_e_circ[16]     = {0,0,0x18,0x24,0x42,0,0x3C,0x42,0x42,0x7E,0x40,0x42,0x3C,0,0,0};
+static const uint8_t glyph_e_uml[16]      = {0,0,0,0x24,0x24,0,0x3C,0x42,0x42,0x7E,0x40,0x42,0x3C,0,0,0};
+static const uint8_t glyph_i_grave[16]    = {0,0,0x20,0x10,0x08,0,0x38,0x18,0x18,0x18,0x18,0x18,0x3C,0,0,0};
+static const uint8_t glyph_i_acute[16]    = {0,0,0x08,0x10,0x20,0,0x38,0x18,0x18,0x18,0x18,0x18,0x3C,0,0,0};
+static const uint8_t glyph_i_circ[16]     = {0,0,0x18,0x24,0x42,0,0x38,0x18,0x18,0x18,0x18,0x18,0x3C,0,0,0};
+static const uint8_t glyph_i_uml[16]      = {0,0,0,0x24,0x24,0,0x38,0x18,0x18,0x18,0x18,0x18,0x3C,0,0,0};
+static const uint8_t glyph_n_tilde[16]    = {0,0,0,0x24,0x58,0,0x7C,0x42,0x42,0x42,0x42,0x42,0x42,0,0,0};
+static const uint8_t glyph_o_grave[16]    = {0,0,0x20,0x10,0x08,0,0x3C,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+static const uint8_t glyph_o_acute[16]    = {0,0,0x08,0x10,0x20,0,0x3C,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+static const uint8_t glyph_o_circ[16]     = {0,0,0x18,0x24,0x42,0,0x3C,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+static const uint8_t glyph_o_tilde[16]    = {0,0,0,0x24,0x58,0,0x3C,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+static const uint8_t glyph_o_uml[16]      = {0,0,0,0x24,0x24,0,0x3C,0x42,0x42,0x42,0x42,0x42,0x3C,0,0,0};
+static const uint8_t glyph_o_slash[16]    = {0,0,0,0,0,0x02,0x3C,0x46,0x4A,0x52,0x62,0x42,0x3C,0x40,0,0};
+static const uint8_t glyph_u_grave[16]    = {0,0,0x20,0x10,0x08,0,0x42,0x42,0x42,0x42,0x42,0x42,0x3E,0,0,0};
+static const uint8_t glyph_u_acute[16]    = {0,0,0x08,0x10,0x20,0,0x42,0x42,0x42,0x42,0x42,0x42,0x3E,0,0,0};
+static const uint8_t glyph_u_circ[16]     = {0,0,0x18,0x24,0x42,0,0x42,0x42,0x42,0x42,0x42,0x42,0x3E,0,0,0};
+static const uint8_t glyph_u_uml[16]      = {0,0,0,0x24,0x24,0,0x42,0x42,0x42,0x42,0x42,0x42,0x3E,0,0,0};
+static const uint8_t glyph_sharp_s[16]    = {0,0,0,0x38,0x44,0x44,0x44,0x58,0x44,0x42,0x42,0x42,0x4C,0x40,0,0};
+
+static const kbit_font_backend_t *g_font_backend = NULL;
+
+void kbit_font_set_backend(const kbit_font_backend_t *backend) {
+    g_font_backend = backend;
+}
+
+const kbit_font_backend_t *kbit_font_get_backend(void) {
+    return g_font_backend;
+}
+
+static inline int backend_glyph_w(const kbit_font_backend_t *b, uint32_t cp, int sc) {
+    if (b && b->glyph_w) {
+        int w = b->glyph_w(b->ud, cp, sc);
+        return w > 0 ? w : 0;
+    }
+    return KBIT_FONT_W * sc;
+}
+
+static inline int backend_line_h(const kbit_font_backend_t *b, int sc) {
+    if (b && b->line_h) {
+        int h = b->line_h(b->ud, sc);
+        return h > 0 ? h : KBIT_FONT_H * sc;
+    }
+    return KBIT_FONT_H * sc;
+}
 
 int kbit_font_clamp_scale(int scale) {
     if (scale < KBIT_FONT_SCALE_MIN) return KBIT_FONT_SCALE_MIN;
@@ -225,26 +336,113 @@ const uint8_t *kbit_font_glyph(uint32_t cp) {
         return kbit_font8x16[cp - 0x20u];
     }
     switch (cp) {
+        /* Currency & punctuation */
+        case 0x00A2u: return glyph_cent;
+        case 0x00A3u: return glyph_pound;
+        case 0x00A5u: return glyph_yen;
+        case 0x00A7u: return glyph_sect;
+        case 0x00ABu: return glyph_laquo;
+        case 0x00B0u: return glyph_deg;
+        case 0x00B1u: return glyph_plusminus;
         case 0x00B7u: return glyph_middot;
+        case 0x00BBu: return glyph_raquo;
+        case 0x00D7u: return glyph_cross;
+        case 0x00F7u: return glyph_div;
+        case 0x2013u: return glyph_endash;
+        case 0x2014u: return glyph_emdash;
+        case 0x2018u: return glyph_lsquote;
+        case 0x2019u: return glyph_rsquote;
+        case 0x201Cu: return glyph_lquote;
+        case 0x201Du: return glyph_rquote;
         case 0x2022u: return glyph_bullet;
         case 0x2026u: return glyph_ellipsis;
-        case 0x2013u:
-        case 0x2014u: return glyph_emdash;
-        case 0x2713u:
-        case 0x2714u: return glyph_check;
-        case 0x2715u:
-        case 0x00D7u: return glyph_cross;
-        case 0x2192u: return glyph_arr_r;
+        case 0x20ACu: return glyph_euro;
+
+        /* Latin-1 uppercase */
+        case 0x00C0u: return glyph_A_grave;
+        case 0x00C1u: return glyph_A_acute;
+        case 0x00C2u: return glyph_A_circ;
+        case 0x00C3u: return glyph_A_tilde;
+        case 0x00C4u: return glyph_A_uml;
+        case 0x00C5u: return glyph_A_ring;
+        case 0x00C7u: return glyph_C_ced;
+        case 0x00C8u: return glyph_E_grave;
+        case 0x00C9u: return glyph_E_acute;
+        case 0x00CAu: return glyph_E_circ;
+        case 0x00CBu: return glyph_E_uml;
+        case 0x00CCu: return glyph_I_grave;
+        case 0x00CDu: return glyph_I_acute;
+        case 0x00CEu: return glyph_I_circ;
+        case 0x00CFu: return glyph_I_uml;
+        case 0x00D1u: return glyph_N_tilde;
+        case 0x00D2u: return glyph_O_grave;
+        case 0x00D3u: return glyph_O_acute;
+        case 0x00D4u: return glyph_O_circ;
+        case 0x00D5u: return glyph_O_tilde;
+        case 0x00D6u: return glyph_O_uml;
+        case 0x00D8u: return glyph_O_slash;
+        case 0x00D9u: return glyph_U_grave;
+        case 0x00DAu: return glyph_U_acute;
+        case 0x00DBu: return glyph_U_circ;
+        case 0x00DCu: return glyph_U_uml;
+
+        /* Latin-1 lowercase */
+        case 0x00DFu: return glyph_sharp_s;
+        case 0x00E0u: return glyph_a_grave;
+        case 0x00E1u: return glyph_a_acute;
+        case 0x00E2u: return glyph_a_circ;
+        case 0x00E3u: return glyph_a_tilde;
+        case 0x00E4u: return glyph_a_uml;
+        case 0x00E5u: return glyph_a_ring;
+        case 0x00E7u: return glyph_c_ced;
+        case 0x00E8u: return glyph_e_grave;
+        case 0x00E9u: return glyph_e_acute;
+        case 0x00EAu: return glyph_e_circ;
+        case 0x00EBu: return glyph_e_uml;
+        case 0x00ECu: return glyph_i_grave;
+        case 0x00EDu: return glyph_i_acute;
+        case 0x00EEu: return glyph_i_circ;
+        case 0x00EFu: return glyph_i_uml;
+        case 0x00F1u: return glyph_n_tilde;
+        case 0x00F2u: return glyph_o_grave;
+        case 0x00F3u: return glyph_o_acute;
+        case 0x00F4u: return glyph_o_circ;
+        case 0x00F5u: return glyph_o_tilde;
+        case 0x00F6u: return glyph_o_uml;
+        case 0x00F8u: return glyph_o_slash;
+        case 0x00F9u: return glyph_u_grave;
+        case 0x00FAu: return glyph_u_acute;
+        case 0x00FBu: return glyph_u_circ;
+        case 0x00FCu: return glyph_u_uml;
+
+        /* UI symbols, arrows, math, checks & stars */
         case 0x2190u: return glyph_arr_l;
         case 0x2191u: return glyph_arr_u;
+        case 0x2192u: return glyph_arr_r;
         case 0x2193u: return glyph_arr_d;
-        case 0x25B8u:
-        case 0x25B6u: return glyph_tri_r;
-        case 0x25BEu:
-        case 0x25BCu: return glyph_tri_d;
-        case 0x25CFu: return glyph_bullet;
+        case 0x2194u: return glyph_arr_lr;
+        case 0x221Eu: return glyph_inf;
+        case 0x2248u: return glyph_approx;
+        case 0x2260u: return glyph_ne;
+        case 0x2264u: return glyph_le;
+        case 0x2265u: return glyph_ge;
         case 0x25A0u:
         case 0x25A1u: return glyph_box;
+        case 0x25B2u: return glyph_tri_u;
+        case 0x25B6u:
+        case 0x25B8u: return glyph_tri_r;
+        case 0x25BCu:
+        case 0x25BEu: return glyph_tri_d;
+        case 0x25C0u:
+        case 0x25C2u: return glyph_tri_l;
+        case 0x25CFu: return glyph_bullet;
+        case 0x2605u: return glyph_star_fill;
+        case 0x2606u: return glyph_star_open;
+        case 0x2713u:
+        case 0x2714u: return glyph_check;
+        case 0x2715u: return glyph_cross;
+        case 0x2717u:
+        case 0x2718u: return glyph_ballot_x;
         default:      return kbit_font8x16['?' - 0x20u];
     }
 }
@@ -307,18 +505,44 @@ int kbit_font_char_count(const char *s) {
 int kbit_font_text_width(const char *s, int scale) {
     if (!s || !*s) return 0;
     int sc = kbit_font_clamp_scale(scale);
-    int n = kbit_font_char_count(s);
-    int adv = KBIT_FONT_W * sc;
-    if (n > INT_MAX / adv) return INT_MAX;
-    return n * adv;
+    const kbit_font_backend_t *b = g_font_backend;
+    if (!b || !b->glyph_w) {
+        int n = kbit_font_char_count(s);
+        int adv = KBIT_FONT_W * sc;
+        if (n > INT_MAX / adv) return INT_MAX;
+        return n * adv;
+    }
+    int total = 0;
+    const char *p = s;
+    uint32_t cp;
+    while ((cp = kbit_utf8_next(&p)) != 0) {
+        int w = backend_glyph_w(b, cp, sc);
+        if (total > INT_MAX - w) return INT_MAX;
+        total += w;
+    }
+    return total;
 }
 
 int kbit_font_x_for_byte(const char *s, int byte_pos, int scale) {
     if (!s || byte_pos <= 0) return 0;
     int sc = kbit_font_clamp_scale(scale);
-    int adv = KBIT_FONT_W * sc;
+    const kbit_font_backend_t *b = g_font_backend;
     int x = 0;
     const char *p = s;
+    if (!b || !b->glyph_w) {
+        int adv = KBIT_FONT_W * sc;
+        while (*p) {
+            if ((int)(p - s) >= byte_pos) break;
+            const char *next = p;
+            uint32_t cp = kbit_utf8_next(&next);
+            if (cp == 0) break;
+            if ((int)(next - s) > byte_pos) break;
+            p = next;
+            if (x > INT_MAX - adv) return INT_MAX;
+            x += adv;
+        }
+        return x;
+    }
     while (*p) {
         if ((int)(p - s) >= byte_pos) break;
         const char *next = p;
@@ -326,8 +550,9 @@ int kbit_font_x_for_byte(const char *s, int byte_pos, int scale) {
         if (cp == 0) break;
         if ((int)(next - s) > byte_pos) break;
         p = next;
-        if (x > INT_MAX - adv) return INT_MAX;
-        x += adv;
+        int w = backend_glyph_w(b, cp, sc);
+        if (x > INT_MAX - w) return INT_MAX;
+        x += w;
     }
     return x;
 }
@@ -335,20 +560,37 @@ int kbit_font_x_for_byte(const char *s, int byte_pos, int scale) {
 int kbit_font_byte_for_x(const char *s, int target_x, int scale) {
     if (!s || target_x <= 0) return 0;
     int sc = kbit_font_clamp_scale(scale);
-    int adv = KBIT_FONT_W * sc;
+    const kbit_font_backend_t *b = g_font_backend;
     int x = 0;
     const char *p = s;
+    if (!b || !b->glyph_w) {
+        int adv = KBIT_FONT_W * sc;
+        while (*p) {
+            const char *cur = p;
+            uint32_t cp = kbit_utf8_next(&p);
+            if (cp == 0) break;
+            if (target_x < x + adv / 2) {
+                return (int)(cur - s);
+            }
+            if (x > INT_MAX - adv) {
+                return (int)(p - s);
+            }
+            x += adv;
+        }
+        return (int)(p - s);
+    }
     while (*p) {
         const char *cur = p;
         uint32_t cp = kbit_utf8_next(&p);
         if (cp == 0) break;
-        if (target_x < x + adv / 2) {
+        int w = backend_glyph_w(b, cp, sc);
+        if (target_x < x + w / 2) {
             return (int)(cur - s);
         }
-        if (x > INT_MAX - adv) {
+        if (x > INT_MAX - w) {
             return (int)(p - s);
         }
-        x += adv;
+        x += w;
     }
     return (int)(p - s);
 }
@@ -413,8 +655,10 @@ bool kbit_font_wrap_next(const char *s, size_t len, int max_w, int scale,
     }
 
     int sc = kbit_font_clamp_scale(scale);
+    const kbit_font_backend_t *b = g_font_backend;
+    bool custom_w = (b && b->glyph_w);
     int adv = KBIT_FONT_W * sc;
-    int max_chars = (max_w > 0) ? (max_w / adv) : 0;
+    int max_chars = (!custom_w && max_w > 0) ? (max_w / adv) : 0;
 
     size_t pos = start;
     size_t last_break_end = start;
@@ -422,6 +666,7 @@ bool kbit_font_wrap_next(const char *s, size_t len, int max_w, int scale,
     bool has_break = false;
     bool in_space = false;
     int col = 0;
+    int line_w = 0;
 
     while (pos < len) {
         size_t cur = pos;
@@ -436,30 +681,59 @@ bool kbit_font_wrap_next(const char *s, size_t len, int max_w, int scale,
             return true;
         }
 
-        if (max_w > 0 && col >= max_chars) {
-            if (max_chars <= 0) {
-                /* Ensure strict forward progress even when max_w < glyph width. */
-                *line_len_out = next - start;
-                *offset_io = next;
-                return true;
-            }
-            if (cp == ' ' || cp == '\t') {
-                size_t skip = next;
-                while (skip < len && (s[skip] == ' ' || s[skip] == '\t')) skip++;
-                if (skip < len && s[skip] == '\n') skip++;
+        if (!custom_w) {
+            if (max_w > 0 && col >= max_chars) {
+                if (max_chars <= 0) {
+                    /* Ensure strict forward progress even when max_w < glyph width. */
+                    *line_len_out = next - start;
+                    *offset_io = next;
+                    return true;
+                }
+                if (cp == ' ' || cp == '\t') {
+                    size_t skip = next;
+                    while (skip < len && (s[skip] == ' ' || s[skip] == '\t')) skip++;
+                    if (skip < len && s[skip] == '\n') skip++;
+                    *line_len_out = cur - start;
+                    *offset_io = skip;
+                    return true;
+                }
+                if (has_break && last_break_end > start) {
+                    *line_len_out = last_break_end - start;
+                    *offset_io = last_break_next;
+                    return true;
+                }
+                /* Unbreakable token (e.g. URL/path): break at character boundary. */
                 *line_len_out = cur - start;
-                *offset_io = skip;
+                *offset_io = cur;
                 return true;
             }
-            if (has_break && last_break_end > start) {
-                *line_len_out = last_break_end - start;
-                *offset_io = last_break_next;
+        } else {
+            int gw = backend_glyph_w(b, cp, sc);
+            if (max_w > 0 && gw > max_w - line_w) {
+                if (col == 0) {
+                    *line_len_out = next - start;
+                    *offset_io = next;
+                    return true;
+                }
+                if (cp == ' ' || cp == '\t') {
+                    size_t skip = next;
+                    while (skip < len && (s[skip] == ' ' || s[skip] == '\t')) skip++;
+                    if (skip < len && s[skip] == '\n') skip++;
+                    *line_len_out = cur - start;
+                    *offset_io = skip;
+                    return true;
+                }
+                if (has_break && last_break_end > start) {
+                    *line_len_out = last_break_end - start;
+                    *offset_io = last_break_next;
+                    return true;
+                }
+                *line_len_out = cur - start;
+                *offset_io = cur;
                 return true;
             }
-            /* Unbreakable token (e.g. URL/path): break at character boundary. */
-            *line_len_out = cur - start;
-            *offset_io = cur;
-            return true;
+            if (line_w <= INT_MAX - gw) line_w += gw;
+            else line_w = INT_MAX;
         }
 
         if (cp == ' ' || cp == '\t') {
@@ -484,27 +758,32 @@ bool kbit_font_wrap_next(const char *s, size_t len, int max_w, int scale,
     return true;
 }
 
-void kbit_font_draw_glyph(uint32_t *buf, int bw, int bh, int stride,
-                          int x, int y, uint32_t cp, uint32_t fg, int scale) {
+static void draw_builtin_glyph_styled(uint32_t *buf, int bw, int bh, int stride,
+                                      int x, int y, uint32_t cp, uint32_t fg,
+                                      int sc, uint32_t style) {
     if (!buf || bw <= 0 || bh <= 0 || stride <= 0) return;
-    int sc = kbit_font_clamp_scale(scale);
     const uint8_t *g = kbit_font_glyph(cp);
     uint32_t px = 0xFF000000u | (fg & 0x00FFFFFFu);
+    bool bold = (style & KBIT_TEXT_BOLD) != 0;
+    bool italic = (style & KBIT_TEXT_ITALIC) != 0;
+    int bold_dx = bold ? (sc > 1 ? sc / 2 : 1) : 0;
 
     for (int row = 0; row < KBIT_FONT_H; row++) {
         uint8_t bits = g[row];
         if (!bits) continue;
-        int py0 = y + row * sc;
-        if (py0 + sc <= 0 || py0 >= bh) continue;
-        int py_start = py0 < 0 ? 0 : py0;
-        int py_end = py0 + sc > bh ? bh : py0 + sc;
+        int64_t py0_64 = (int64_t)y + (int64_t)row * sc;
+        if (py0_64 + sc <= 0 || py0_64 >= bh) continue;
+        int py_start = py0_64 < 0 ? 0 : (int)py0_64;
+        int py_end = py0_64 + sc > bh ? bh : (int)(py0_64 + sc);
+        int shear = italic ? ((row < 5 ? 2 : (row < 10 ? 1 : 0)) * sc) : 0;
 
         for (int col = 0; col < KBIT_FONT_W; col++) {
             if (!(bits & (0x80u >> col))) continue;
-            int px0 = x + col * sc;
-            if (px0 + sc <= 0 || px0 >= bw) continue;
-            int px_start = px0 < 0 ? 0 : px0;
-            int px_end = px0 + sc > bw ? bw : px0 + sc;
+            int64_t px0_64 = (int64_t)x + (int64_t)col * sc + shear;
+            int64_t px1_64 = px0_64 + sc + bold_dx;
+            if (px1_64 <= 0 || px0_64 >= bw) continue;
+            int px_start = px0_64 < 0 ? 0 : (int)px0_64;
+            int px_end = px1_64 > bw ? bw : (int)px1_64;
             for (int py = py_start; py < py_end; py++) {
                 uint32_t *dst = buf + (size_t)py * (size_t)stride;
                 for (int px_i = px_start; px_i < px_end; px_i++) {
@@ -515,22 +794,132 @@ void kbit_font_draw_glyph(uint32_t *buf, int bw, int bh, int stride,
     }
 }
 
+static void fill_solid_clipped(uint32_t *buf, int bw, int bh, int stride,
+                               int64_t x0, int64_t y0, int64_t x1, int64_t y1,
+                               uint32_t fg) {
+    if (!buf || bw <= 0 || bh <= 0 || stride <= 0) return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > bw) x1 = bw;
+    if (y1 > bh) y1 = bh;
+    if (x1 <= x0 || y1 <= y0) return;
+    uint32_t px = 0xFF000000u | (fg & 0x00FFFFFFu);
+    for (int py = (int)y0; py < (int)y1; py++) {
+        uint32_t *dst = buf + (size_t)py * (size_t)stride;
+        for (int px_i = (int)x0; px_i < (int)x1; px_i++) {
+            dst[px_i] = px;
+        }
+    }
+}
+
+void kbit_font_draw_glyph(uint32_t *buf, int bw, int bh, int stride,
+                          int x, int y, uint32_t cp, uint32_t fg, int scale) {
+    int sc = kbit_font_clamp_scale(scale);
+    const kbit_font_backend_t *b = g_font_backend;
+    if (b && b->draw_glyph) {
+        if (!buf || bw <= 0 || bh <= 0 || stride <= 0) return;
+        b->draw_glyph(b->ud, buf, bw, bh, stride, x, y, cp, fg, sc, KBIT_TEXT_NORMAL);
+        return;
+    }
+    draw_builtin_glyph_styled(buf, bw, bh, stride, x, y, cp, fg, sc, KBIT_TEXT_NORMAL);
+}
+
 int kbit_font_draw_text(uint32_t *buf, int bw, int bh, int stride,
                         int x, int y, const char *s, uint32_t fg, int scale) {
     if (!s) return x;
     int sc = kbit_font_clamp_scale(scale);
-    int adv = KBIT_FONT_W * sc;
+    const kbit_font_backend_t *b = g_font_backend;
+    int cx = x;
+    const char *p = s;
+    uint32_t cp;
+    if (!b) {
+        int adv = KBIT_FONT_W * sc;
+        while ((cp = kbit_utf8_next(&p)) != 0) {
+            if (cp == '\n' || cp == '\r') continue;
+            if (cp == '\t') cp = ' ';
+            if (cx < bw && (int64_t)cx + adv > 0) {
+                draw_builtin_glyph_styled(buf, bw, bh, stride, cx, y, cp, fg, sc, KBIT_TEXT_NORMAL);
+            }
+            if (cx > INT_MAX - adv) break;
+            cx += adv;
+        }
+        return cx;
+    }
+    while ((cp = kbit_utf8_next(&p)) != 0) {
+        if (cp == '\n' || cp == '\r') continue;
+        if (cp == '\t') cp = ' ';
+        int adv = backend_glyph_w(b, cp, sc);
+        if (cx < bw && (int64_t)cx + adv > 0) {
+            if (b->draw_glyph) {
+                if (buf && bw > 0 && bh > 0 && stride > 0) {
+                    b->draw_glyph(b->ud, buf, bw, bh, stride, cx, y, cp, fg, sc, KBIT_TEXT_NORMAL);
+                }
+            } else {
+                draw_builtin_glyph_styled(buf, bw, bh, stride, cx, y, cp, fg, sc, KBIT_TEXT_NORMAL);
+            }
+        }
+        if (cx > INT_MAX - adv) break;
+        cx += adv;
+    }
+    return cx;
+}
+
+int kbit_font_draw_text_styled(uint32_t *buf, int bw, int bh, int stride,
+                               int x, int y, const char *s, uint32_t fg,
+                               int scale, uint32_t style) {
+    if (!s) return x;
+    if (style == KBIT_TEXT_NORMAL) {
+        return kbit_font_draw_text(buf, bw, bh, stride, x, y, s, fg, scale);
+    }
+    int sc = kbit_font_clamp_scale(scale);
+    const kbit_font_backend_t *b = g_font_backend;
+    if (b && b->draw_glyph) {
+        int cx = x;
+        const char *p = s;
+        uint32_t cp;
+        while ((cp = kbit_utf8_next(&p)) != 0) {
+            if (cp == '\n' || cp == '\r') continue;
+            if (cp == '\t') cp = ' ';
+            int adv = backend_glyph_w(b, cp, sc);
+            if (cx < bw && (int64_t)cx + adv > 0 &&
+                buf && bw > 0 && bh > 0 && stride > 0) {
+                b->draw_glyph(b->ud, buf, bw, bh, stride, cx, y, cp, fg, sc, style);
+            }
+            if (cx > INT_MAX - adv) break;
+            cx += adv;
+        }
+        return cx;
+    }
+
+    int bold_pad = (style & KBIT_TEXT_BOLD) ? (sc > 1 ? sc / 2 : 1) : 0;
+    int italic_pad = (style & KBIT_TEXT_ITALIC) ? (2 * sc) : 0;
     int cx = x;
     const char *p = s;
     uint32_t cp;
     while ((cp = kbit_utf8_next(&p)) != 0) {
         if (cp == '\n' || cp == '\r') continue;
         if (cp == '\t') cp = ' ';
-        if (cx < bw && cx + adv > 0) {
-            kbit_font_draw_glyph(buf, bw, bh, stride, cx, y, cp, fg, sc);
+        int adv = b ? backend_glyph_w(b, cp, sc) : (KBIT_FONT_W * sc);
+        if (cx < bw && (int64_t)cx + adv + bold_pad + italic_pad > 0) {
+            draw_builtin_glyph_styled(buf, bw, bh, stride, cx, y, cp, fg, sc, style);
         }
         if (cx > INT_MAX - adv) break;
         cx += adv;
+    }
+
+    if (buf && bw > 0 && bh > 0 && stride > 0 && cx > x) {
+        int line_h = b ? backend_line_h(b, sc) : (KBIT_FONT_H * sc);
+        if (style & KBIT_TEXT_UNDERLINE) {
+            int64_t uy = (line_h >= 2 * sc) ? ((int64_t)y + line_h - 2 * sc)
+                                            : ((int64_t)y + line_h - 1);
+            fill_solid_clipped(buf, bw, bh, stride,
+                               (int64_t)x, uy, (int64_t)cx, uy + sc, fg);
+        }
+        if (style & KBIT_TEXT_STRIKE) {
+            int64_t sy = (int64_t)y + line_h / 2;
+            fill_solid_clipped(buf, bw, bh, stride,
+                               (int64_t)x, sy, (int64_t)cx, sy + sc, fg);
+        }
     }
     return cx;
 }
@@ -540,33 +929,83 @@ int kbit_font_draw_text_clipped(uint32_t *buf, int bw, int bh, int stride,
                                 uint32_t fg, int scale) {
     if (!s || max_w <= 0) return x;
     int sc = kbit_font_clamp_scale(scale);
-    int adv = KBIT_FONT_W * sc;
-    int max_chars = max_w / adv;
-    if (max_chars <= 0) return x;
+    const kbit_font_backend_t *b = g_font_backend;
 
-    int total = kbit_font_char_count(s);
-    if (total <= max_chars) {
+    if (!b || !b->glyph_w) {
+        int adv = KBIT_FONT_W * sc;
+        int max_chars = max_w / adv;
+        if (max_chars <= 0) return x;
+
+        int total = kbit_font_char_count(s);
+        if (total <= max_chars) {
+            return kbit_font_draw_text(buf, bw, bh, stride, x, y, s, fg, sc);
+        }
+
+        int show = max_chars > 3 ? (max_chars - 3) : 0;
+        int cx = x;
+        const char *p = s;
+        for (int i = 0; i < show; i++) {
+            uint32_t cp = kbit_utf8_next(&p);
+            if (!cp) break;
+            if (cp == '\n' || cp == '\r' || cp == '\t') cp = ' ';
+            if (cx < bw && (int64_t)cx + adv > 0) {
+                kbit_font_draw_glyph(buf, bw, bh, stride, cx, y, cp, fg, sc);
+            }
+            cx += adv;
+        }
+        int dots = max_chars > 3 ? 3 : max_chars;
+        for (int i = 0; i < dots; i++) {
+            if (cx < bw && (int64_t)cx + adv > 0) {
+                kbit_font_draw_glyph(buf, bw, bh, stride, cx, y, '.', fg, sc);
+            }
+            cx += adv;
+        }
+        return cx;
+    }
+
+    int total_w = kbit_font_text_width(s, sc);
+    if (total_w <= max_w) {
         return kbit_font_draw_text(buf, bw, bh, stride, x, y, s, fg, sc);
     }
 
-    int show = max_chars > 3 ? (max_chars - 3) : 0;
+    int dot_w = backend_glyph_w(b, '.', sc);
+    int ell_w = (dot_w > INT_MAX / 3) ? INT_MAX : (dot_w * 3);
     int cx = x;
+    int used = 0;
+
+    if (ell_w > max_w) {
+        for (int i = 0; i < 3; i++) {
+            if (dot_w > max_w - used) break;
+            if (cx < bw && (int64_t)cx + dot_w > 0) {
+                kbit_font_draw_glyph(buf, bw, bh, stride, cx, y, '.', fg, sc);
+            }
+            used += dot_w;
+            if (cx > INT_MAX - dot_w) break;
+            cx += dot_w;
+        }
+        return cx;
+    }
+
+    int limit = max_w - ell_w;
     const char *p = s;
-    for (int i = 0; i < show; i++) {
-        uint32_t cp = kbit_utf8_next(&p);
-        if (!cp) break;
+    uint32_t cp;
+    while ((cp = kbit_utf8_next(&p)) != 0) {
         if (cp == '\n' || cp == '\r' || cp == '\t') cp = ' ';
-        if (cx < bw && cx + adv > 0) {
+        int gw = backend_glyph_w(b, cp, sc);
+        if (gw > limit - used) break;
+        if (cx < bw && (int64_t)cx + gw > 0) {
             kbit_font_draw_glyph(buf, bw, bh, stride, cx, y, cp, fg, sc);
         }
-        cx += adv;
+        used += gw;
+        if (cx > INT_MAX - gw) break;
+        cx += gw;
     }
-    int dots = max_chars > 3 ? 3 : max_chars;
-    for (int i = 0; i < dots; i++) {
-        if (cx < bw && cx + adv > 0) {
+    for (int i = 0; i < 3; i++) {
+        if (cx < bw && (int64_t)cx + dot_w > 0) {
             kbit_font_draw_glyph(buf, bw, bh, stride, cx, y, '.', fg, sc);
         }
-        cx += adv;
+        if (cx > INT_MAX - dot_w) break;
+        cx += dot_w;
     }
     return cx;
 }
