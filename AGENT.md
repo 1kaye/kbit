@@ -12,9 +12,9 @@
 4. **Modular UI & dead-code stripping**: UI lives in focused units (`src/kbit_ui_core.c`, `kbit_ui_layout.c`, `kbit_ui_widgets.c`, `kbit_ui_text.c`, `kbit_ui_scroll.c`, `kbit_ui_overlay.c` + private `kbit_ui_internal.h`). `libkbit.a` is compiled with `-ffunction-sections -fdata-sections`; always link apps with `-Wl,--gc-sections` so unused UI slices and system modules (`kbit_proc`, `kbit_picker`, `kbit_ipc`, `kbit_toml`, `kbit_test`) cost **0 bytes**.
 5. **Headless unit tests never link Wayland**: `kbit_ui_*.c`, `kbit_draw.c`, `kbit_font.c`, `kbit_test.c`, `kbit_toml.c`, `kbit_ipc.c`, `kbit_proc.c`, and `kbit_picker.c` have **zero Wayland headers**.
 
-**v0.3 Verified Footprint & Tests (`d3a773c`)**:
-- `make test` & `make test-asan`: **16/16 unit tests**, **9/9 property suites** (`0 [XFAIL]`).
-- Sizes: `libkbit.a` **516K** | `examples/counter` **142K** | `examples/demo` **253K** (zero extra dynamic deps beyond `wayland-cursor`, `wayland-client`, `libm`, `xkbcommon`, `libc`).
+**v0.4 Verified Footprint & Tests (`a1edcf1`)**:
+- `make test` & `make test-asan`: **27/27 unit tests**, **11/11 property suites** (`0 [XFAIL]`).
+- Sizes: `libkbit.a` **695K** | `examples/counter` **163K** | `examples/demo` **352K** (BSS scratch is lazy zero-pages, untouched unless popover/text_area/undo is used; zero extra dynamic deps beyond `wayland-cursor`, `wayland-client`, `libm`, `xkbcommon`, `libc`, `libffi`).
 
 ---
 
@@ -104,13 +104,19 @@ int main(void) {
 
 ## 3. API Cheat Sheet (`#include "kbit.h"`)
 
-### Font, Draw & Input Helpers (v0.3)
+### Font, Draw, Animation & Input Helpers (v0.3 / v0.4)
+- **Font backend & styled text**: `kbit_font_backend_t` (`kbit_font_set_backend`, `kbit_font_get_backend`), `KBIT_TEXT_{NORMAL,BOLD,ITALIC,UNDERLINE,STRIKE}`, `kbit_font_draw_text_styled(buf, bw, bh, stride, x, y, s, fg, scale, style)`, `kbit_draw_text_styled(c, x, y, s, rgb, style)`, `kbit_draw_text_styled_clipped(c, x, y, max_w, s, rgb, style)`, and expanded UTF-8 glyphs.
+- **Image blitting**: `kbit_img_fmt_t` (`KBIT_IMG_XRGB8888`, `KBIT_IMG_ARGB8888`, `KBIT_IMG_RGBA8888`), `kbit_image_t`, `kbit_draw_image(c, x, y, img, alpha)`, `kbit_draw_image_scaled(c, dst, img, bilinear, alpha)` (nearest & fixed-point bilinear with alpha).
 - **Font measurement & wrapping**: `kbit_font_x_for_byte(s, byte_pos, scale)`, `kbit_font_byte_for_x(s, target_x, scale)`, `kbit_font_wrap_next(s, len, max_w, scale, &offset_io, &line_len_out)`
 - **Draw primitives**: `kbit_draw_text_selected(c, x, y, s, sel_start, sel_end, fg, sel_bg, sel_fg)`, `kbit_draw_scrollbar_h(c, track, total_px, view_px, scroll_px, trk, thm)`, `kbit_draw_focus_ring(c, rect, color)`
-- **Pointer, keyboard & selection**:
+- **Animations (0% idle CPU)**: `kbit_anim_t`, `kbit_ease_t` (`KBIT_EASE_{LINEAR,OUT_QUAD,IN_OUT_QUAD,OUT_CUBIC}`), `kbit_anim_set(a, val)`, `kbit_anim_step(ui, a, target, duration_ms, ease)`, `kbit_ui_next_timer_ms(ui)`.
+- **Overflow diagnostics**: `kbit_ui_overflowed(ui)`, `kbit_ui_overflow_count(ui)` (also checked automatically by `kbit_test_lint`).
+- **Pointer, keyboard, DnD, file drop & IME**:
   - `kbit_ui_mouse_move(ui, x, y)` returns `bool` (dirty hint — skip `kbit_loop_mark_dirty` when `false` to save redraws).
   - Timestamped & 2D axis callbacks: `on_pointer_button_time` -> `kbit_ui_mouse_button_time(..., time_ms)` (enables double/triple click); `on_scroll_xy` -> `kbit_ui_scroll_xy(ui, dx, dy)`.
   - Queries & helpers: `kbit_ui_mouse_down/pressed/released(ui, btn)` (multi-button bitmasks), `kbit_ui_click_count(ui)`, `kbit_ui_drag_dx/dy(ui)`, `kbit_ui_shortcut(ui, keysym, mods)`, `kbit_ui_set_time(ui, now_ms)`, `kbit_ui_set_primary_cb(ui, read_cb, write_cb, user)` (auto-wired to `kbit_wl_primary_read`/`write` by `kbit_loop_set_ui`).
+  - Internal DnD & external file drops: `kbit_dnd_source(ui, id, r, type, data, size, label)`, `kbit_dnd_target(ui, id, r, accept_type, &data, &size, &hovered)` (ghost drawn deferred), `kbit_ui_drop_files(ui, x, y, uri_or_paths)`, `kbit_ui_take_drop(ui, r, out, cap)`.
+  - IME bridge: `kbit_ui_ime_preedit(ui, utf8, c0, c1)`, `kbit_ui_ime_commit(ui, utf8)` (preedit underline & commit inside text inputs and text areas).
   - Cursor shapes (`kbit_cursor_t`): includes `KBIT_CURSOR_GRAB`, `KBIT_CURSOR_COL_RESIZE`, `KBIT_CURSOR_ROW_RESIZE`, `KBIT_CURSOR_CROSSHAIR`, `KBIT_CURSOR_NOT_ALLOWED`.
 
 ### Layout Containers (`w <= 0` or `h <= 0` fills remaining parent space)
@@ -132,6 +138,7 @@ int main(void) {
 ### Widgets (Every widget takes a stable string `id` for focus, testing & linting)
 - `kbit_label(ui, id, text, color_rgb)` (`0` uses `theme.text_pri`), `kbit_label_centered(ui, id, text, color_rgb)`, `kbit_label_selectable(ui, id, text, color_rgb)` (drag-select + primary/clipboard copy)
 - `kbit_text_view(ui, id, text, h_px, &scroll_px)` (wrapped, scrollable, selectable multi-line read-only viewer)
+- `kbit_text_area(ui, id, buf, cap, h_px, &scroll_px, &opts)` -> `bool edited` (`kbit_text_area_opts_t`: `placeholder`, `read_only`, `auto_focus`, `word_wrap`; persistent per-widget state slots, zero-malloc Undo/Redo ring `Ctrl+Z`/`Ctrl+Shift+Z`/`Ctrl+Y`, IME preedit underline & commit)
 - `kbit_badge(ui, id, text, fg, bg, bdr, clickable)` -> `bool clicked`
 - `kbit_button(ui, id, label, KBIT_BTN_NORMAL|PRIMARY|ACTIVE|DANGER|DISABLED|GHOST)` -> `bool clicked`
 - `kbit_toggle(ui, id, label, &bool_val)` -> `bool changed`
@@ -150,7 +157,8 @@ int main(void) {
 - `kbit_progress(ui, id, frac_0_to_1, height_log, fill_rgb, label_or_null)`
 - `kbit_text_input(ui, id, buf, cap, placeholder, width_log, &submitted)` -> `bool edited`
 - `kbit_text_input_ex(ui, id, buf, cap, width_log, &opts)` -> `bool edited` (`kbit_text_input_opts_t`: `placeholder`, `prefix`, `locked_suffix`, `select_all_on_focus`, `password`, `read_only`, `auto_focus`, `out_submitted`)
-  - Built-in editing: click/drag-to-select, `Return`/`KP_Enter` submit, `Esc` blur, `Left`/`Right`/`Home`/`End`, `Ctrl+Left`/`Ctrl+Right` word jump, `Ctrl+W` delete word, `Ctrl+U` clear, `Ctrl+A` select all, `Ctrl+C`/`Ctrl+V` clipboard + primary selection (auto-wired by `kbit_loop_set_ui`, or mockable via `kbit_ui_set_clipboard` / `kbit_ui_set_primary_cb`).
+  - Built-in editing: click/drag-to-select, `Return`/`KP_Enter` submit, `Esc` blur, `Left`/`Right`/`Home`/`End`, `Ctrl+Left`/`Ctrl+Right` word jump, `Ctrl+W` delete word, `Ctrl+U` clear, `Ctrl+A` select all, `Ctrl+Z`/`Ctrl+Shift+Z`/`Ctrl+Y` zero-malloc Undo/Redo ring, persistent per-widget state slots, IME preedit underline & commit, `Ctrl+C`/`Ctrl+V` clipboard + primary selection (auto-wired by `kbit_loop_set_ui`, or mockable via `kbit_ui_set_clipboard` / `kbit_ui_set_primary_cb`).
+- Generic 2D scroll container: `kbit_scroll_area_begin(ui, id, &sa, w_px, h_px, content_w, content_h)` / `kbit_scroll_area_end(ui, &sa)` (`content_h <= 0` enables auto-height).
 - Virtualized scroll list (`O(visible)`, `int64_t` overflow-safe, draggable scrollbar thumb + track click + fractional wheel, `Tab`-focusable with Up/Down/PgUp/PgDn/Home/End) + `kbit_scroll_section(ui, title)`:
   ```c
   kbit_scroll_list_begin(ui, "list", &st, total_count, 28, 0);
@@ -177,7 +185,8 @@ int main(void) {
       kbit_table_end(ui, &tb);
   }
   ```
-- Overlays (non-modal overlays + modal dialog on `layer = 1`, zero false-positive overlap lint):
+  - Optional horizontal scroll & keyboard navigation: `kbit_table_set_scroll_x(&tb, &scroll_x)` (safe before or after `kbit_table_begin`), `kbit_table_nav(ui, &tb, row_count, row_h_px, &sel_row, &activated)`.
+- Overlays (nested stack `KBIT_UI_OVERLAY_STACK_MAX = 4`, `layer = 1`, zero false-positive overlap lint; deferred top-layer draw order in `kbit_ui_end`: **popover -> context_menu -> dropdown -> tooltip -> dnd ghost -> toast**):
   - `kbit_modal_begin(ui, id, title, w_log, h_log)` / `kbit_modal_end(ui)` (dims backdrop, isolates background pointer/key input)
   - `kbit_popover_begin(ui, id, anchor_rect, w_log, h_log, &open)` / `kbit_popover_end(ui)`
   - `kbit_context_menu_begin(ui, id, &open, &ax, &ay, w_log)` -> `kbit_context_menu_item(ui, label, shortcut, disabled)` / `kbit_context_menu_sep(ui)` -> `kbit_context_menu_end(ui)`
@@ -192,7 +201,9 @@ int main(void) {
 - **IPC (`kbit_ipc_*`)**: `socket_path`, `server_init` (mode `0600`), `server_accept`, `server_read_client` (non-blocking line reassembly), `send_line`, `server_close`.
 - **TOML & Config (`kbit_toml_*`)**: `parse_str`, `parse_file` (streaming `fread`, works on `<(...)`), `bootstrap` (`fopen(..., "wx")`), `escape`, `kbit_config_path(app, file, out, cap)`, `kbit_expand_tilde`, `kbit_mkdir_p`, `kbit_parse_{bool,int,double,hex_rgb,hex_byte}`.
 - **Wayland Backend (`kbit_wl_*`)**:
-  - Mode 1: standard 2-slot `XRGB8888` memfd SHM canvas (`kbit_wl_begin_frame` / `kbit_wl_end_frame`), clipboard & primary selection read/write (`kbit_wl_clipboard_{read,write}`, `kbit_wl_primary_{read,write}`), DnD, fractional scaling, `cursor-shape-v1` (13 shapes incl. grab/col-resize/row-resize/crosshair/not-allowed), SSD + CSD fallback.
+  - Mode 1: standard 2-slot `XRGB8888` memfd SHM canvas (`kbit_wl_begin_frame` / `kbit_wl_end_frame`), min/max size hints (`kbit_wl_set_min_size`, `kbit_wl_set_max_size`), clipboard & primary selection read/write (`kbit_wl_clipboard_{read,write}`, `kbit_wl_primary_{read,write}`), DnD, fractional scaling, `cursor-shape-v1` (13 shapes incl. grab/col-resize/row-resize/crosshair/not-allowed), SSD + CSD fallback.
+  - IME (`zwp_text_input_v3`): callbacks `on_text_commit`, `on_text_preedit` + `kbit_wl_text_input_enable(wl, enable, x, y, w, h)`.
+  - Native `xdg_popup` helpers: `kbit_wl_popup_create(wl, ax, ay, aw, ah, w, h)`, `kbit_wl_popup_pixels(p, &w, &h, &stride_px, &ui_scale)`, `kbit_wl_popup_present(p)`, `kbit_wl_popup_resize(p, w, h)`, `kbit_wl_popup_destroy(p)`.
   - Mode 2: zero-CPU-rasterize subsurface + viewporter + lazy `ARGB8888` overlays + `xdg-foreign` (`kbit_wl_sub_set_bg`, `kbit_wl_sub_present`, `kbit_wl_sub_begin_overlay`, `kbit_wl_sub_commit_overlay`, `kbit_wl_sub_hide_overlay`, `kbit_wl_sub_begin_cpu`, `kbit_wl_sub_end_cpu`, `kbit_wl_export_toplevel`).
   - Note: `wlr-layer-shell` is currently not bundled (deferred to keep protocol footprint strictly freedesktop `wayland-protocols`).
 
@@ -230,7 +241,7 @@ kbit_png_write("/tmp/screen.png", t.px, t.w, t.h, t.w);
 kbit_test_free(&t);
 ```
 
-Additional headless helpers (v0.3): `kbit_test_move`, `kbit_test_mouse_down`, `kbit_test_mouse_up`, `kbit_test_rclick`, `kbit_test_rclick_xy`, `kbit_test_mclick_xy`, `kbit_test_dblclick`, `kbit_test_dblclick_xy`, `kbit_test_tripleclick_xy`, `kbit_test_hscroll`, `kbit_test_advance_ms` (for tooltip/multi-click timers).
+Additional headless helpers (v0.3 / v0.4): `kbit_test_move`, `kbit_test_mouse_down`, `kbit_test_mouse_up`, `kbit_test_rclick`, `kbit_test_rclick_xy`, `kbit_test_mclick_xy`, `kbit_test_dblclick`, `kbit_test_dblclick_xy`, `kbit_test_tripleclick_xy`, `kbit_test_hscroll`, `kbit_test_advance_ms` (for tooltip/multi-click/anim timers), `kbit_test_drop_files`, `kbit_test_ime_preedit`, `kbit_test_ime_commit`. `kbit_test_lint` also flags `KBIT_UI_MAX_NODES` overflow (`id_a = "node_overflow"`).
 
 ### Live Runtime Inspection (`KBIT_INSPECT=1`)
 Run any `kbit` app with `KBIT_INSPECT=1 ./my-app` to expose `$XDG_RUNTIME_DIR/kbit-inspect-<pid>.sock` (mode `0600`; **zero overhead when unset**). Send one-line commands via `nc -U` or `socat`:
