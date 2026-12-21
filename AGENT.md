@@ -1,10 +1,31 @@
 # AGENT.md — `kbit` Single-Read Guide for AI Agents
 
-`kbit` is a pure-C11, single-threaded (`Threads=1`, zero `-pthread`), ultra-low-RAM (~5–15 MB RSS) native Wayland UI micro-framework with built-in headless testing, automatic layout linting, and zero-dependency PNG snapshots.
+`kbit` (`v0.5.0`) is a pure-C11, single-threaded (`Threads=1`, zero `-pthread`), ultra-low-RAM (~5–15 MB RSS) native Wayland UI micro-framework with built-in headless testing, automatic layout linting, formal invariants, and zero-dependency PNG snapshots.
+
+---
+
+## 0. Agent Self-Discovery & Recognition
+
+Run `kbit-info` (installed to `/usr/local/bin/kbit-info`, or `./tools/kbit-info.sh` in a checkout) before editing or building any `kbit` project:
+
+```bash
+kbit-info --detect .       # Detect kbit role, link mode, window mode, version & doc paths (exit 0/1)
+kbit-info --json           # Machine-readable RFC 8259 manifest (limits, 34 widget kinds, paths, constraints)
+kbit-info --api            # Print Section 3+ API cheat sheet, testing & KBIT_INSPECT guide (--doc for full doc)
+kbit-info --invariants     # Print formal invariant proofs from INVARIANTS.md
+kbit-info --doctor .       # Audit Makefile flags, header isolation, version sync, AGENTS.md & binary ldd
+```
+
+**Installed documentation & discovery paths** (after `sudo make install`):
+- `/usr/local/share/kbit/AGENT.md` — query via `pkg-config --variable=agent_doc kbit`
+- `/usr/local/share/kbit/INVARIANTS.md` — query via `pkg-config --variable=invariants_doc kbit`
+- Project-local `AGENTS.md` — generated automatically in every app created with `kbit-new`
 
 ---
 
 ## 1. Non-Negotiable Invariants
+
+See [INVARIANTS.md](INVARIANTS.md) (`kbit-info --invariants`) for the complete formally proved invariant specification (`INV-1.1` through `INV-9.1`) and linked regression/property tests.
 
 1. **Zero heavyweight toolkits**: Never link OpenGL, EGL, Mesa, GTK, Qt, Cairo, Pango, GLib, ICU, C++, `libsystemd`, or `-pthread`. Allowed runtime deps for a pure `kbit` app: `wayland-client`, `wayland-cursor`, `xkbcommon`, `libm`, `libc`.
 2. **Zero `malloc` per frame**: `kbit_ui_t` uses fixed-size per-frame layout stacks and node tables (`KBIT_UI_MAX_NODES = 384`, `#ifndef`-overridable; `KBIT_UI_MAX_STACK = 24`).
@@ -12,15 +33,17 @@
 4. **Modular UI & dead-code stripping**: UI lives in focused units (`src/kbit_ui_core.c`, `kbit_ui_layout.c`, `kbit_ui_widgets.c`, `kbit_ui_text.c`, `kbit_ui_scroll.c`, `kbit_ui_overlay.c` + private `kbit_ui_internal.h`). `libkbit.a` is compiled with `-ffunction-sections -fdata-sections`; always link apps with `-Wl,--gc-sections` so unused UI slices and system modules (`kbit_proc`, `kbit_picker`, `kbit_ipc`, `kbit_toml`, `kbit_test`) cost **0 bytes**.
 5. **Headless unit tests never link Wayland**: `kbit_ui_*.c`, `kbit_draw.c`, `kbit_font.c`, `kbit_test.c`, `kbit_toml.c`, `kbit_ipc.c`, `kbit_proc.c`, and `kbit_picker.c` have **zero Wayland headers**.
 
-**v0.4 Verified Footprint & Tests (`a1edcf1`)**:
-- `make test` & `make test-asan`: **27/27 unit tests**, **11/11 property suites** (`0 [XFAIL]`).
-- Sizes: `libkbit.a` **695K** | `examples/counter` **163K** | `examples/demo` **352K** (BSS scratch is lazy zero-pages, untouched unless popover/text_area/undo is used; zero extra dynamic deps beyond `wayland-cursor`, `wayland-client`, `libm`, `xkbcommon`, `libc`, `libffi`).
+**v0.5.0 Verified Footprint, Tests & Benchmarks**:
+- **Codebase**: `src/*.c` **9,832 LOC** (**-37.4%**, -5,883 LOC vs v0.4) with zero public API breaks.
+- **Tests (`make test` & `make test-asan`)**: **32/32 unit tests** + **15/15 property suites** (`0 [XFAIL]`, normal `-O3 -Werror` and ASan+UBSan).
+- **Sizes**: `libkbit.a` **726K** | `examples/counter` **197K** | `examples/demo` **403K** (BSS scratch is lazy zero-pages, untouched unless popover/text_area/undo is used; zero extra dynamic deps beyond `wayland-cursor`, `wayland-client`, `libm`, `xkbcommon`, `libc`, `libffi`).
+- **Hot-path speedups (`make bench`)**: `kbit_ui_find_node` **124x**, `kbit_test_lint` **105x**, `kbit_text_view` / `kbit_text_area` **71–75x**, `kbit_ui_mouse_move` **68x**, `kbit_font_draw_text` **7x**, `kbit_png_write` **5.8x**, `kbit_draw_image_scaled` bilinear **4.6–4.9x**, `kbit_toml_parse_str` **3.5x**.
 
 ---
 
 ## 2. One-Shot Project Scaffold (Recommended)
 
-After `sudo make install`, scaffold a complete standalone app (`Makefile`, `src/app.[ch]`, `src/main.c`, `tests/test_<app>.c`, `assets/<app>.desktop`, `assets/<app>.svg`, `.gitignore`) in 1 second:
+After `sudo make install`, scaffold a complete standalone app (`AGENTS.md`, `Makefile`, `src/app.[ch]`, `src/main.c`, `tests/test_<app>.c`, `assets/<app>.desktop`, `assets/<app>.svg`, `.gitignore`) in 1 second:
 
 ```bash
 kbit-new my-app ./my-app
@@ -103,6 +126,11 @@ int main(void) {
 ---
 
 ## 3. API Cheat Sheet (`#include "kbit.h"`)
+
+### Version, Runtime Introspection & Frame Telemetry (v0.5)
+- **Version macros & query**: `KBIT_VERSION_MAJOR` (`0`), `KBIT_VERSION_MINOR` (`5`), `KBIT_VERSION_PATCH` (`0`), `KBIT_VERSION_STR` (`"0.5.0"`), `const char *kbit_version_string(void)`.
+- **Capabilities JSON (zero-malloc)**: `int kbit_test_capabilities_json(char *buf, size_t cap)` — emits compact JSON with version, language, thread/malloc invariants, compile-time limits (`KBIT_UI_MAX_NODES`, etc.), widget count (`34`), features, and `KBIT_INSPECT` commands; returns bytes written excluding NUL (clamped to `cap - 1`) or `-1` on invalid args.
+- **Event-loop frame telemetry (`kbit_loop_t`)**: `loop->last_frame_us` (`int64_t`, monotonic microseconds for the last UI render) and `loop->frame_count` (`uint64_t`, rendered frames counter), also exposed by `KBIT_INSPECT=1` `INFO`.
 
 ### Font, Draw, Animation & Input Helpers (v0.3 / v0.4)
 - **Font backend & styled text**: `kbit_font_backend_t` (`kbit_font_set_backend`, `kbit_font_get_backend`), `KBIT_TEXT_{NORMAL,BOLD,ITALIC,UNDERLINE,STRIKE}`, `kbit_font_draw_text_styled(buf, bw, bh, stride, x, y, s, fg, scale, style)`, `kbit_draw_text_styled(c, x, y, s, rgb, style)`, `kbit_draw_text_styled_clipped(c, x, y, max_w, s, rgb, style)`, and expanded UTF-8 glyphs.
@@ -195,7 +223,7 @@ int main(void) {
 - `kbit_ui_handle_csd(ui, wl, loop, title)` (one-line CSD titlebar + action dispatch; safe no-op when `wl == NULL` in headless tests or when compositor uses SSD). Low-level primitive: `kbit_csd_titlebar(ui, title, maximized)`.
 
 ### Systems Modules
-- **Event Loop (`kbit_loop_*`)**: `watch_fd` / `unwatch_fd` / `clear_fds` (up to 192 dynamic fds), `add_timer` / `cancel_timer`, `set_sigchld`, `set_ui` (auto-wires Wayland clipboard & primary selection into `kbit_ui_t`), `mark_dirty`, `quit`, `step`, `run` (handles `SIGTERM`/`SIGINT`/`SIGCHLD` and ignores `SIGPIPE`).
+- **Event Loop (`kbit_loop_*`)**: `watch_fd` / `unwatch_fd` / `clear_fds` (up to 192 dynamic fds), `add_timer` / `cancel_timer`, `set_sigchld`, `set_ui` (auto-wires Wayland clipboard & primary selection into `kbit_ui_t`), `mark_dirty`, `quit`, `step`, `run` (handles `SIGTERM`/`SIGINT`/`SIGCHLD` and ignores `SIGPIPE`); tracks `last_frame_us` and `frame_count`.
 - **Subprocess (`kbit_proc_*`)**: `spawn(p, argv, merge_stderr, cwd)` (`setsid`, `PR_SET_PDEATHSIG(SIGTERM)`, `SIGCHLD`/`SIGPIPE` reset), `read`, `poll_exit`, `kill(p, grace_ms)` (process-group `SIGTERM` -> `SIGKILL` + reap).
 - **Portal Picker (`kbit_picker_*`)**: `open(&pk, &opts)` / `open_dir` / `open_files` (child-only `dlopen(libsystemd/libelogind/libbasu)`, zero parent RSS/ldd bloat, parent-exit auto-cancel, zenity/kdialog fallback), `poll`, `cancel`, `decode_uri`.
 - **IPC (`kbit_ipc_*`)**: `socket_path`, `server_init` (mode `0600`), `server_accept`, `server_read_client` (non-blocking line reassembly), `send_line`, `server_close`.
@@ -241,10 +269,11 @@ kbit_png_write("/tmp/screen.png", t.px, t.w, t.h, t.w);
 kbit_test_free(&t);
 ```
 
-Additional headless helpers (v0.3 / v0.4): `kbit_test_move`, `kbit_test_mouse_down`, `kbit_test_mouse_up`, `kbit_test_rclick`, `kbit_test_rclick_xy`, `kbit_test_mclick_xy`, `kbit_test_dblclick`, `kbit_test_dblclick_xy`, `kbit_test_tripleclick_xy`, `kbit_test_hscroll`, `kbit_test_advance_ms` (for tooltip/multi-click/anim timers), `kbit_test_drop_files`, `kbit_test_ime_preedit`, `kbit_test_ime_commit`. `kbit_test_lint` also flags `KBIT_UI_MAX_NODES` overflow (`id_a = "node_overflow"`).
+Additional headless helpers (v0.3–v0.5): `kbit_test_move`, `kbit_test_mouse_down`, `kbit_test_mouse_up`, `kbit_test_rclick`, `kbit_test_rclick_xy`, `kbit_test_mclick_xy`, `kbit_test_dblclick`, `kbit_test_dblclick_xy`, `kbit_test_tripleclick_xy`, `kbit_test_hscroll`, `kbit_test_advance_ms` (for tooltip/multi-click/anim timers), `kbit_test_drop_files`, `kbit_test_ime_preedit`, `kbit_test_ime_commit`, `kbit_test_capabilities_json`. `kbit_test_lint` also flags `KBIT_UI_MAX_NODES` overflow (`id_a = "node_overflow"`). Run `make bench` to execute the headless microbenchmark suite (`tests/bench_kbit.c`, zero Wayland deps).
 
 ### Live Runtime Inspection (`KBIT_INSPECT=1`)
 Run any `kbit` app with `KBIT_INSPECT=1 ./my-app` to expose `$XDG_RUNTIME_DIR/kbit-inspect-<pid>.sock` (mode `0600`; **zero overhead when unset**). Send one-line commands via `nc -U` or `socat`:
+- `INFO` -> JSON runtime telemetry (`version`, `pid`, `width`/`height`, `logical_width`/`logical_height`, `scale_120`, `scale`, `uses_csd`, `node_count`, `max_nodes`, `node_overflow_count`, `focus_id`, `modal_depth`, `overlay_depth`, `wants_redraw`, `frame_count`, `last_frame_us`)
 - `TREE` -> JSON widget tree
 - `LINT` -> JSON layout lint report (`{"count":0,"issues":[]}`)
 - `CLICK <widget_id>` or `CLICK <x> <y>`
@@ -263,8 +292,8 @@ Run any `kbit` app with `KBIT_INSPECT=1 ./my-app` to expose `$XDG_RUNTIME_DIR/kb
 
 ## 5. Verification Gate
 
-Run `kbit-verify <app_dir> [binary]` (or `./tools/kbit-verify.sh`) before finishing any `kbit` app. It verifies:
+Run `kbit-info --doctor .` and `kbit-verify <app_dir> [binary]` (or `./tools/kbit-verify.sh`) before finishing any `kbit` app. `kbit-verify` enforces:
 1. `make clean && make CFLAGS="-O3 -pipe -Werror"` (0 warnings)
 2. `make test` & `make test-asan` (0 ASan/UBSan/LSan errors, 0 `[XFAIL]`)
-3. `ldd` audit (zero forbidden libraries) + `desktop-file-validate` / `rsvg-convert` on `assets/*`
-4. Live Wayland check (`Threads=1`, low `VmRSS`, **0 idle CPU ticks over 500 ms**, 0 stderr bytes, clean `SIGTERM` exit).
+3. Static hygiene (zero `-pthread`, zero Wayland/XKB headers in `tests/*.c`), `ldd` audit (zero forbidden libraries), and `desktop-file-validate` / `rsvg-convert` on `assets/*`
+4. Live Wayland check (`Threads=1`, low `VmRSS`, **0 idle CPU ticks over 500 ms**, post-idle `KBIT_INSPECT=1` `INFO` overflow & `LINT` checks, 0 stderr bytes, clean `SIGTERM` exit).
