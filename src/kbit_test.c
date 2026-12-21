@@ -408,6 +408,12 @@ int kbit_test_lint(const kbit_ui_t *ui, kbit_lint_issue_t *out, int max_issues) 
             if (b->layer != a->layer || b->a0 >= a->a1) break;
             if (b->b0 >= a->b1 || a->b0 >= b->b1) continue;
             if (is_ancestor(ui, ncount, a->idx, b->idx) || is_ancestor(ui, ncount, b->idx, a->idx)) continue;
+            if (in_scroll[a->idx] || in_scroll[b->idx]) {
+                kbit_rect_t ra = kbit_rect_intersect(ui->nodes[a->idx].rect, ui->nodes[a->idx].clip);
+                kbit_rect_t rb = kbit_rect_intersect(ui->nodes[b->idx].rect, ui->nodes[b->idx].clip);
+                kbit_rect_t ci = kbit_rect_intersect(ra, rb);
+                if (ci.w <= 0 || ci.h <= 0) continue;
+            }
             int64_t p0 = b->a0, p1 = a->a1 < b->a1 ? a->a1 : b->a1;
             int64_t q0 = a->b0 > b->b0 ? a->b0 : b->b0, q1 = a->b1 < b->b1 ? a->b1 : b->b1;
             int64_t ix0 = sweep_y ? q0 : p0, ix1 = sweep_y ? q1 : p1, iy0 = sweep_y ? p0 : q0, iy1 = sweep_y ? p1 : q1;

@@ -553,6 +553,265 @@ static void prop_ui_v4_fuzz(void) {
     kbit_test_free(&t);
 }
 
+/* 12. Extreme scroll_list bounds & no-scroll on non-nav keys (Historical Section A + #12) */
+typedef struct {
+    kbit_scroll_state_t list;
+    int item_count;
+    int item_h_log;
+} prop_sl_t;
+
+static void draw_prop_sl(kbit_ui_t *ui, void *ud) {
+    prop_sl_t *s = ud;
+    kbit_vbox_begin(ui, "sl_r", 0, 0, 4, 4);
+    kbit_scroll_list_begin(ui, "sl_ext", &s->list, s->item_count, s->item_h_log, 120);
+    int emitted = 0;
+    for (int i = s->list.visible_first; i < s->list.visible_last && emitted < 16; i++, emitted++) {
+        char id[24];
+        snprintf(id, sizeof(id), "x_%d", i);
+        kbit_scroll_list_item(ui, &s->list, i, id, id, NULL, NULL, NULL);
+    }
+    kbit_scroll_list_end(ui, &s->list);
+    kbit_vbox_end(ui);
+}
+
+static void prop_scroll_list_extremes(void) {
+    kbit_test_t t;
+    assert(kbit_test_init(&t, 320, 200, 1));
+    static const int counts[] = { 0, 1, 5, 1000, 100000000, INT_MAX / 2 };
+    for (int tc = 0; tc < 120; tc++) {
+        prop_sl_t s;
+        memset(&s, 0, sizeof(s));
+        s.item_count = counts[rng_next() % (sizeof(counts) / sizeof(counts[0]))];
+        s.item_h_log = rng_range(-10, 200);
+        s.list.selected_idx = (rng_next() & 1u) ? -1 : rng_range(-5, s.item_count > 10 ? 10 : s.item_count);
+        s.list.scroll_px = (rng_next() % 3 == 0) ? INT_MAX : rng_range(-100, 500000);
+        kbit_ui_set_focus(&t.ui, "sl_ext");
+        kbit_test_frame(&t, draw_prop_sl, &s);
+        assert(s.list.visible_first >= 0 && s.list.visible_first <= s.list.visible_last);
+        assert(s.list.visible_last <= s.item_count);
+        assert(s.list.scroll_px >= 0);
+
+        /* Non-nav key must NOT change scroll_px */
+        int before = s.list.scroll_px;
+        kbit_test_key(&t, 'x', 0, draw_prop_sl, &s);
+        assert(s.list.scroll_px == before);
+
+        /* Nav keys must not UB-overflow */
+        static const uint32_t navs[] = { KBIT_KEY_UP, KBIT_KEY_DOWN, KBIT_KEY_PAGE_UP,
+                                         KBIT_KEY_PAGE_DOWN, KBIT_KEY_HOME, KBIT_KEY_END };
+        kbit_test_key(&t, navs[rng_next() % 6], 0, draw_prop_sl, &s);
+        assert(s.list.visible_first >= 0 && s.list.visible_first <= s.list.visible_last);
+        assert(s.list.visible_last <= s.item_count);
+        assert(s.list.scroll_px >= 0);
+    }
+    kbit_test_free(&t);
+}
+
+/* 13. kbit_scroll_area_begin/end preserves exact stack_depth & canvas.clip across [-10..40] (#2) */
+typedef struct {
+    int w_px, h_px, cw, ch;
+    kbit_scroll_area_t sa;
+} prop_sa_t;
+
+static void draw_prop_sa(kbit_ui_t *ui, void *ud) {
+    prop_sa_t *s = ud;
+    int depth_before = ui->stack_depth;
+    kbit_rect_t clip_before = ui->canvas.clip;
+    if (kbit_scroll_area_begin(ui, "psa", &s->sa, s->w_px, s->h_px, s->cw, s->ch)) {
+        kbit_label(ui, "psl", "x", ui->theme.text_pri);
+        kbit_scroll_area_end(ui, &s->sa);
+    }
+    assert(ui->stack_depth == depth_before);
+    assert(ui->canvas.clip.x == clip_before.x && ui->canvas.clip.y == clip_before.y &&
+           ui->canvas.clip.w == clip_before.w && ui->canvas.clip.h == clip_before.h);
+}
+
+static void prop_scroll_area_stack_clip(void) {
+    for (int sc = 1; sc <= 2; sc++) {
+        kbit_test_t t;
+        assert(kbit_test_init(&t, 120 * sc, 120 * sc, sc));
+        for (int w = -10; w <= 40; w += 2) {
+            for (int h = -10; h <= 40; h += 2) {
+                prop_sa_t s;
+                memset(&s, 0, sizeof(s));
+                s.w_px = w; s.h_px = h; s.cw = 200; s.ch = 200;
+                kbit_test_frame(&t, draw_prop_sa, &s);
+            }
+        }
+        kbit_test_free(&t);
+    }
+}
+
+/* 14. Invalid stride guard (#3) & signed int overflow / NaN / Inf property tests (#12) */
+typedef struct {
+    int   si;
+    float sf;
+    int   tbl_sy;
+    int   tv_sy;
+    kbit_table_col_t cols[3];
+    kbit_table_sort_t sort;
+    kbit_scroll_area_t sa;
+} prop_ovf_t;
+
+static void draw_prop_ovf(kbit_ui_t *ui, void *ud) {
+    prop_ovf_t *s = ud;
+    kbit_vbox_begin(ui, "ovf_r", 0, 0, 4, 4);
+    kbit_slider_i(ui, "si_ext", "SI", &s->si, INT_MIN, INT_MAX, 160);
+    kbit_slider_f(ui, "sf_nan", "SF", &s->sf, NAN, INFINITY, 160);
+    kbit_spacer(ui, INT_MAX);
+    kbit_table_t tbl;
+    if (kbit_table_begin(ui, "t_ovf", &tbl, s->cols, 3, &s->tbl_sy, 200, &s->sort, 60)) {
+        kbit_table_end(ui, &tbl);
+    }
+    kbit_text_view(ui, "tv_ovf", "a\nb\nc\nd\ne\nf\ng\n", 40, &s->tv_sy);
+    if (kbit_scroll_area_begin(ui, "sa_ovf", &s->sa, 120, 40, 300, 300)) {
+        kbit_scroll_area_end(ui, &s->sa);
+    }
+    kbit_vbox_end(ui);
+}
+
+static void draw_huge_oob_lint(kbit_ui_t *ui, void *ud) {
+    (void)ud;
+    kbit_register_custom(ui, "huge_oob", "H", (kbit_rect_t){ INT_MAX - 5, 0, 100, 20 }, true, NULL, NULL);
+}
+
+static void prop_stride_and_overflow_safety(void) {
+    /* #3: All kbit_draw_* must be no-op when stride <= 0 or stride < w */
+    uint32_t guard[64];
+    for (int i = 0; i < 64; i++) guard[i] = 0xDEADBEEFu;
+    uint32_t img_px[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+    kbit_image_t img = { img_px, 2, 2, 2, KBIT_IMG_XRGB8888 };
+    static const int bad_strides[] = { INT_MIN, -100, -1, 0, 1, 7 };
+    for (size_t i = 0; i < sizeof(bad_strides) / sizeof(bad_strides[0]); i++) {
+        kbit_canvas_t c = { guard, 8, 8, bad_strides[i], 1, { 0, 0, 8, 8 } };
+        kbit_draw_clear(&c, 0x112233u);
+        kbit_draw_rect(&c, (kbit_rect_t){ 0, 0, 8, 8 }, 0x112233u);
+        kbit_draw_hline(&c, 0, 0, 8, 0x112233u, 2);
+        kbit_draw_vline(&c, 0, 0, 8, 0x112233u, 2);
+        kbit_draw_rect_outline(&c, (kbit_rect_t){ 0, 0, 8, 8 }, 0x112233u, 2);
+        kbit_draw_circle(&c, 4, 4, 3, 0x112233u);
+        kbit_draw_progress(&c, (kbit_rect_t){ 0, 0, 8, 4 }, 0.5f, 0x111111u, 0x222222u);
+        kbit_draw_scrollbar(&c, (kbit_rect_t){ 0, 0, 4, 8 }, 100, 10, 5, 0x111111u, 0x222222u);
+        kbit_draw_scrollbar_h(&c, (kbit_rect_t){ 0, 0, 8, 4 }, 100, 10, 5, 0x111111u, 0x222222u);
+        kbit_draw_text(&c, 0, 0, "hi", 0xFFFFFFu);
+        kbit_draw_text_clipped(&c, 0, 0, 8, "hi", 0xFFFFFFu);
+        kbit_draw_text_selected(&c, 0, 0, "hi", 0, 1, 0xFFFFFFu, 0x111111u, 0x000000u);
+        kbit_draw_image(&c, 0, 0, &img, 255);
+        kbit_draw_image_scaled(&c, (kbit_rect_t){ 0, 0, 8, 8 }, &img, true, 255);
+    }
+    for (int i = 0; i < 64; i++) assert(guard[i] == 0xDEADBEEFu);
+
+    /* #12: Geometry & raster signed int overflow safety */
+    kbit_rect_t big = { INT_MAX - 5, 0, 10, 10 };
+    assert(kbit_rect_contains(big, INT_MAX - 1, 5) == true);
+    assert(kbit_rect_contains(big, INT_MAX - 6, 5) == false);
+    kbit_rect_t inter = kbit_rect_intersect(big, (kbit_rect_t){ INT_MAX - 3, 0, 10, 10 });
+    assert(inter.w == 3 && inter.h == 10 && inter.x == INT_MAX - 3);
+
+    uint32_t px[32 * 32];
+    memset(px, 0, sizeof(px));
+    kbit_canvas_t c = kbit_canvas_make(px, 32, 32, 32, 2);
+    kbit_draw_rect_outline(&c, (kbit_rect_t){ INT_MAX - 5, 0, 20, 20 }, 0xFFFFFFu, INT_MAX / 2 + 1);
+    kbit_draw_circle(&c, INT_MAX, INT_MIN, INT_MAX, 0xFFFFFFu);
+    kbit_draw_circle(&c, 16, 16, INT_MAX, 0xFFFFFFu);
+    kbit_draw_text(&c, INT_MAX - 4, 0, "overflow", 0xFFFFFFu);
+    kbit_draw_text_clipped(&c, INT_MAX - 4, 0, 100, "overflow", 0xFFFFFFu);
+    kbit_draw_text_selected(&c, INT_MAX - 4, 0, "overflow", 0, 4, 0xFFFFFFu, 0x222222u, 0x000000u);
+    kbit_font_draw_bar(px, 32, 32, INT_MAX, 1, "bar", 0, 0xFFFFFFu, 255, 0x000000u, 255);
+    kbit_font_draw_bar(px, 32, 32, INT_MIN, 1, "bar", 0, 0xFFFFFFu, 255, 0x000000u, 255);
+
+    /* #12: Widget/scroll/table/drag/lint extreme values */
+    kbit_test_t t;
+    assert(kbit_test_init(&t, 300, 260, 2));
+    prop_ovf_t ov;
+    memset(&ov, 0, sizeof(ov));
+    ov.si = 0;
+    ov.sf = NAN;
+    ov.cols[0] = (kbit_table_col_t){ "A", 1e9f, 20.0f, true, true };
+    ov.cols[1] = (kbit_table_col_t){ "B", NAN, NAN, true, true };
+    ov.cols[2] = (kbit_table_col_t){ "C", INFINITY, -5.0f, false, false };
+    kbit_test_frame(&t, draw_prop_ovf, &ov);
+    assert(kbit_test_drag(&t, "si_ext", 0.9f, 0.5f, draw_prop_ovf, &ov));
+    assert(kbit_test_drag(&t, "si_ext", 0.0f, 0.5f, draw_prop_ovf, &ov));
+    assert(ov.si == INT_MIN);
+    assert(kbit_test_hscroll(&t, "sa_ovf", NAN, INFINITY, draw_prop_ovf, &ov));
+    assert(kbit_test_hscroll(&t, "sa_ovf", 1e20, -1e20, draw_prop_ovf, &ov));
+    assert(kbit_test_scroll(&t, "tv_ovf", 1e20, draw_prop_ovf, &ov));
+    kbit_test_drag_xy(&t, INT_MIN, INT_MIN, INT_MAX, INT_MAX, 4, draw_prop_ovf, &ov);
+
+    kbit_test_frame(&t, draw_huge_oob_lint, NULL);
+    kbit_lint_issue_t issues[8];
+    int nl = kbit_test_lint(&t.ui, issues, 8);
+    assert(nl >= 1 && issues[0].kind == KBIT_LINT_OOB);
+    kbit_test_free(&t);
+}
+
+/* 15. UTF-8 text editing invariant fuzz across external mutations, IME, and single/multiline (#11) */
+typedef struct {
+    char sl[32];
+    char ml[128];
+    int  ml_sy;
+} prop_utf8_t;
+
+static void draw_prop_utf8_ui(kbit_ui_t *ui, void *ud) {
+    prop_utf8_t *s = ud;
+    kbit_vbox_begin(ui, "ufr", 0, 0, 4, 4);
+    kbit_text_input(ui, "uf_sl", s->sl, sizeof(s->sl), "sl", 180, NULL);
+    kbit_text_area_opts_t ao = { .word_wrap = true };
+    kbit_text_area(ui, "uf_ml", s->ml, sizeof(s->ml), 60, &s->ml_sy, &ao);
+    kbit_vbox_end(ui);
+}
+
+static bool is_valid_utf8(const char *s) {
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        if (*p < 0x80u) { p++; continue; }
+        if ((*p & 0xE0u) == 0xC0u) { if ((p[1] & 0xC0u) != 0x80u) return false; p += 2; continue; }
+        if ((*p & 0xF0u) == 0xE0u) { if ((p[1] & 0xC0u) != 0x80u || (p[2] & 0xC0u) != 0x80u) return false; p += 3; continue; }
+        if ((*p & 0xF8u) == 0xF0u) { if ((p[1] & 0xC0u) != 0x80u || (p[2] & 0xC0u) != 0x80u || (p[3] & 0xC0u) != 0x80u) return false; p += 4; continue; }
+        return false;
+    }
+    return true;
+}
+
+static void prop_utf8_text_invariants(void) {
+    kbit_test_t t;
+    assert(kbit_test_init(&t, 260, 160, 1));
+    prop_utf8_t s;
+    memset(&s, 0, sizeof(s));
+    kbit_test_frame(&t, draw_prop_utf8_ui, &s);
+    static const char *const snippets[] = {
+        "a", " ", "\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80", "x\ny", "r\r\ns"
+    };
+    for (int step = 0; step < 300; step++) {
+        if (step % 25 == 0) {
+            kbit_ui_set_focus(&t.ui, (step & 1) ? "uf_ml" : "uf_sl");
+        }
+        int act = rng_range(0, 4);
+        if (act == 0) {
+            kbit_test_ime_commit(&t.ui, snippets[rng_next() % 7]);
+        } else if (act == 1) {
+            static const uint32_t ks[] = { KBIT_KEY_LEFT, KBIT_KEY_RIGHT, KBIT_KEY_BACKSPACE,
+                                           KBIT_KEY_DELETE, KBIT_KEY_HOME, KBIT_KEY_END };
+            kbit_ui_key(&t.ui, ks[rng_next() % 6], (rng_next() & 1u) ? KBIT_MOD_CTRL : 0, "");
+        } else if (act == 2) {
+            /* External buffer mutation to multi-byte UTF-8 */
+            snprintf(s.sl, sizeof(s.sl), "\xE2\x82\xAC\xC3\xA9");
+        } else if (act == 3) {
+            kbit_ui_key(&t.ui, 'z', KBIT_MOD_CTRL, "");
+        } else {
+            kbit_ui_key(&t.ui, 'a', KBIT_MOD_CTRL, "");
+        }
+        kbit_test_frame(&t, draw_prop_utf8_ui, &s);
+        assert(strlen(s.sl) < sizeof(s.sl));
+        assert(strlen(s.ml) < sizeof(s.ml));
+        assert(is_valid_utf8(s.sl));
+        assert(is_valid_utf8(s.ml));
+        assert(strchr(s.sl, '\n') == NULL && strchr(s.sl, '\r') == NULL);
+    }
+    kbit_test_free(&t);
+}
+
 int main(void) {
     printf("Running kbit property & fuzz suites (seed=0x5EED1234CAFEBABE):\n");
     prop_utf8_fuzz();      printf("  [PASS] prop_utf8_fuzz (2000 cases)\n");
@@ -566,6 +825,10 @@ int main(void) {
     prop_ui_v3_fuzz();     printf("  [PASS] prop_ui_v3_fuzz (500 steps)\n");
     prop_image_blit_bounds(); printf("  [PASS] prop_image_blit_bounds (300 cases)\n");
     prop_ui_v4_fuzz();     printf("  [PASS] prop_ui_v4_fuzz (500 steps)\n");
-    printf("All 11 kbit property suites passed (0 [XFAIL]).\n");
+    prop_scroll_list_extremes(); printf("  [PASS] prop_scroll_list_extremes (120 cases)\n");
+    prop_scroll_area_stack_clip(); printf("  [PASS] prop_scroll_area_stack_clip (1352 cases)\n");
+    prop_stride_and_overflow_safety(); printf("  [PASS] prop_stride_and_overflow_safety\n");
+    prop_utf8_text_invariants(); printf("  [PASS] prop_utf8_text_invariants (300 steps)\n");
+    printf("All 15 kbit property suites passed (0 [XFAIL]).\n");
     return 0;
 }

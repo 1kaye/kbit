@@ -2,11 +2,13 @@
 
 #include <assert.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int g_tests_run = 0;
@@ -2009,6 +2011,791 @@ static void test_scroll_area_and_table_nav_hscroll(void) {
     kbit_test_free(&t);
 }
 
+/* ---- 9. v0.5 Capabilities, Historical Regressions (Section A), & Fixed Counterexamples (Section B) ---- */
+
+static void test_version_and_capabilities(void) {
+    assert(KBIT_VERSION_MAJOR == 0);
+    assert(KBIT_VERSION_MINOR == 5);
+    assert(KBIT_VERSION_PATCH == 0);
+    assert(strcmp(kbit_version_string(), KBIT_VERSION_STR) == 0);
+    assert(strcmp(kbit_version_string(), "0.5.0") == 0);
+
+    char small[16];
+    memset(small, 0x5A, sizeof(small));
+    assert(kbit_test_capabilities_json(NULL, 64) == -1);
+    assert(kbit_test_capabilities_json(small, 0) == -1);
+    int n_small = kbit_test_capabilities_json(small, sizeof(small));
+    assert(n_small == (int)sizeof(small) - 1);
+    assert(small[sizeof(small) - 1] == '\0');
+
+    char full[2048];
+    int n_full = kbit_test_capabilities_json(full, sizeof(full));
+    assert(n_full > 100 && n_full < (int)sizeof(full));
+    assert(full[n_full] == '\0');
+    assert(strstr(full, "\"framework\":\"kbit\"") != NULL);
+    assert(strstr(full, "\"version\":\"0.5.0\"") != NULL);
+    assert(strstr(full, "\"language\":\"C11\"") != NULL);
+    assert(strstr(full, "\"threads\":1") != NULL);
+    assert(strstr(full, "\"malloc_per_frame\":false") != NULL);
+    assert(strstr(full, "\"ui_max_nodes\":384") != NULL);
+    assert(strstr(full, "\"ui_max_stack\":24") != NULL);
+    assert(strstr(full, "\"overlay_stack_max\":4") != NULL);
+    assert(strstr(full, "\"widget_count\":34") != NULL);
+    assert(strstr(full, "\"INFO\"") != NULL);
+    assert(strstr(full, "\"LINT\"") != NULL);
+    assert(strstr(full, "\"TREE\"") != NULL);
+}
+
+typedef struct {
+    bool                modal_open;
+    bool                ctx_open;
+    int                 ctx_ax, ctx_ay;
+    bool                acc_open;
+    bool                pop_open;
+    bool                pop_cv_clicked;
+    bool                pop_cv_hovered;
+    int                 kp_btn;
+    bool                kp_tog;
+    bool                kp_chk;
+    int                 kp_rad;
+    int                 kp_tab;
+    int                 kp_pill;
+    int                 kp_sel;
+    int                 kp_kv;
+    int                 kp_chip;
+    bool                kp_acc;
+    char                inp[64];
+    int                 tv_scroll;
+    kbit_scroll_state_t list;
+    kbit_scroll_area_t  sa;
+} hist_a_t;
+
+static void draw_hist_a_scene(kbit_ui_t *ui, void *ud) {
+    hist_a_t *s = ud;
+    kbit_vbox_begin(ui, "root", 0, 0, 8, 6);
+    kbit_hbox_begin(ui, "hb_center", 0, 28, 4, 6);
+    if (kbit_button(ui, "hb_btn", "Hi", KBIT_BTN_NORMAL)) s->kp_btn++;
+    kbit_hbox_end(ui);
+
+    kbit_text_input(ui, "ha_inp", s->inp, sizeof(s->inp), "inp", 160, NULL);
+
+    kbit_scroll_list_begin(ui, "ha_list", &s->list, 10, 20, 60);
+    for (int i = s->list.visible_first; i < s->list.visible_last; i++) {
+        char id[24];
+        snprintf(id, sizeof(id), "hl_%d", i);
+        kbit_scroll_list_item(ui, &s->list, i, id, id, NULL, NULL, NULL);
+    }
+    kbit_scroll_list_end(ui, &s->list);
+
+    if (kbit_accordion_begin(ui, "ha_acc", "Section", &s->acc_open)) {
+        kbit_button(ui, "ha_acc_btn", "Child", KBIT_BTN_NORMAL);
+        kbit_accordion_end(ui);
+    }
+
+    if (kbit_scroll_area_begin(ui, "ha_sa", &s->sa, 200, 40, 0, 120)) {
+        kbit_button(ui, "ha_sa_b0", "Tall0", KBIT_BTN_NORMAL);
+        kbit_button(ui, "ha_sa_b1", "Tall1", KBIT_BTN_NORMAL);
+        kbit_button(ui, "ha_sa_b2", "Tall2", KBIT_BTN_NORMAL);
+        kbit_scroll_area_end(ui, &s->sa);
+    }
+
+    kbit_text_view(ui, "ha_tv",
+                   "Edge hit test line one\nLine two\nLine three\nLine four\nLine five\nLine six\n",
+                   60, &s->tv_scroll);
+    kbit_vbox_end(ui);
+
+    if (s->modal_open) {
+        kbit_modal_begin(ui, "ha_modal", "Modal", 240, 120);
+        kbit_button(ui, "m_b1", "M1", KBIT_BTN_PRIMARY);
+        kbit_button(ui, "m_b2", "M2", KBIT_BTN_NORMAL);
+        kbit_modal_end(ui);
+    }
+
+    if (kbit_popover_begin(ui, "ha_pop", (kbit_rect_t){ 260, 20, 40, 20 }, 160, 90, &s->pop_open)) {
+        kbit_canvas_state_t cs;
+        if (kbit_canvas_begin(ui, "pop_cv", 120, 50, &cs)) {
+            if (cs.clicked) s->pop_cv_clicked = true;
+            if (cs.hovered) s->pop_cv_hovered = true;
+            kbit_canvas_end(ui);
+        }
+        kbit_popover_end(ui);
+    }
+
+    if (kbit_context_menu_begin(ui, "ha_ctx", &s->ctx_open, &s->ctx_ax, &s->ctx_ay, 120)) {
+        (void)kbit_context_menu_item(ui, "One", "", false);
+        kbit_context_menu_end(ui);
+    }
+}
+
+static void draw_kp_enter_scene(kbit_ui_t *ui, void *ud) {
+    hist_a_t *s = ud;
+    kbit_vbox_begin(ui, "kp_root", 0, 0, 8, 4);
+    if (kbit_button(ui, "kp_b", "B", KBIT_BTN_NORMAL)) s->kp_btn++;
+    kbit_toggle(ui, "kp_t", "T", &s->kp_tog);
+    kbit_checkbox(ui, "kp_c", "C", &s->kp_chk);
+    kbit_radio(ui, "kp_r", "R", &s->kp_rad, 1);
+    static const char *const opts[] = { "A", "B" };
+    kbit_tabs(ui, "kp_tb", opts, 2, &s->kp_tab);
+    kbit_pills(ui, "kp_pl", opts, 2, &s->kp_pill);
+    kbit_select(ui, "kp_sl", "S", opts, 2, &s->kp_sel);
+    if (kbit_kv_row(ui, "kp_kv", "K", "V", 0, true)) s->kp_kv++;
+    if (kbit_chip(ui, "kp_ch", "Ch", false, false, NULL)) s->kp_chip++;
+    if (kbit_accordion_begin(ui, "kp_ac", "Ac", &s->kp_acc)) kbit_accordion_end(ui);
+    kbit_vbox_end(ui);
+}
+
+static void test_historical_regressions_section_a(void) {
+    /* 1. kbit.pc.in static link Requires & agent/invariants doc metadata */
+    FILE *fp = fopen("kbit.pc.in", "rb");
+    assert(fp != NULL);
+    char pc_buf[1024];
+    size_t pc_n = fread(pc_buf, 1, sizeof(pc_buf) - 1, fp);
+    fclose(fp);
+    pc_buf[pc_n] = '\0';
+    assert(strstr(pc_buf, "Requires: wayland-client wayland-cursor xkbcommon") != NULL);
+    assert(strstr(pc_buf, "Libs: -L${libdir} -lkbit -lm") != NULL);
+    assert(strstr(pc_buf, "agent_doc=") != NULL);
+    assert(strstr(pc_buf, "invariants_doc=") != NULL);
+    assert(strstr(pc_buf, "tools_dir=") != NULL);
+
+    kbit_test_t t;
+    assert(kbit_test_init(&t, 480, 420, 1));
+    hist_a_t s;
+    memset(&s, 0, sizeof(s));
+    s.acc_open = true;
+    kbit_test_frame(&t, draw_hist_a_scene, &s);
+
+    /* 2. hbox vertical centering when inner_h (20) < rh (24) < bounds.h (28) */
+    const kbit_node_t *hb = kbit_test_find(&t, "hb_center");
+    const kbit_node_t *hbtn = kbit_test_find(&t, "hb_btn");
+    assert(hb != NULL && hbtn != NULL);
+    assert(hb->rect.h == 28 && hbtn->rect.h == 24);
+    assert(hbtn->rect.y == hb->rect.y + 2);
+    assert(hbtn->rect.y + hbtn->rect.h <= hb->rect.y + hb->rect.h);
+
+    /* 3. Expanded accordion + tall scroll_area children + toast + modal -> lint == 0 */
+    kbit_lint_issue_t issues[16];
+    int n_hist = kbit_test_lint(&t.ui, issues, 16);
+    if (n_hist != 0) {
+        for (int i = 0; i < n_hist && i < 16; i++) {
+            fprintf(stderr, "hist_a lint[%d]: kind=%d a=%s b=%s (%s)\n",
+                    i, issues[i].kind, issues[i].id_a, issues[i].id_b, issues[i].detail);
+        }
+    }
+    assert(n_hist == 0);
+    s.modal_open = true;
+    kbit_toast_show(&t.ui, "Saved cleanly", 2000, t.now_ms);
+    kbit_test_frame(&t, draw_hist_a_scene, &s);
+    assert(kbit_test_lint(&t.ui, issues, 16) == 0);
+
+    /* 4. cycle_focus modal isolation & never landing on KBIT_W_LIST_ITEM */
+    kbit_ui_clear_focus(&t.ui);
+    for (int i = 0; i < 8; i++) {
+        kbit_test_key(&t, KBIT_KEY_TAB, 0, draw_hist_a_scene, &s);
+        const char *fid = kbit_ui_focused_id(&t.ui);
+        assert(strcmp(fid, "m_b1") == 0 || strcmp(fid, "m_b2") == 0);
+        const kbit_node_t *fn = kbit_test_find(&t, fid);
+        assert(fn != NULL && fn->layer == 1 && fn->kind != KBIT_W_LIST_ITEM);
+    }
+    for (int i = 0; i < 4; i++) {
+        kbit_test_key(&t, KBIT_KEY_TAB, KBIT_MOD_SHIFT, draw_hist_a_scene, &s);
+        const char *fid = kbit_ui_focused_id(&t.ui);
+        assert(strcmp(fid, "m_b1") == 0 || strcmp(fid, "m_b2") == 0);
+    }
+    s.modal_open = false;
+    kbit_toast_show(&t.ui, NULL, 0, t.now_ms);
+    kbit_test_frame(&t, draw_hist_a_scene, &s);
+    for (int i = 0; i < 16; i++) {
+        kbit_test_key(&t, KBIT_KEY_TAB, 0, draw_hist_a_scene, &s);
+        const kbit_node_t *fn = kbit_test_find(&t, kbit_ui_focused_id(&t.ui));
+        assert(fn != NULL && fn->kind != KBIT_W_LIST_ITEM);
+    }
+
+    /* 5. text_select_all resets when focus leaves text input */
+    assert(kbit_test_click(&t, "ha_inp", draw_hist_a_scene, &s));
+    kbit_test_type(&t, "abc", draw_hist_a_scene, &s);
+    kbit_test_key(&t, 'a', KBIT_MOD_CTRL, draw_hist_a_scene, &s);
+    assert(t.ui.text_select_all == true);
+    kbit_ui_set_focus(&t.ui, "hb_btn");
+    assert(t.ui.text_select_all == false);
+
+    /* 6. Fresh context menu open clears focus_id */
+    assert(kbit_test_click(&t, "ha_inp", draw_hist_a_scene, &s));
+    assert(strcmp(kbit_ui_focused_id(&t.ui), "ha_inp") == 0);
+    s.ctx_open = true;
+    s.ctx_ax = 200;
+    s.ctx_ay = 100;
+    kbit_test_frame(&t, draw_hist_a_scene, &s);
+    assert(kbit_ui_focused_id(&t.ui)[0] == '\0');
+    s.ctx_open = false;
+    kbit_test_frame(&t, draw_hist_a_scene, &s);
+
+    /* 7. kbit_text_view click 1px inside every edge (left of scrollbar) focuses & sets caret */
+    const kbit_node_t *tv = kbit_test_find(&t, "ha_tv");
+    assert(tv != NULL);
+    int edge_pts[4][2] = {
+        { tv->rect.x + 1, tv->rect.y + 1 },
+        { tv->rect.x + tv->rect.w - 10, tv->rect.y + 1 },
+        { tv->rect.x + 1, tv->rect.y + tv->rect.h - 2 },
+        { tv->rect.x + tv->rect.w - 10, tv->rect.y + tv->rect.h - 2 },
+    };
+    for (int e = 0; e < 4; e++) {
+        kbit_ui_clear_focus(&t.ui);
+        kbit_test_click_xy(&t, edge_pts[e][0], edge_pts[e][1], draw_hist_a_scene, &s);
+        assert(strcmp(kbit_ui_focused_id(&t.ui), "ha_tv") == 0);
+    }
+
+    /* 8. Deterministic multi-click timing via kbit_test_advance_ms (50ms vs 450ms) */
+    kbit_test_advance_ms(&t, 500);
+    kbit_test_click_xy(&t, 450, 390, draw_hist_a_scene, &s);
+    assert(kbit_ui_click_count(&t.ui) == 1);
+    kbit_test_advance_ms(&t, 50);
+    kbit_test_click_xy(&t, 450, 390, draw_hist_a_scene, &s);
+    assert(kbit_ui_click_count(&t.ui) == 2);
+    kbit_test_advance_ms(&t, 50);
+    kbit_test_click_xy(&t, 450, 390, draw_hist_a_scene, &s);
+    assert(kbit_ui_click_count(&t.ui) == 3);
+    kbit_test_advance_ms(&t, 450);
+    kbit_test_click_xy(&t, 450, 390, draw_hist_a_scene, &s);
+    assert(kbit_ui_click_count(&t.ui) == 1);
+
+    /* 9. kbit_canvas_begin inside kbit_popover_begin: hit-testing & layer == modal + overlay */
+    s.pop_open = true;
+    kbit_test_frame(&t, draw_hist_a_scene, &s);
+    const kbit_node_t *pcv = kbit_test_find(&t, "pop_cv");
+    assert(pcv != NULL && pcv->layer == 1);
+    kbit_test_move(&t, pcv->rect.x + 10, pcv->rect.y + 10, draw_hist_a_scene, &s);
+    assert(s.pop_cv_hovered == true);
+    assert(kbit_test_click(&t, "pop_cv", draw_hist_a_scene, &s));
+    assert(s.pop_cv_clicked == true);
+
+    /* 10. KBIT_KEY_KP_ENTER activates every focusable widget */
+    hist_a_t kp;
+    memset(&kp, 0, sizeof(kp));
+    kbit_test_frame(&t, draw_kp_enter_scene, &kp);
+    static const char *const kp_ids[] = {
+        "kp_b", "kp_t", "kp_c", "kp_r", "kp_tb_1", "kp_pl_1", "kp_sl", "kp_kv", "kp_ch", "kp_ac"
+    };
+    for (size_t i = 0; i < sizeof(kp_ids) / sizeof(kp_ids[0]); i++) {
+        kbit_ui_set_focus(&t.ui, kp_ids[i]);
+        kbit_test_key(&t, KBIT_KEY_KP_ENTER, 0, draw_kp_enter_scene, &kp);
+    }
+    assert(kp.kp_btn == 1 && kp.kp_tog && kp.kp_chk && kp.kp_rad == 1);
+    assert(kp.kp_tab == 1 && kp.kp_pill == 1 && kp.kp_sel == 1);
+    assert(kp.kp_kv == 1 && kp.kp_chip == 1 && kp.kp_acc);
+
+    kbit_test_free(&t);
+}
+
+typedef struct {
+    int   bg_clicks;
+    bool  pop_open;
+    bool  dd_open;
+    int   dd_idx;
+    bool  ctx_open;
+    int   ctx_ax, ctx_ay;
+    bool  modal_open;
+    kbit_scroll_area_t modal_sa;
+    bool  bg_dropped;
+    bool  modal_dropped;
+    int   step_val;
+    int   slider_v;
+    char  inp[64];
+    char  area[128];
+    int   area_scroll;
+    kbit_scroll_area_t dyn_sa;
+    int   dyn_content_h;
+    bool  dd80_open;
+    int   dd80_idx;
+} ce_ui_t;
+
+static void draw_clickthrough_scene(kbit_ui_t *ui, void *ud) {
+    ce_ui_t *s = ud;
+    /* Background button placed at (40, 40) BEFORE overlays */
+    kbit_vbox_begin(ui, "bg_box", 300, 200, 40, 8);
+    if (kbit_button(ui, "bg_btn", "Background Target", KBIT_BTN_PRIMARY)) s->bg_clicks++;
+    kbit_vbox_end(ui);
+
+    if (kbit_popover_begin(ui, "ct_pop", (kbit_rect_t){ 30, 12, 60, 20 }, 220, 100, &s->pop_open)) {
+        kbit_label(ui, "ct_pl", "Overlay Cover", ui->theme.text_pri);
+        kbit_popover_end(ui);
+    }
+    if (kbit_context_menu_begin(ui, "ct_ctx", &s->ctx_open, &s->ctx_ax, &s->ctx_ay, 200)) {
+        (void)kbit_context_menu_item(ui, "Menu Cover 1", "", false);
+        (void)kbit_context_menu_item(ui, "Menu Cover 2", "", false);
+        kbit_context_menu_end(ui);
+    }
+    if (s->dd_open) {
+        kbit_vbox_begin(ui, "dd_box", 240, 40, 10, 4);
+        static const char *const opts[] = { "Opt 1", "Opt 2", "Opt 3", "Opt 4" };
+        kbit_dropdown(ui, "ct_dd", "", opts, 4, &s->dd_idx, &s->dd_open);
+        kbit_vbox_end(ui);
+    }
+}
+
+static void draw_modal_hscroll_drop_scene(kbit_ui_t *ui, void *ud) {
+    ce_ui_t *s = ud;
+    char out[64] = "";
+    if (kbit_ui_take_drop(ui, (kbit_rect_t){ 0, 0, 400, 300 }, out, sizeof(out))) s->bg_dropped = true;
+
+    if (kbit_popover_begin(ui, "bg_pop", (kbit_rect_t){ 10, 10, 40, 20 }, 120, 60, &s->pop_open)) {
+        kbit_label(ui, "bg_pl", "Pop", ui->theme.text_pri);
+        kbit_popover_end(ui);
+    }
+    if (s->modal_open) {
+        kbit_modal_begin(ui, "m8", "Modal 8", 280, 180);
+        if (kbit_scroll_area_begin(ui, "m8_sa", &s->modal_sa, 220, 60, 500, 60)) {
+            kbit_button(ui, "m8_btn", "Inside Modal", KBIT_BTN_NORMAL);
+            kbit_scroll_area_end(ui, &s->modal_sa);
+        }
+        if (kbit_ui_take_drop(ui, (kbit_rect_t){ 0, 0, 400, 300 }, out, sizeof(out))) s->modal_dropped = true;
+        kbit_modal_end(ui);
+    }
+}
+
+static void draw_nested_pop_and_vbox_scene(kbit_ui_t *ui, void *ud) {
+    int *opened = ud;
+    *opened = 0;
+    bool o[6] = { true, true, true, true, true, true };
+    bool entered[6] = { false, false, false, false, false, false };
+    for (int i = 0; i < 6; i++) {
+        char id[16];
+        snprintf(id, sizeof(id), "np_%d", i);
+        if (kbit_popover_begin(ui, id, (kbit_rect_t){ 10 + i * 5, 10 + i * 5, 40, 20 }, 140, 80, &o[i])) {
+            entered[i] = true;
+            (*opened)++;
+            assert(ui->overlay_depth <= KBIT_UI_OVERLAY_STACK_MAX);
+        }
+    }
+    for (int i = 5; i >= 0; i--) {
+        if (entered[i]) kbit_popover_end(ui);
+    }
+    assert(ui->overlay_depth == 0);
+
+    /* Nest 30 vboxes (> KBIT_UI_MAX_STACK = 24) */
+    kbit_rect_t clip_before = ui->canvas.clip;
+    int depth_before = ui->stack_depth;
+    for (int i = 0; i < 30; i++) {
+        char id[16];
+        snprintf(id, sizeof(id), "vb_%d", i);
+        kbit_vbox_begin(ui, id, 0, 0, 1, 1);
+        assert(ui->stack_depth <= KBIT_UI_MAX_STACK);
+    }
+    for (int i = 0; i < 30; i++) kbit_vbox_end(ui);
+    assert(ui->stack_depth == depth_before);
+    assert(ui->canvas.clip.x == clip_before.x && ui->canvas.clip.y == clip_before.y &&
+           ui->canvas.clip.w == clip_before.w && ui->canvas.clip.h == clip_before.h);
+}
+
+static void draw_chord_and_misc_scene(kbit_ui_t *ui, void *ud) {
+    ce_ui_t *s = ud;
+    kbit_vbox_begin(ui, "cm_root", 0, 0, 8, 6);
+    kbit_slider_i(ui, "cm_sld", "S", &s->slider_v, 0, 100, 160);
+    kbit_stepper_i(ui, "cm_stp", "Stp", &s->step_val, 0, 100, 1);
+    kbit_text_input(ui, "cm_inp", s->inp, sizeof(s->inp), "inp", 160, NULL);
+    kbit_text_area_opts_t ao = { .word_wrap = true };
+    kbit_text_area(ui, "cm_area", s->area, sizeof(s->area), 56, &s->area_scroll, &ao);
+    if (kbit_scroll_area_begin(ui, "cm_sa", &s->dyn_sa, 160, 50, 0, s->dyn_content_h)) {
+        kbit_label(ui, "cm_sl", "Content", ui->theme.text_pri);
+        kbit_scroll_area_end(ui, &s->dyn_sa);
+    }
+    static const char *dd80[80];
+    static bool dd80_init = false;
+    if (!dd80_init) {
+        for (int i = 0; i < 80; i++) dd80[i] = "Opt";
+        dd80_init = true;
+    }
+    kbit_dropdown(ui, "cm_dd80", "D80", dd80, 80, &s->dd80_idx, &s->dd80_open);
+    kbit_vbox_end(ui);
+}
+
+static void draw_reinit_undo_scene(kbit_ui_t *ui, void *ud) {
+    char *buf = ud;
+    kbit_vbox_begin(ui, "ru", 0, 0, 8, 8);
+    kbit_text_input(ui, "same_id", buf, 64, "h", 160, NULL);
+    kbit_vbox_end(ui);
+}
+
+static void test_counterexamples_ui_overlay_input(void) {
+    kbit_test_t t;
+    assert(kbit_test_init(&t, 400, 320, 1));
+
+    /* #4 & #17 & #9: 6 nested popovers + 30 nested vboxes */
+    int pop_opened = 0;
+    kbit_test_frame(&t, draw_nested_pop_and_vbox_scene, &pop_opened);
+    assert(pop_opened == KBIT_UI_OVERLAY_STACK_MAX);
+
+    /* #6: Click-through behind open popover, context menu, and dropdown */
+    ce_ui_t s;
+    memset(&s, 0, sizeof(s));
+    s.pop_open = true;
+    kbit_ui_mouse_move(&t.ui, 5, 5); /* OUTSIDE popover */
+    kbit_test_frame(&t, draw_clickthrough_scene, &s);
+    const kbit_node_t *bgb = kbit_test_find(&t, "bg_btn");
+    assert(bgb != NULL);
+    /* Jump straight onto overlapping background button and click -> MUST NOT fire */
+    kbit_test_click_xy(&t, bgb->rect.x + 10, bgb->rect.y + 10, draw_clickthrough_scene, &s);
+    assert(s.bg_clicks == 0);
+
+    /* Same for context menu */
+    s.pop_open = false;
+    s.ctx_open = true;
+    s.ctx_ax = bgb->rect.x - 4;
+    s.ctx_ay = bgb->rect.y - 4;
+    kbit_ui_mouse_move(&t.ui, 5, 5);
+    kbit_test_frame(&t, draw_clickthrough_scene, &s);
+    kbit_test_click_xy(&t, bgb->rect.x + 10, bgb->rect.y + 10, draw_clickthrough_scene, &s);
+    assert(s.bg_clicks == 0);
+
+    /* Same for dropdown */
+    s.ctx_open = false;
+    s.dd_open = true;
+    kbit_ui_mouse_move(&t.ui, 390, 310);
+    kbit_test_frame(&t, draw_clickthrough_scene, &s);
+    const kbit_node_t *ddm = kbit_test_find(&t, "ct_dd_menu");
+    if (ddm != NULL) {
+        kbit_rect_t ov = kbit_rect_intersect(ddm->rect, bgb->rect);
+        if (ov.w > 0 && ov.h > 0) {
+            kbit_test_click_xy(&t, ov.x + 4, ov.y + 4, draw_clickthrough_scene, &s);
+            assert(s.bg_clicks == 0);
+        }
+    }
+
+    /* #7: Multi-click timestamp wraparound across UINT32_MAX + INT_MIN coord diff */
+    kbit_ui_mouse_button_time(&t.ui, 50, 50, KBIT_BTN_LEFT, true, 0xFFFFFFF0u);
+    assert(kbit_ui_click_count(&t.ui) == 1);
+    kbit_ui_mouse_button_time(&t.ui, 50, 50, KBIT_BTN_LEFT, false, 0xFFFFFFFAu);
+    kbit_ui_mouse_button_time(&t.ui, 50, 50, KBIT_BTN_LEFT, true, 0x00000054u);
+    assert(kbit_ui_click_count(&t.ui) == 2);
+    kbit_ui_mouse_button_time(&t.ui, 50, 50, KBIT_BTN_LEFT, false, 0x00000060u);
+    kbit_ui_mouse_button_time(&t.ui, INT_MIN, INT_MAX, KBIT_BTN_LEFT, true, 0x00000070u);
+    assert(kbit_ui_click_count(&t.ui) == 1);
+    kbit_ui_mouse_button_time(&t.ui, 0, 0, KBIT_BTN_LEFT, false, 0x00000080u);
+    /* Reset input state from #7's un-framed press/release before #8 */
+    kbit_ui_init(&t.ui);
+
+    /* #8 & #16: Modal restores scroll_delta_x, stashes mouse_pressed_mask (background popover stays open),
+       blocks background drop, and unhandled drop expires at kbit_ui_end */
+    memset(&s, 0, sizeof(s));
+    s.pop_open = true;
+    s.modal_open = true;
+    kbit_test_frame(&t, draw_modal_hscroll_drop_scene, &s);
+    assert(kbit_test_hscroll(&t, "m8_sa", 2.0, 0.0, draw_modal_hscroll_drop_scene, &s));
+    assert(s.modal_sa.scroll_x > 0);
+    assert(kbit_test_click(&t, "m8_btn", draw_modal_hscroll_drop_scene, &s));
+    assert(s.pop_open == true); /* background popover was NOT dismissed by click inside modal */
+
+    /* Drop while modal open -> blocked on background, accepted by modal */
+    kbit_test_drop_files(&t.ui, 200, 150, "/tmp/modal_drop.txt");
+    kbit_test_frame(&t, draw_modal_hscroll_drop_scene, &s);
+    assert(!s.bg_dropped && s.modal_dropped);
+
+    /* Unhandled drop expires at kbit_ui_end */
+    s.modal_open = false;
+    kbit_test_drop_files(&t.ui, 999, 999, "/tmp/missed.txt");
+    kbit_test_frame(&t, draw_modal_hscroll_drop_scene, &s);
+    assert(t.ui.has_drop_files == false);
+
+    /* #10, #15, #18, #19 */
+    memset(&s, 0, sizeof(s));
+    s.dyn_content_h = 200;
+    s.step_val = 5;
+    kbit_test_frame(&t, draw_chord_and_misc_scene, &s);
+
+    /* #10A: Chorded right-hold + left-press + left-release clears active_id / text_dragging / scroll_drag_id */
+    const kbit_node_t *sld = kbit_test_find(&t, "cm_sld");
+    assert(sld != NULL);
+    kbit_test_mouse_down(&t, 10, 10, KBIT_BTN_RIGHT, draw_chord_and_misc_scene, &s);
+    kbit_test_mouse_down(&t, sld->rect.x + 10, sld->rect.y + 4, KBIT_BTN_LEFT, draw_chord_and_misc_scene, &s);
+    assert(t.ui.active_id[0] != '\0');
+    kbit_test_mouse_up(&t, sld->rect.x + 10, sld->rect.y + 4, KBIT_BTN_LEFT, draw_chord_and_misc_scene, &s);
+    assert(t.ui.active_id[0] == '\0');
+    kbit_test_mouse_up(&t, 10, 10, KBIT_BTN_RIGHT, draw_chord_and_misc_scene, &s);
+
+    /* #10B: Dynamic scrollbar hide clears scroll_drag_id */
+    const kbit_node_t *sa = kbit_test_find(&t, "cm_sa");
+    assert(sa != NULL);
+    kbit_test_mouse_down(&t, sa->rect.x + sa->rect.w - 3, sa->rect.y + 6, KBIT_BTN_LEFT, draw_chord_and_misc_scene, &s);
+    assert(t.ui.scroll_drag_id[0] != '\0');
+    s.dyn_content_h = 10; /* shrinks below view -> scrollbar hides */
+    kbit_test_frame(&t, draw_chord_and_misc_scene, &s);
+    assert(t.ui.scroll_drag_id[0] == '\0');
+    kbit_test_mouse_up(&t, sa->rect.x + sa->rect.w - 3, sa->rect.y + 6, KBIT_BTN_LEFT, draw_chord_and_misc_scene, &s);
+
+    /* #10C: mouse_leave clears dnd_active */
+    t.ui.dnd_active = true;
+    kbit_ui_mouse_leave(&t.ui);
+    assert(t.ui.dnd_active == false);
+
+    /* #18: Holding mouse down on stepper sets next_timer_ms > 0 */
+    const kbit_node_t *stp = kbit_test_find(&t, "cm_stp");
+    assert(stp != NULL);
+    kbit_test_mouse_down(&t, stp->rect.x + stp->rect.w - 6, stp->rect.y + stp->rect.h / 2,
+                         KBIT_BTN_LEFT, draw_chord_and_misc_scene, &s);
+    assert(t.ui.next_timer_ms > 0 && kbit_ui_next_timer_ms(&t.ui) > 0);
+    kbit_test_mouse_up(&t, stp->rect.x + stp->rect.w - 6, stp->rect.y + stp->rect.h / 2,
+                       KBIT_BTN_LEFT, draw_chord_and_misc_scene, &s);
+
+    /* #15: kbit_ui_shortcut does NOT steal printable keys or Ctrl+Z/Ctrl+Y from focused KBIT_W_TEXT_AREA */
+    assert(kbit_test_click(&t, "cm_area", draw_chord_and_misc_scene, &s));
+    kbit_ui_key(&t.ui, 'a', 0, "a");
+    assert(kbit_ui_shortcut(&t.ui, 'a', 0) == false);
+    kbit_ui_key(&t.ui, 'z', KBIT_MOD_CTRL, "");
+    assert(kbit_ui_shortcut(&t.ui, 'z', KBIT_MOD_CTRL) == false);
+    kbit_ui_key(&t.ui, 'y', KBIT_MOD_CTRL, "");
+    assert(kbit_ui_shortcut(&t.ui, 'y', KBIT_MOD_CTRL) == false);
+    kbit_ui_key(&t.ui, 's', KBIT_MOD_CTRL, "");
+    assert(kbit_ui_shortcut(&t.ui, 's', KBIT_MOD_CTRL) == true);
+
+    /* #19: Dropdown with count=80 clamps keyboard navigation to <= 64 drawn items */
+    kbit_ui_mouse_leave(&t.ui);
+    kbit_ui_set_focus(&t.ui, "cm_dd80");
+    kbit_test_key(&t, KBIT_KEY_RETURN, 0, draw_chord_and_misc_scene, &s);
+    assert(s.dd80_open == true);
+    kbit_test_key(&t, KBIT_KEY_UP, 0, draw_chord_and_misc_scene, &s); /* wraps from 0 to 63, NOT 79 */
+    kbit_test_key(&t, KBIT_KEY_RETURN, 0, draw_chord_and_misc_scene, &s);
+    assert(s.dd80_open == false && s.dd80_idx == 63);
+
+    /* #13: Re-initializing kbit_ui_init(&ui) at same stack address never leaks prior undo history */
+    char buf1[64] = "", buf2[64] = "world";
+    kbit_test_frame(&t, draw_reinit_undo_scene, buf1);
+    assert(kbit_test_click(&t, "same_id", draw_reinit_undo_scene, buf1));
+    kbit_test_type(&t, "hello", draw_reinit_undo_scene, buf1);
+    assert(strcmp(buf1, "hello") == 0);
+    kbit_ui_init(&t.ui); /* re-init at exact same address! */
+    kbit_test_frame(&t, draw_reinit_undo_scene, buf2);
+    assert(kbit_test_click(&t, "same_id", draw_reinit_undo_scene, buf2));
+    kbit_test_key(&t, 'z', KBIT_MOD_CTRL, draw_reinit_undo_scene, buf2);
+    assert(strcmp(buf2, "world") == 0);
+
+    /* #23: NULL ui passed to widgets/layout/overlay returns safely */
+    bool dummy_b = false;
+    int dummy_i = 0;
+    float dummy_f = 0.0f;
+    static const char *const dummy_opts[] = { "A" };
+    kbit_label(NULL, "a", "b", 0);
+    kbit_label_centered(NULL, "a", "b", 0);
+    assert(!kbit_badge(NULL, "a", "b", 0, 0, 0, true));
+    assert(!kbit_button(NULL, "a", "b", KBIT_BTN_NORMAL));
+    assert(!kbit_toggle(NULL, "a", "b", &dummy_b));
+    assert(!kbit_checkbox(NULL, "a", "b", &dummy_b));
+    assert(!kbit_radio(NULL, "a", "b", &dummy_i, 0));
+    assert(!kbit_tabs(NULL, "a", dummy_opts, 1, &dummy_i));
+    assert(!kbit_pills(NULL, "a", dummy_opts, 1, &dummy_i));
+    kbit_progress(NULL, "a", 0.5f, 6, 0, "p");
+    assert(!kbit_select(NULL, "a", "b", dummy_opts, 1, &dummy_i));
+    assert(!kbit_kv_row(NULL, "a", "k", "v", 0, true));
+    assert(!kbit_slider_f(NULL, "a", "b", &dummy_f, 0.0f, 1.0f, 100));
+    assert(!kbit_slider_i(NULL, "a", "b", &dummy_i, 0, 10, 100));
+    assert(!kbit_stepper_i(NULL, "a", "b", &dummy_i, 0, 10, 1));
+    assert(!kbit_chip(NULL, "a", "b", false, true, &dummy_b));
+    assert(!kbit_accordion_begin(NULL, "a", "b", &dummy_b));
+    kbit_accordion_end(NULL);
+    assert(!kbit_dropdown(NULL, "a", "b", dummy_opts, 1, &dummy_i, &dummy_b));
+    assert(!kbit_popover_begin(NULL, "a", (kbit_rect_t){ 0, 0, 10, 10 }, 100, 50, &dummy_b));
+    kbit_popover_end(NULL);
+    assert(!kbit_context_menu_begin(NULL, "a", &dummy_b, &dummy_i, &dummy_i, 100));
+    kbit_context_menu_end(NULL);
+    kbit_tooltip(NULL, (kbit_rect_t){ 0, 0, 10, 10 }, "hi");
+    kbit_modal_begin(NULL, "a", "t", 100, 100);
+    kbit_modal_end(NULL);
+    assert(!kbit_text_input(NULL, "a", buf1, sizeof(buf1), "p", 100, NULL));
+    assert(!kbit_text_view(NULL, "a", "txt", 50, &dummy_i));
+    assert(!kbit_text_area(NULL, "a", buf1, sizeof(buf1), 50, &dummy_i, NULL));
+
+    kbit_test_free(&t);
+}
+
+typedef struct {
+    char sl[16];
+    char ml[2048];
+    int  ml_scroll;
+    char tv[2048];
+    int  tv_scroll;
+} utf8_ce_t;
+
+static void draw_utf8_ce_scene(kbit_ui_t *ui, void *ud) {
+    utf8_ce_t *s = ud;
+    kbit_vbox_begin(ui, "u11", 0, 0, 8, 6);
+    kbit_text_input(ui, "u11_sl", s->sl, sizeof(s->sl), "sl", 200, NULL);
+    kbit_text_area_opts_t ao = { .word_wrap = false };
+    kbit_text_area(ui, "u11_ml", s->ml, sizeof(s->ml), 64, &s->ml_scroll, &ao);
+    kbit_text_view(ui, "u11_tv", s->tv, 64, &s->tv_scroll);
+    kbit_vbox_end(ui);
+}
+
+static void assert_valid_utf8_str(const char *s) {
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        if (*p < 0x80u) { p++; continue; }
+        if ((*p & 0xE0u) == 0xC0u) { assert((p[1] & 0xC0u) == 0x80u); p += 2; continue; }
+        if ((*p & 0xF0u) == 0xE0u) { assert((p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u); p += 3; continue; }
+        if ((*p & 0xF8u) == 0xF0u) { assert((p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u); p += 4; continue; }
+        assert(0 && "invalid UTF-8 lead/continuation byte");
+    }
+}
+
+static void test_counterexamples_utf8_and_font_backend(void) {
+    kbit_test_t t;
+    assert(kbit_test_init(&t, 360, 240, 1));
+    mock_clip_t clip;
+    memset(&clip, 0, sizeof(clip));
+    kbit_ui_set_clipboard(&t.ui, mock_clip_read, mock_clip_write, &clip);
+
+    utf8_ce_t s;
+    memset(&s, 0, sizeof(s));
+    /* #11D: >1024-byte UTF-8 single line without breaking multi-byte chars */
+    size_t pos = 0;
+    while (pos + 4 < sizeof(s.tv) - 1) {
+        memcpy(s.tv + pos, "\xE2\x82\xAC", 3); /* € */
+        pos += 3;
+    }
+    s.tv[pos] = '\0';
+    memcpy(s.ml, s.tv, pos + 1);
+    kbit_test_frame(&t, draw_utf8_ce_scene, &s);
+
+    /* #11B: UTF-8 boundary snapping after external buf change */
+    snprintf(s.sl, sizeof(s.sl), "ab");
+    assert(kbit_test_click(&t, "u11_sl", draw_utf8_ce_scene, &s));
+    t.ui.caret_pos = 1;
+    t.ui.sel_anchor = 1;
+    t.ui.sel_head = 1;
+    /* Caller replaces buffer externally with 3-byte UTF-8 "€" while caret_pos==1 (mid-codepoint!) */
+    snprintf(s.sl, sizeof(s.sl), "\xE2\x82\xAC");
+    kbit_test_type(&t, "x", draw_utf8_ce_scene, &s);
+    assert_valid_utf8_str(s.sl);
+    assert(strcmp(s.sl, "x\xE2\x82\xAC") == 0);
+
+    /* #11C: ime_commit with embedded newline strips '\n' in single-line input */
+    s.sl[0] = '\0';
+    kbit_test_frame(&t, draw_utf8_ce_scene, &s);
+    kbit_test_ime_commit(&t.ui, "a\nb");
+    kbit_test_frame(&t, draw_utf8_ce_scene, &s);
+    assert(strchr(s.sl, '\n') == NULL && strchr(s.sl, '\r') == NULL);
+    assert(strcmp(s.sl, "a b") == 0);
+
+    /* #11A: Paste with incomplete trailing UTF-8 lead byte trims cleanly */
+    s.sl[0] = '\0';
+    kbit_test_frame(&t, draw_utf8_ce_scene, &s);
+    memcpy(clip.clip, "ok\xC3", 4); /* truncated 2-byte sequence */
+    kbit_test_key(&t, 'v', KBIT_MOD_CTRL, draw_utf8_ce_scene, &s);
+    assert_valid_utf8_str(s.sl);
+    assert(strcmp(s.sl, "ok") == 0);
+
+    /* #24 (font backend): kbit_draw_text, kbit_draw_text_clipped, kbit_draw_text_selected all invoke custom backend */
+    custom_font_ud_t fud = { 0, 0 };
+    kbit_font_backend_t fb = {
+        .line_h = custom_font_line_h,
+        .glyph_w = custom_font_glyph_w,
+        .draw_glyph = custom_font_draw_glyph,
+        .is_mono = false,
+        .ud = &fud,
+    };
+    kbit_font_set_backend(&fb);
+    uint32_t px[128 * 40];
+    memset(px, 0, sizeof(px));
+    kbit_canvas_t c = kbit_canvas_make(px, 128, 40, 128, 1);
+
+    fud.calls = 0;
+    kbit_draw_text(&c, 2, 2, "iWa", 0xFFFFFFu);
+    assert(fud.calls == 3);
+
+    fud.calls = 0;
+    kbit_draw_text_clipped(&c, 2, 2, 24, "iWaW", 0xFFFFFFu);
+    assert(fud.calls > 0);
+
+    fud.calls = 0;
+    kbit_draw_text_selected(&c, 2, 2, "iWa", 0, 2, 0xFFFFFFu, 0x333333u, 0x000000u);
+    assert(fud.calls == 3);
+    kbit_font_set_backend(NULL);
+
+    kbit_test_free(&t);
+}
+
+static void draw_many_lint_issues_scene(kbit_ui_t *ui, void *ud) {
+    (void)ud;
+    for (int i = 0; i < 40; i++) {
+        char id[64];
+        snprintf(id, sizeof(id), "bad\"\\id_%d", i);
+        kbit_register_custom(ui, id, "L\"\\", (kbit_rect_t){ 280 + i, 10, 80, 20 }, true, NULL, NULL);
+    }
+}
+
+static void test_counterexamples_proc_toml_ipc_lint(void) {
+    /* #5 & #12 (proc): kbit_proc_spawn when fd 0 & fd 1 are closed (forces pfd[1] == STDOUT_FILENO)
+       and kbit_proc_kill(INT_MAX) has zero signed int overflow UB */
+    fflush(stdout);
+    pid_t sub = fork();
+    assert(sub >= 0);
+    if (sub == 0) {
+        close(STDIN_FILENO);
+        close(STDOUT_FILENO);
+        kbit_proc_t pc;
+        char *argv_fd1[] = { "/bin/echo", "fd1-closed-ok", NULL };
+        if (!kbit_proc_spawn(&pc, argv_fd1, true, NULL)) _exit(10);
+        char obuf[128] = "";
+        size_t ogot = 0;
+        for (int i = 0; i < 60 && pc.pipe_fd >= 0; i++) {
+            ssize_t n = kbit_proc_read(&pc, obuf + ogot, sizeof(obuf) - 1 - ogot);
+            if (n > 0) { ogot += (size_t)n; obuf[ogot] = '\0'; }
+            else if (n == 0) break;
+            else usleep(2000);
+        }
+        bool ok = (strstr(obuf, "fd1-closed-ok") != NULL);
+        kbit_proc_kill(&pc, INT_MAX);
+        _exit((ok && pc.exited) ? 0 : 11);
+    }
+    int wstatus = 0;
+    assert(waitpid(sub, &wstatus, 0) == sub);
+    assert(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
+
+    /* #24 (proc): re-spawning active kbit_proc_t cleanly reaps/closes prior handle */
+    kbit_proc_t p;
+    char out[128] = "";
+    size_t got = 0;
+    char *argv_sleep[] = { "/bin/sleep", "30", NULL };
+    assert(kbit_proc_spawn(&p, argv_sleep, true, NULL));
+    assert(p.pid > 0 && p.pipe_fd >= 0);
+    char *argv_re[] = { "/bin/echo", "respawn-ok", NULL };
+    assert(kbit_proc_spawn(&p, argv_re, true, NULL));
+    out[0] = '\0';
+    got = 0;
+    for (int i = 0; i < 60 && p.pipe_fd >= 0; i++) {
+        ssize_t n = kbit_proc_read(&p, out + got, sizeof(out) - 1 - got);
+        if (n > 0) { got += (size_t)n; out[got] = '\0'; }
+        else if (n == 0) break;
+        else usleep(2000);
+    }
+    assert(strstr(out, "respawn-ok") != NULL);
+    kbit_proc_kill(&p, 50);
+
+    /* #24 (toml): kbit_toml_escape ALWAYS NUL-terminates out on false; bootstrap rejects oversized path */
+    for (size_t cap = 1; cap <= 6; cap++) {
+        char buf[16];
+        memset(buf, 0x5A, sizeof(buf));
+        assert(!kbit_toml_escape("a\"b\\c\nd", buf, cap));
+        assert(memchr(buf, '\0', cap) != NULL);
+    }
+    char huge_path[4200];
+    memset(huge_path, 'a', sizeof(huge_path) - 1);
+    huge_path[0] = '/';
+    huge_path[sizeof(huge_path) - 1] = '\0';
+    assert(!kbit_toml_bootstrap(huge_path, NULL, "k = 1\n"));
+
+    /* #1: 40+ lint issues with quotes & backslashes + JSON escaping safety */
+    kbit_test_t t;
+    assert(kbit_test_init(&t, 300, 120, 1));
+    kbit_test_frame(&t, draw_many_lint_issues_scene, NULL);
+    kbit_lint_issue_t issues[32];
+    int total = kbit_test_lint(&t.ui, issues, 32);
+    assert(total >= 40);
+    char jbuf[16384];
+    size_t jlen = kbit_test_tree_json(&t.ui, jbuf, sizeof(jbuf));
+    assert(jlen > 0 && jlen < sizeof(jbuf));
+    assert(strstr(jbuf, "bad\\\"\\\\id_0") != NULL);
+    kbit_test_free(&t);
+}
+
 int main(void) {
     printf("Running kbit unit tests:\n");
     RUN_TEST(test_font_utf8_and_bar);
@@ -2038,6 +2825,11 @@ int main(void) {
     RUN_TEST(test_undo_redo_and_persistent_slots);
     RUN_TEST(test_text_area_multiline);
     RUN_TEST(test_scroll_area_and_table_nav_hscroll);
+    RUN_TEST(test_version_and_capabilities);
+    RUN_TEST(test_historical_regressions_section_a);
+    RUN_TEST(test_counterexamples_ui_overlay_input);
+    RUN_TEST(test_counterexamples_utf8_and_font_backend);
+    RUN_TEST(test_counterexamples_proc_toml_ipc_lint);
     printf("All %d kbit unit tests passed.\n", g_tests_run);
     return 0;
 }

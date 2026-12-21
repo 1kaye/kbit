@@ -310,6 +310,7 @@ void kbit_modal_begin(kbit_ui_t *ui, const char *id, const char *title, int w_lo
     if (ui->stack_depth >= KBIT_UI_MAX_STACK) { ui->stack_overflow_depth++; return; }
     ui->modal_active = true;
     ui->modal_depth++;
+    ui->overlay_hit_block = false;
     if (ui->modal_input_stashed) {
         ui->mouse_pressed = ui->stash_mouse_pressed;
         ui->mouse_pressed_mask = ui->stash_mouse_pressed_mask;
