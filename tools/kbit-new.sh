@@ -33,6 +33,46 @@ fi
 
 mkdir -p "$TARGET_DIR/src" "$TARGET_DIR/tests" "$TARGET_DIR/assets"
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+KBIT_VER="$(pkg-config --modversion kbit 2>/dev/null || true)"
+if [[ -z "$KBIT_VER" && -f "$SCRIPT_DIR/../include/kbit.h" ]]; then
+    KBIT_VER="$(sed -n 's/^#define KBIT_VERSION_STR[[:space:]]*"\([^"]*\)".*/\1/p' "$SCRIPT_DIR/../include/kbit.h" | head -n1)"
+fi
+KBIT_VER="${KBIT_VER:-0.5.0}"
+
+cat > "$TARGET_DIR/AGENTS.md" <<EOF
+# AGENTS.md — ${APP_NAME} (\`kbit\` Wayland App)
+
+This project is a pure-C11, single-threaded (\`Threads=1\`), ultra-low-RAM native Wayland desktop application built on **kbit** (scaffolded with \`kbit ${KBIT_VER}\`).
+
+## Discovery & Documentation
+- \`kbit-info --json\` — machine-readable manifest (limits, widgets, paths, constraints)
+- \`kbit-info --api\` — complete widget, layout, systems, and testing API reference
+- \`kbit-info --invariants\` — formal safety and performance invariants
+- \`kbit-info --doctor .\` — project hygiene and invariant audit
+- \`pkg-config --variable=agent_doc kbit\` — path to installed \`AGENT.md\`
+
+## Architecture
+- \`src/app.h\`, \`src/app.c\` — **Wayland-free** application state and immediate-mode UI (\`app_draw\`). Tested headlessly with zero Wayland headers or display server.
+- \`src/main.c\` — thin Wayland + \`kbit_loop_t\` shell (\`kbit_wl_create\`, callbacks, CSD handling).
+- \`tests/test_${APP_NAME}.c\` — deterministic headless UI, HiDPI lint, and PNG snapshot tests.
+
+## Build, Test & Verify
+\`\`\`bash
+make CFLAGS="-O3 -pipe -Werror"
+make test && make test-asan
+kbit-verify . ./${APP_NAME}
+KBIT_INSPECT=1 ./${APP_NAME}   # live Unix socket: INFO, TREE, LINT, CLICK, SNAP, QUIT
+\`\`\`
+
+## Non-Negotiable Invariants
+1. **Pure C11, \`Threads=1\`**: never add \`-pthread\`/\`-lpthread\` or link OpenGL, EGL, Mesa, GTK, Qt, Cairo, Pango, GLib, ICU, C++, or \`libsystemd\`.
+2. **Dead-code stripping**: keep \`-ffunction-sections -fdata-sections\` and \`-Wl,--gc-sections\` in \`Makefile\`.
+3. **Zero \`malloc\` per frame** inside \`app_draw()\`, and **0 idle CPU ticks** over 500 ms idle.
+4. **Headless isolation**: never include \`<wayland-*.h>\` or \`<xkbcommon*.h>\` in \`src/\` or \`tests/\`.
+5. **Clean layout**: every view must pass \`kbit_test_lint(ui, ...) == 0\` and \`!kbit_ui_overflowed(ui)\` at both 1x and 2x scale.
+EOF
+
 cat > "$TARGET_DIR/.gitignore" <<EOF
 build/
 ${APP_NAME}
@@ -299,6 +339,7 @@ cat > "$TARGET_DIR/tests/test_${APP_NAME}.c" <<EOF
 #include <unistd.h>
 
 static void assert_clean_lint(const kbit_ui_t *ui) {
+    assert(!kbit_ui_overflowed(ui));
     kbit_lint_issue_t issues[16];
     int n = kbit_test_lint(ui, issues, 16);
     for (int i = 0; i < n && i < 16; i++) {
