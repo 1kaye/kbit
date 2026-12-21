@@ -8,6 +8,13 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+#define KBIT_VERSION_MAJOR 0
+#define KBIT_VERSION_MINOR 5
+#define KBIT_VERSION_PATCH 0
+#define KBIT_VERSION_STR   "0.5.0"
+
+const char *kbit_version_string(void);
+
 /* ---- Common keysyms (compatible with xkbcommon without leaking XKB headers) ---- */
 #define KBIT_KEY_SPACE        0x0020u
 #define KBIT_KEY_BACKSPACE    0xFF08u
@@ -400,6 +407,14 @@ typedef struct {
 
     /* v0.4 keyboard table focus tracking */
     char          table_focus_id[KBIT_UI_ID_MAX];
+
+    /* v0.5 layout/overlay/state invariants */
+    int           stack_overflow_depth;
+    uint32_t      ui_gen;
+    uint32_t      stash_mouse_pressed_mask;
+    uint32_t      stash_mouse_released_mask;
+    kbit_rect_t   prev_overlay_rects[KBIT_UI_OVERLAY_STACK_MAX];
+    int           prev_overlay_count;
 } kbit_ui_t;
 
 typedef struct {
@@ -476,6 +491,7 @@ typedef struct {
     bool        show_vbar, show_hbar;
     int         start_node;
     int         saved_cx, saved_cy;
+    bool        pushed;
 } kbit_scroll_area_t;
 
 typedef struct {
@@ -704,6 +720,9 @@ typedef struct {
     bool running;
     int  inspect_fd;
     char inspect_path[128];
+
+    int64_t  last_frame_us;
+    uint64_t frame_count;
 } kbit_loop_t;
 
 void kbit_loop_init(kbit_loop_t *loop, kbit_wl_t *wl);
@@ -879,6 +898,7 @@ void               kbit_test_drop_files(kbit_ui_t *ui, int x, int y, const char 
 void               kbit_test_ime_preedit(kbit_ui_t *ui, const char *utf8, int c0, int c1);
 void               kbit_test_ime_commit(kbit_ui_t *ui, const char *utf8);
 int                kbit_test_lint(const kbit_ui_t *ui, kbit_lint_issue_t *out, int max_issues);
+int                kbit_test_capabilities_json(char *buf, size_t cap);
 bool               kbit_png_write(const char *path, const uint32_t *xrgb,
                                   int w, int h, int stride_px);
 

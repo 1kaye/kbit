@@ -4,7 +4,11 @@ PREFIX     ?= /usr/local
 BINDIR     ?= $(PREFIX)/bin
 LIBDIR     ?= $(PREFIX)/lib
 INCLUDEDIR ?= $(PREFIX)/include
+DATADIR    ?= $(PREFIX)/share
+KBIT_DOCDIR ?= $(DATADIR)/kbit
 PKGCONFDIR ?= $(LIBDIR)/pkgconfig
+
+KBIT_VERSION := $(shell sed -n 's/^#define KBIT_VERSION_STR[[:space:]]*"\([^"]*\)".*/\1/p' include/kbit.h)
 
 WL_PROTO   := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
 PKGS       := wayland-client wayland-cursor xkbcommon
@@ -53,7 +57,7 @@ OBJ_DIR   := build/obj
 CORE_OBJS := $(CORE_SRCS:%.c=$(OBJ_DIR)/%.o)
 LIB_OBJS  := $(LIB_SRCS:%.c=$(OBJ_DIR)/%.o) $(PROTOS:%.c=$(OBJ_DIR)/%.o)
 
-.PHONY: all examples test proptest test-asan install uninstall clean
+.PHONY: all examples test proptest test-asan bench install uninstall clean
 
 all: libkbit.a kbit.pc examples
 
@@ -137,8 +141,8 @@ libkbit.a: $(LIB_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $(LIB_OBJS)
 
-kbit.pc: kbit.pc.in
-	sed 's|@PREFIX@|$(PREFIX)|g' $< > $@
+kbit.pc: kbit.pc.in include/kbit.h
+	sed -e 's|@PREFIX@|$(PREFIX)|g' -e 's|@VERSION@|$(KBIT_VERSION)|g' $< > $@
 
 examples: examples/counter examples/demo
 
@@ -155,6 +159,13 @@ build/test_kbit: tests/test_kbit.c $(CORE_OBJS)
 build/test_props: tests/test_props.c $(CORE_OBJS)
 	@mkdir -p build
 	$(CC) $(ALL_CFLAGS) tests/test_props.c $(CORE_OBJS) $(APP_LDFLAGS) -lm -o $@
+
+build/bench_kbit: tests/bench_kbit.c $(CORE_OBJS)
+	@mkdir -p build
+	$(CC) $(ALL_CFLAGS) tests/bench_kbit.c $(CORE_OBJS) $(APP_LDFLAGS) -lm -o $@
+
+bench: build/bench_kbit
+	./build/bench_kbit
 
 test: build/test_kbit build/test_props
 	./build/test_kbit
@@ -177,6 +188,9 @@ install: libkbit.a kbit.pc
 	install -Dm644 kbit.pc $(DESTDIR)$(PKGCONFDIR)/kbit.pc
 	install -Dm755 tools/kbit-new.sh $(DESTDIR)$(BINDIR)/kbit-new
 	install -Dm755 tools/kbit-verify.sh $(DESTDIR)$(BINDIR)/kbit-verify
+	@[ ! -f tools/kbit-info.sh ] || install -Dm755 tools/kbit-info.sh $(DESTDIR)$(BINDIR)/kbit-info
+	@[ ! -f AGENT.md ] || install -Dm644 AGENT.md $(DESTDIR)$(KBIT_DOCDIR)/AGENT.md
+	@[ ! -f INVARIANTS.md ] || install -Dm644 INVARIANTS.md $(DESTDIR)$(KBIT_DOCDIR)/INVARIANTS.md
 	@if [ -z "$(DESTDIR)" ] && [ -d /usr/lib/pkgconfig ] && [ "$(PKGCONFDIR)" != "/usr/lib/pkgconfig" ]; then \
 		ln -sf "$(PKGCONFDIR)/kbit.pc" /usr/lib/pkgconfig/kbit.pc; \
 	fi
@@ -187,7 +201,11 @@ uninstall:
 	      $(DESTDIR)$(INCLUDEDIR)/kbit_wl.h \
 	      $(DESTDIR)$(PKGCONFDIR)/kbit.pc \
 	      $(DESTDIR)$(BINDIR)/kbit-new \
-	      $(DESTDIR)$(BINDIR)/kbit-verify
+	      $(DESTDIR)$(BINDIR)/kbit-verify \
+	      $(DESTDIR)$(BINDIR)/kbit-info \
+	      $(DESTDIR)$(KBIT_DOCDIR)/AGENT.md \
+	      $(DESTDIR)$(KBIT_DOCDIR)/INVARIANTS.md
+	-rmdir --ignore-fail-on-non-empty $(DESTDIR)$(KBIT_DOCDIR) 2>/dev/null || true
 	@if [ -z "$(DESTDIR)" ] && [ -L /usr/lib/pkgconfig/kbit.pc ]; then \
 		rm -f /usr/lib/pkgconfig/kbit.pc; \
 	fi

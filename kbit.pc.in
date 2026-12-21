@@ -2,10 +2,15 @@ prefix=@PREFIX@
 exec_prefix=${prefix}
 libdir=${exec_prefix}/lib
 includedir=${prefix}/include
+datadir=${prefix}/share
+docdir=${datadir}/kbit
+agent_doc=${docdir}/AGENT.md
+invariants_doc=${docdir}/INVARIANTS.md
+tools_dir=${exec_prefix}/bin
 
 Name: kbit
 Description: Ultra-low-RAM single-threaded pure C11 native Wayland UI micro-framework
-Version: 0.4.0
+Version: @VERSION@
 Requires: wayland-client wayland-cursor xkbcommon
 Libs: -L${libdir} -lkbit -lm
 Cflags: -I${includedir}
