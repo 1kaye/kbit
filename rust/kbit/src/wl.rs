@@ -668,15 +668,34 @@ struct ZxdgExportedListener {
 }
 
 
+unsafe extern "C" fn cb_noop(_d: *mut c_void, _p: *mut WlProxyRaw) {}
+unsafe extern "C" fn cb_noop_u32(_d: *mut c_void, _p: *mut WlProxyRaw, _a: u32) {}
+unsafe extern "C" fn cb_noop_u32_2(_d: *mut c_void, _p: *mut WlProxyRaw, _a: u32, _b: u32) {}
+unsafe extern "C" fn cb_noop_u32_3(_d: *mut c_void, _p: *mut WlProxyRaw, _a: u32, _b: u32, _c: u32) {}
+unsafe extern "C" fn cb_noop_u32_i32(_d: *mut c_void, _p: *mut WlProxyRaw, _a: u32, _b: i32) {}
+unsafe extern "C" fn cb_noop_i32_2(_d: *mut c_void, _p: *mut WlProxyRaw, _a: i32, _b: i32) {}
+unsafe extern "C" fn cb_noop_fx_2(_d: *mut c_void, _p: *mut WlProxyRaw, _x: WlFixed, _y: WlFixed) {}
+unsafe extern "C" fn cb_noop_ptr(_d: *mut c_void, _p: *mut WlProxyRaw, _o: *mut WlProxyRaw) {}
+unsafe extern "C" fn cb_noop_arr(_d: *mut c_void, _p: *mut WlProxyRaw, _a: *mut WlArray) {}
+unsafe extern "C" fn cb_noop_str(_d: *mut c_void, _p: *mut WlProxyRaw, _s: *const c_char) {}
+unsafe extern "C" fn cb_noop_kbd_enter(
+    _d: *mut c_void,
+    _p: *mut WlProxyRaw,
+    _serial: u32,
+    _surf: *mut WlProxyRaw,
+    _keys: *mut WlArray,
+) {
+}
+
 static BUF_LISTENER: WlBufferListener = WlBufferListener {
     release: Some(cb_buf_release),
 };
 
 static SURF_LISTENER: WlSurfaceListener = WlSurfaceListener {
-    enter: None,
-    leave: None,
+    enter: Some(cb_noop_ptr),
+    leave: Some(cb_noop_ptr),
     preferred_buffer_scale: Some(cb_surf_preferred_scale),
-    preferred_buffer_transform: None,
+    preferred_buffer_transform: Some(cb_noop_u32),
 };
 
 static FRAC_LISTENER: WpFractionalScaleListener = WpFractionalScaleListener {
@@ -698,8 +717,8 @@ static XDG_SURF_LISTENER: XdgSurfaceListener = XdgSurfaceListener {
 static TL_LISTENER: XdgToplevelListener = XdgToplevelListener {
     configure: Some(cb_tl_configure),
     close: Some(cb_tl_close),
-    configure_bounds: None,
-    wm_capabilities: None,
+    configure_bounds: Some(cb_noop_i32_2),
+    wm_capabilities: Some(cb_noop_arr),
 };
 
 static POPUP_XDG_SURF_LISTENER: XdgSurfaceListener = XdgSurfaceListener {
@@ -709,12 +728,12 @@ static POPUP_XDG_SURF_LISTENER: XdgSurfaceListener = XdgSurfaceListener {
 static POPUP_LISTENER: XdgPopupListener = XdgPopupListener {
     configure: Some(cb_popup_configure),
     popup_done: Some(cb_popup_done),
-    repositioned: None,
+    repositioned: Some(cb_noop_u32),
 };
 
 static KBD_LISTENER: WlKeyboardListener = WlKeyboardListener {
     keymap: Some(cb_kbd_keymap),
-    enter: None,
+    enter: Some(cb_noop_kbd_enter),
     leave: Some(cb_kbd_leave),
     key: Some(cb_kbd_key),
     modifiers: Some(cb_kbd_modifiers),
@@ -728,23 +747,23 @@ static PTR_LISTENER: WlPointerListener = WlPointerListener {
     button: Some(cb_ptr_button),
     axis: Some(cb_ptr_axis),
     frame: Some(cb_ptr_frame),
-    axis_source: None,
-    axis_stop: None,
-    axis_discrete: None,
-    axis_value120: None,
-    axis_relative_direction: None,
-    warp: None,
+    axis_source: Some(cb_noop_u32),
+    axis_stop: Some(cb_noop_u32_2),
+    axis_discrete: Some(cb_noop_u32_i32),
+    axis_value120: Some(cb_noop_u32_i32),
+    axis_relative_direction: Some(cb_noop_u32_2),
+    warp: Some(cb_noop_fx_2),
 };
 
 static SEAT_LISTENER: WlSeatListener = WlSeatListener {
     capabilities: Some(cb_seat_capabilities),
-    name: None,
+    name: Some(cb_noop_str),
 };
 
 static DD_OFFER_LISTENER: WlDataOfferListener = WlDataOfferListener {
     offer: Some(cb_offer_mime),
-    source_actions: None,
-    action: None,
+    source_actions: Some(cb_noop_u32),
+    action: Some(cb_noop_u32),
 };
 
 static PD_OFFER_LISTENER: ZwpPrimaryOfferListener = ZwpPrimaryOfferListener {
@@ -761,12 +780,12 @@ static DD_LISTENER: WlDataDeviceListener = WlDataDeviceListener {
 };
 
 static DS_LISTENER: WlDataSourceListener = WlDataSourceListener {
-    target: None,
+    target: Some(cb_noop_str),
     send: Some(cb_ds_send),
     cancelled: Some(cb_ds_cancelled),
-    dnd_drop_performed: None,
-    dnd_finished: None,
-    action: None,
+    dnd_drop_performed: Some(cb_noop),
+    dnd_finished: Some(cb_noop),
+    action: Some(cb_noop_u32),
 };
 
 static PD_LISTENER: ZwpPrimaryDeviceListener = ZwpPrimaryDeviceListener {
@@ -784,16 +803,16 @@ static TI_LISTENER: ZwpTextInputListener = ZwpTextInputListener {
     leave: Some(cb_ti_leave),
     preedit_string: Some(cb_ti_preedit),
     commit_string: Some(cb_ti_commit),
-    delete_surrounding_text: None,
+    delete_surrounding_text: Some(cb_noop_u32_2),
     done: Some(cb_ti_done),
-    action: None,
-    language: None,
-    preedit_hint: None,
+    action: Some(cb_noop_u32_2),
+    language: Some(cb_noop_str),
+    preedit_hint: Some(cb_noop_u32_3),
 };
 
 static REG_LISTENER: WlRegistryListener = WlRegistryListener {
     global: Some(cb_reg_global),
-    global_remove: None,
+    global_remove: Some(cb_noop_u32),
 };
 
 static FRAME_LISTENER: WlCallbackListener = WlCallbackListener {
