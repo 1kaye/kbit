@@ -5,11 +5,9 @@ use crate::wl_ffi::{
     wl_fixed_to_double,
 };
 use kbit_core::{BTN_LEFT, Cursor, MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT, PixFmt, ResizeEdge};
-use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::os::fd::RawFd;
 use std::ptr::{self, NonNull};
-use std::rc::Rc;
 
 const WL_MIN_DIM: i32 = 1;
 const WL_MAX_DIM: i32 = 16384;
@@ -341,7 +339,6 @@ struct SelState {
 
 struct PopupInner {
     wl: *mut WlInner,
-    wl_alive: Rc<Cell<bool>>,
     surface: Option<WlProxy>,
     xdg_surf: Option<WlProxy>,
     popup: Option<WlProxy>,
@@ -362,12 +359,18 @@ struct PopupInner {
     pending_resize: bool,
 }
 
-pub struct WlPopup {
-    inner: NonNull<PopupInner>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WlPopupId {
+    slot: usize,
+    gen_id: u64,
+}
+
+struct PopupSlot {
+    gen_id: u64,
+    inner: Option<Box<PopupInner>>,
 }
 
 struct WlInner {
-    alive: Rc<Cell<bool>>,
     display: Option<WlDisplay>,
     registry: Option<WlProxy>,
     compositor: Option<WlProxy>,
@@ -414,7 +417,8 @@ struct WlInner {
     clip: SelState,
     prim: SelState,
     dnd_offer: Option<WlProxy>,
-    popups: Vec<NonNull<PopupInner>>,
+    popups: Vec<PopupSlot>,
+    popup_next_gen: u64,
 
     bound_img_gen: u64,
     last_bg_rgb: u32,
@@ -1845,17 +1849,15 @@ impl WlInner {
 
     fn destroy_all(&mut self) {
         self.destroying = true;
-        self.alive.set(false);
         if self.read_prepared
             && let Some(ref display) = self.display
         {
             display.cancel_read();
             self.read_prepared = false;
         }
-        let popups = std::mem::take(&mut self.popups);
-        for p_ptr in popups {
-            unsafe {
-                let p = &mut *p_ptr.as_ptr();
+        let mut popups = std::mem::take(&mut self.popups);
+        for slot in &mut popups {
+            if let Some(ref mut p) = slot.inner {
                 p.destroy_proxies();
             }
         }
@@ -1985,11 +1987,7 @@ impl WlInner {
 
 
 impl PopupInner {
-    fn recompute_dims(&mut self) {
-        if !self.wl_alive.get() {
-            return;
-        }
-        let wl = unsafe { &*self.wl };
+    fn recompute_dims_with(&mut self, wl: &WlInner) {
         self.logical_w = clamp_dim(self.logical_w, 1);
         self.logical_h = clamp_dim(self.logical_h, 1);
         let (pw, ph) = wl.compute_phys_dims(self.vp.is_some(), self.logical_w, self.logical_h);
@@ -1997,8 +1995,8 @@ impl PopupInner {
         self.phys_h = ph;
     }
 
-    fn commit_shm(&mut self) -> bool {
-        if !self.wl_alive.get() || self.dismissed || !self.configured {
+    fn commit_shm_with(&mut self, wl: &mut WlInner) -> bool {
+        if self.dismissed || !self.configured {
             return false;
         }
         let (Some(sf), Some(xs), Some(_pop), Some(slot_idx)) =
@@ -2015,7 +2013,6 @@ impl PopupInner {
         }
         self.pending_present = false;
         self.attached = true;
-        let wl = unsafe { &mut *self.wl };
         WlInner::attach_shm_surface(
             wl.compositor,
             wl.int_scale,
@@ -2186,7 +2183,8 @@ unsafe extern "C" fn cb_popup_xdg_surf_configure(
     if p.pending_w > 0 && p.pending_h > 0 {
         p.logical_w = clamp_dim(p.pending_w, p.logical_w);
         p.logical_h = clamp_dim(p.pending_h, p.logical_h);
-        p.recompute_dims();
+        let wl = unsafe { &*p.wl };
+        p.recompute_dims_with(wl);
     }
     p.configured = true;
     if p.pending_present
@@ -2197,7 +2195,8 @@ unsafe extern "C" fn cb_popup_xdg_surf_configure(
         && p.slots[idx].w == p.phys_w
         && p.slots[idx].h == p.phys_h
     {
-        let _ = p.commit_shm();
+        let wl = unsafe { &mut *p.wl };
+        let _ = p.commit_shm_with(wl);
     }
 }
 
@@ -3061,124 +3060,6 @@ unsafe extern "C" fn cb_exp_handle(data: *mut c_void, _exp: *mut WlProxyRaw, h: 
 }
 
 
-impl WlPopup {
-    pub fn pixels(&mut self) -> Option<(&mut [u32], WlFrameMeta)> {
-        let p = unsafe { self.inner.as_mut() };
-        if !p.wl_alive.get() || p.dismissed {
-            return None;
-        }
-        p.recompute_dims();
-        shm_reclaim_mismatched(&mut p.slots, p.phys_w, p.phys_h);
-        let (shm, ui_scale) = unsafe {
-            let wl = &*p.wl;
-            (wl.shm?, wl.ui_scale.max(1))
-        };
-        let idx = shm_pick(
-            shm,
-            &mut p.slots,
-            p.phys_w,
-            p.phys_h,
-            wl_ffi::WL_SHM_FORMAT_XRGB8888,
-            false,
-            None,
-        )?;
-        p.pending_resize = false;
-        p.active_slot = Some(idx);
-        let slot = &mut p.slots[idx];
-        let meta = WlFrameMeta {
-            phys_w: slot.w,
-            phys_h: slot.h,
-            stride_px: slot.w,
-            ui_scale,
-        };
-        let px = slot.map.as_mut()?.as_mut_slice();
-        Some((px, meta))
-    }
-
-    pub fn present(&mut self) -> bool {
-        let p = unsafe { self.inner.as_mut() };
-        if !p.wl_alive.get()
-            || p.surface.is_none()
-            || p.xdg_surf.is_none()
-            || p.popup.is_none()
-            || p.dismissed
-        {
-            return false;
-        }
-        let Some(idx) = p.active_slot else {
-            return false;
-        };
-        if idx >= WL_SHM_SLOTS || p.slots[idx].buf.is_none() {
-            return false;
-        }
-        if !p.configured {
-            p.pending_present = true;
-            let wl = unsafe { &mut *p.wl };
-            return wl.flush();
-        }
-        p.commit_shm()
-    }
-
-    pub fn resize(&mut self, w: i32, h: i32) -> bool {
-        let p = unsafe { self.inner.as_mut() };
-        if !p.wl_alive.get() || p.dismissed || w <= 0 || h <= 0 {
-            return false;
-        }
-        let Some(xs) = p.xdg_surf else {
-            return false;
-        };
-        p.logical_w = clamp_dim(w, 1);
-        p.logical_h = clamp_dim(h, 1);
-        p.recompute_dims();
-        xs.marshal_void(
-            3,
-            &mut [
-                WlArg::i(0),
-                WlArg::i(0),
-                WlArg::i(p.logical_w),
-                WlArg::i(p.logical_h),
-            ],
-        );
-        shm_reclaim_mismatched(&mut p.slots, p.phys_w, p.phys_h);
-        let Some(shm) = (unsafe { (*p.wl).shm }) else {
-            return false;
-        };
-        if let Some(idx) = shm_pick(
-            shm,
-            &mut p.slots,
-            p.phys_w,
-            p.phys_h,
-            wl_ffi::WL_SHM_FORMAT_XRGB8888,
-            false,
-            None,
-        ) {
-            p.active_slot = Some(idx);
-            p.pending_resize = false;
-        } else {
-            p.pending_resize = true;
-        }
-        true
-    }
-}
-
-impl Drop for WlPopup {
-    fn drop(&mut self) {
-        let ptr = self.inner;
-        let mut boxed = unsafe { Box::from_raw(ptr.as_ptr()) };
-        if boxed.wl_alive.get() {
-            let wl = unsafe { &mut *boxed.wl };
-            if let Some(pos) = wl.popups.iter().position(|&p| p == ptr) {
-                wl.popups.swap_remove(pos);
-            }
-            boxed.destroy_proxies();
-            if !wl.destroying {
-                wl.flush();
-            }
-        }
-    }
-}
-
-
 impl Drop for WlWindow {
     fn drop(&mut self) {
         let mut boxed = unsafe { Box::from_raw(self.inner.as_ptr()) };
@@ -3213,7 +3094,6 @@ impl WlWindow {
         };
 
         let boxed = Box::new(WlInner {
-            alive: Rc::new(Cell::new(true)),
             display: Some(display),
             registry: None,
             compositor: None,
@@ -3259,6 +3139,7 @@ impl WlWindow {
             prim: SelState::default(),
             dnd_offer: None,
             popups: Vec::new(),
+            popup_next_gen: 1,
             bound_img_gen: 0,
             last_bg_rgb: 0,
             data_dev_mgr_ver: 0,
@@ -3351,9 +3232,11 @@ impl WlWindow {
         let mut win = Self { inner: raw };
 
         let wl_ptr = win.inner.as_ptr().cast::<c_void>();
-        {
+        let raw_disp = {
             let wl = win.inner_mut();
-            let disp_proxy = wl.display.as_ref()?.as_proxy();
+            let disp = wl.display.as_ref()?;
+            let raw_disp = disp.as_raw();
+            let disp_proxy = disp.as_proxy();
             let reg = disp_proxy.marshal_new(
                 1,
                 unsafe { &wl_ffi::wl_registry_interface },
@@ -3363,11 +3246,10 @@ impl WlWindow {
                 reg.add_listener(&REG_LISTENER, wl_ptr);
             }
             wl.registry = Some(reg);
-        }
+            raw_disp
+        };
         unsafe {
-            if let Some(ref d) = (*win.inner.as_ptr()).display {
-                d.roundtrip();
-            }
+            wl_ffi::display_roundtrip(raw_disp);
         }
 
         {
@@ -3531,9 +3413,7 @@ impl WlWindow {
         }
 
         unsafe {
-            if let Some(ref d) = (*win.inner.as_ptr()).display {
-                d.roundtrip();
-            }
+            wl_ffi::display_roundtrip(raw_disp);
         }
         Some(win)
     }
@@ -3574,55 +3454,48 @@ impl WlWindow {
     }
 
     pub fn prepare_read(&mut self) -> bool {
-        let ptr = self.inner.as_ptr();
+        let Some(raw_disp) = self.inner().display.as_ref().map(WlDisplay::as_raw) else {
+            return false;
+        };
         unsafe {
-            let Some(ref display) = (*ptr).display else {
-                return false;
-            };
-            while display.prepare_read() != 0 {
-                if display.dispatch_pending() < 0 {
+            while wl_ffi::display_prepare_read(raw_disp) != 0 {
+                if wl_ffi::display_dispatch_pending(raw_disp) < 0 {
                     return false;
                 }
             }
-            (*ptr).read_prepared = true;
         }
+        self.inner_mut().read_prepared = true;
         if !self.inner_mut().flush() {
             unsafe {
-                if let Some(ref display) = (*ptr).display {
-                    display.cancel_read();
-                }
-                (*ptr).read_prepared = false;
+                wl_ffi::display_cancel_read(raw_disp);
             }
+            self.inner_mut().read_prepared = false;
             return false;
         }
         true
     }
 
     pub fn finish_read(&mut self, readable: bool, writable: bool) -> bool {
-        let ptr = self.inner.as_ptr();
-        unsafe {
-            if (*ptr).display.is_none() {
-                return false;
-            }
-            if (*ptr).read_prepared {
-                (*ptr).read_prepared = false;
-                let Some(ref display) = (*ptr).display else {
-                    return false;
-                };
+        let Some(raw_disp) = self.inner().display.as_ref().map(WlDisplay::as_raw) else {
+            return false;
+        };
+        if self.inner().read_prepared {
+            self.inner_mut().read_prepared = false;
+            unsafe {
                 if readable {
-                    if display.read_events() < 0 {
+                    if wl_ffi::display_read_events(raw_disp) < 0 {
                         return false;
                     }
                 } else {
-                    display.cancel_read();
+                    wl_ffi::display_cancel_read(raw_disp);
                 }
-                if display.dispatch_pending() < 0 {
+                if wl_ffi::display_dispatch_pending(raw_disp) < 0 {
                     return false;
                 }
             }
-            if writable && (*ptr).needs_flush {
-                return (*ptr).flush();
-            }
+        }
+        if writable && self.inner().needs_flush {
+            return self.inner_mut().flush();
         }
         true
     }
@@ -3810,13 +3683,15 @@ impl WlWindow {
 
     pub fn export_toplevel(&mut self) -> Option<String> {
         let ptr = self.inner.as_ptr();
-        let q = {
+        let (raw_disp, q) = {
             let wl = self.inner_mut();
             let (Some(exporter), Some(surface)) = (wl.exporter, wl.surface) else {
                 return None;
             };
             wl.unexport_toplevel();
-            let q = wl.display.as_ref()?.create_queue()?;
+            let disp = wl.display.as_ref()?;
+            let raw_disp = disp.as_raw();
+            let q = disp.create_queue()?;
             let wrap = WlProxyWrapper::create(exporter)?;
             wrap.as_proxy().set_queue(Some(&q));
             let exp = wrap.as_proxy().marshal_new(
@@ -3829,12 +3704,10 @@ impl WlWindow {
                 exp.add_listener(&EXP_LISTENER, ptr.cast::<c_void>());
             }
             wl.exported = Some(exp);
-            q
+            (raw_disp, q)
         };
         unsafe {
-            if let Some(ref d) = (*ptr).display {
-                d.roundtrip_queue(&q);
-            }
+            wl_ffi::display_roundtrip_queue(raw_disp, &q);
         }
         let wl = self.inner_mut();
         if let Some(exp) = wl.exported {
@@ -3871,7 +3744,7 @@ impl WlWindow {
         anchor_h: i32,
         w: i32,
         h: i32,
-    ) -> Option<WlPopup> {
+    ) -> Option<WlPopupId> {
         if w <= 0 || h <= 0 {
             return None;
         }
@@ -3885,9 +3758,8 @@ impl WlWindow {
 
         let lw = clamp_dim(w, 1);
         let lh = clamp_dim(h, 1);
-        let boxed = Box::new(PopupInner {
+        let mut p = Box::new(PopupInner {
             wl: wl_ptr,
-            wl_alive: wl.alive.clone(),
             surface: None,
             xdg_surf: None,
             popup: None,
@@ -3907,13 +3779,9 @@ impl WlWindow {
             pending_present: false,
             pending_resize: false,
         });
-        let p_raw = NonNull::new(Box::into_raw(boxed))?;
-        let p_ud = p_raw.as_ptr().cast::<c_void>();
-        let mut popup = WlPopup { inner: p_raw };
-        wl.popups.push(p_raw);
+        let p_ud = (&mut *p as *mut PopupInner).cast::<c_void>();
 
-        {
-            let p = unsafe { popup.inner.as_mut() };
+        let init_ok = (|| -> Option<()> {
             let sf = comp.marshal_new(
                 0,
                 unsafe { &wl_ffi::wl_surface_interface },
@@ -3979,15 +3847,204 @@ impl WlWindow {
                     &mut [WlArg::new_id(), WlArg::o(sf.as_ptr())],
                 );
             }
-            p.recompute_dims();
+            p.recompute_dims_with(wl);
             xs.marshal_void(
                 3,
-                &mut [WlArg::i(0), WlArg::i(0), WlArg::i(p.logical_w), WlArg::i(p.logical_h)],
+                &mut [
+                    WlArg::i(0),
+                    WlArg::i(0),
+                    WlArg::i(p.logical_w),
+                    WlArg::i(p.logical_h),
+                ],
             );
             sf.marshal_void(6, &mut []);
+            Some(())
+        })();
+
+        if init_ok.is_none() {
+            p.destroy_proxies();
+            return None;
         }
+
+        let gen_id = wl.popup_next_gen;
+        wl.popup_next_gen = wl.popup_next_gen.wrapping_add(1).max(1);
+        let slot_idx = if let Some(idx) = wl.popups.iter().position(|s| s.inner.is_none()) {
+            wl.popups[idx] = PopupSlot {
+                gen_id,
+                inner: Some(p),
+            };
+            idx
+        } else {
+            let idx = wl.popups.len();
+            wl.popups.push(PopupSlot {
+                gen_id,
+                inner: Some(p),
+            });
+            idx
+        };
         wl.flush();
-        Some(popup)
+        Some(WlPopupId {
+            slot: slot_idx,
+            gen_id,
+        })
+    }
+
+    pub fn popup_pixels(&mut self, id: WlPopupId) -> Option<(&mut [u32], WlFrameMeta)> {
+        let wl = self.inner_mut();
+        let shm = wl.shm?;
+        let ui_scale = wl.ui_scale.max(1);
+        let int_scale = wl.int_scale;
+        let scale_120 = wl.scale_120;
+        let has_frac = wl.frac_scale.is_some();
+        let slot_entry = wl.popups.get_mut(id.slot)?;
+        if slot_entry.gen_id != id.gen_id {
+            return None;
+        }
+        let p = slot_entry.inner.as_deref_mut()?;
+        if p.dismissed {
+            return None;
+        }
+        p.logical_w = clamp_dim(p.logical_w, 1);
+        p.logical_h = clamp_dim(p.logical_h, 1);
+        let (pw, ph) = if p.vp.is_some() && has_frac && scale_120 > 0 {
+            (
+                clamp_dim((((p.logical_w as i64) * (scale_120 as i64) + 60) / 120) as i32, 1),
+                clamp_dim((((p.logical_h as i64) * (scale_120 as i64) + 60) / 120) as i32, 1),
+            )
+        } else {
+            let sc = int_scale.max(1);
+            (
+                clamp_dim(p.logical_w.saturating_mul(sc), 1),
+                clamp_dim(p.logical_h.saturating_mul(sc), 1),
+            )
+        };
+        p.phys_w = pw;
+        p.phys_h = ph;
+        shm_reclaim_mismatched(&mut p.slots, p.phys_w, p.phys_h);
+        let idx = shm_pick(
+            shm,
+            &mut p.slots,
+            p.phys_w,
+            p.phys_h,
+            wl_ffi::WL_SHM_FORMAT_XRGB8888,
+            false,
+            None,
+        )?;
+        p.pending_resize = false;
+        p.active_slot = Some(idx);
+        let slot = &mut p.slots[idx];
+        let meta = WlFrameMeta {
+            phys_w: slot.w,
+            phys_h: slot.h,
+            stride_px: slot.w,
+            ui_scale,
+        };
+        let px = slot.map.as_mut()?.as_mut_slice();
+        Some((px, meta))
+    }
+
+    pub fn popup_present(&mut self, id: WlPopupId) -> bool {
+        let wl = self.inner_mut();
+        let Some(slot_entry) = wl.popups.get_mut(id.slot) else {
+            return false;
+        };
+        if slot_entry.gen_id != id.gen_id {
+            return false;
+        }
+        let Some(mut p) = slot_entry.inner.take() else {
+            return false;
+        };
+        let ok = if p.surface.is_none() || p.xdg_surf.is_none() || p.popup.is_none() || p.dismissed
+        {
+            false
+        } else if let Some(idx) = p.active_slot
+            && idx < WL_SHM_SLOTS
+            && p.slots[idx].buf.is_some()
+        {
+            if !p.configured {
+                p.pending_present = true;
+                wl.flush()
+            } else {
+                p.commit_shm_with(wl)
+            }
+        } else {
+            false
+        };
+        wl.popups[id.slot].inner = Some(p);
+        ok
+    }
+
+    pub fn popup_resize(&mut self, id: WlPopupId, w: i32, h: i32) -> bool {
+        if w <= 0 || h <= 0 {
+            return false;
+        }
+        let wl = self.inner_mut();
+        let Some(shm) = wl.shm else {
+            return false;
+        };
+        let Some(slot_entry) = wl.popups.get_mut(id.slot) else {
+            return false;
+        };
+        if slot_entry.gen_id != id.gen_id {
+            return false;
+        }
+        let Some(mut p) = slot_entry.inner.take() else {
+            return false;
+        };
+        let ok = if p.dismissed {
+            false
+        } else if let Some(xs) = p.xdg_surf {
+            p.logical_w = clamp_dim(w, 1);
+            p.logical_h = clamp_dim(h, 1);
+            p.recompute_dims_with(wl);
+            xs.marshal_void(
+                3,
+                &mut [
+                    WlArg::i(0),
+                    WlArg::i(0),
+                    WlArg::i(p.logical_w),
+                    WlArg::i(p.logical_h),
+                ],
+            );
+            shm_reclaim_mismatched(&mut p.slots, p.phys_w, p.phys_h);
+            if let Some(idx) = shm_pick(
+                shm,
+                &mut p.slots,
+                p.phys_w,
+                p.phys_h,
+                wl_ffi::WL_SHM_FORMAT_XRGB8888,
+                false,
+                None,
+            ) {
+                p.active_slot = Some(idx);
+                p.pending_resize = false;
+            } else {
+                p.pending_resize = true;
+            }
+            true
+        } else {
+            false
+        };
+        wl.popups[id.slot].inner = Some(p);
+        ok
+    }
+
+    pub fn popup_destroy(&mut self, id: WlPopupId) -> bool {
+        let wl = self.inner_mut();
+        let Some(slot_entry) = wl.popups.get_mut(id.slot) else {
+            return false;
+        };
+        if slot_entry.gen_id != id.gen_id {
+            return false;
+        }
+        let Some(mut p) = slot_entry.inner.take() else {
+            return false;
+        };
+        p.destroy_proxies();
+        if !wl.destroying {
+            wl.flush();
+        }
+        true
     }
 
     pub fn begin_frame(&mut self) -> Option<(&mut [u32], WlFrameMeta)> {

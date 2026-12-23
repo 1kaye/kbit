@@ -347,7 +347,7 @@ mod sdbus {
         _err: *mut SdBusError,
     ) -> c_int {
         unsafe {
-            let ctx = &mut *userdata.cast::<PortalCtx>();
+            let ctx = &*userdata.cast::<PortalCtx>();
             let api = &*ctx.api;
             let mut response: u32 = 2;
             if (api.msg_read)(m, c"u".as_ptr(), &mut response as *mut u32) >= 0

@@ -131,20 +131,32 @@ impl Drop for EventLoop {
 }
 
 fn json_escape_into(out: &mut String, s: &str) {
-    for b in s.bytes() {
-        match b {
-            b'"' => out.push_str("\\\""),
-            b'\\' => out.push_str("\\\\"),
-            0x08 => out.push_str("\\b"),
-            0x0C => out.push_str("\\f"),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            b'\t' => out.push_str("\\t"),
-            0x00..=0x1F => {
-                let _ = write!(out, "\\u{:04x}", b);
-            }
-            _ => out.push(b as char),
+    let bytes = s.as_bytes();
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc = match b {
+            b'"' => Some("\\\""),
+            b'\\' => Some("\\\\"),
+            0x08 => Some("\\b"),
+            0x0C => Some("\\f"),
+            b'\n' => Some("\\n"),
+            b'\r' => Some("\\r"),
+            b'\t' => Some("\\t"),
+            0x00..=0x1F => None,
+            _ => continue,
+        };
+        if start < i {
+            out.push_str(&s[start..i]);
         }
+        if let Some(lit) = esc {
+            out.push_str(lit);
+        } else {
+            let _ = write!(out, "\\u{:04x}", b);
+        }
+        start = i + 1;
+    }
+    if start < bytes.len() {
+        out.push_str(&s[start..]);
     }
 }
 
@@ -1178,5 +1190,12 @@ mod tests {
         assert!(sys::send_nosigpipe(cli2.raw(), b"QUIT\n") > 0);
         assert_eq!(ev.step(50), 0);
         assert!(!ev.running());
+    }
+
+    #[test]
+    fn json_escape_preserves_utf8_and_escapes_control_chars() {
+        let mut out = String::new();
+        json_escape_into(&mut out, "café 日本語 🚀 \"a\\b\"\n\t\x01");
+        assert_eq!(out, "café 日本語 🚀 \\\"a\\\\b\\\"\\n\\t\\u0001");
     }
 }

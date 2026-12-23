@@ -410,6 +410,10 @@ impl WlDisplay {
         NonNull::new(unsafe { wl_display_connect(ptr::null()) }).map(Self)
     }
 
+    pub fn as_raw(&self) -> *mut WlDisplayRaw {
+        self.0.as_ptr()
+    }
+
     pub fn fd(&self) -> RawFd {
         unsafe { wl_display_get_fd(self.0.as_ptr()) }
     }
@@ -418,37 +422,41 @@ impl WlDisplay {
         WlProxy(self.0.cast::<WlProxyRaw>())
     }
 
-    pub fn roundtrip(&self) -> i32 {
-        unsafe { wl_display_roundtrip(self.0.as_ptr()) }
-    }
-
-    pub fn roundtrip_queue(&self, queue: &WlEventQueue) -> i32 {
-        unsafe { wl_display_roundtrip_queue(self.0.as_ptr(), queue.0.as_ptr()) }
-    }
-
-    pub fn dispatch_pending(&self) -> i32 {
-        unsafe { wl_display_dispatch_pending(self.0.as_ptr()) }
-    }
-
     pub fn flush(&self) -> i32 {
         unsafe { wl_display_flush(self.0.as_ptr()) }
-    }
-
-    pub fn prepare_read(&self) -> i32 {
-        unsafe { wl_display_prepare_read(self.0.as_ptr()) }
     }
 
     pub fn cancel_read(&self) {
         unsafe { wl_display_cancel_read(self.0.as_ptr()) }
     }
 
-    pub fn read_events(&self) -> i32 {
-        unsafe { wl_display_read_events(self.0.as_ptr()) }
-    }
-
     pub fn create_queue(&self) -> Option<WlEventQueue> {
         NonNull::new(unsafe { wl_display_create_queue(self.0.as_ptr()) }).map(WlEventQueue)
     }
+}
+
+pub unsafe fn display_roundtrip(display: *mut WlDisplayRaw) -> i32 {
+    unsafe { wl_display_roundtrip(display) }
+}
+
+pub unsafe fn display_roundtrip_queue(display: *mut WlDisplayRaw, queue: &WlEventQueue) -> i32 {
+    unsafe { wl_display_roundtrip_queue(display, queue.0.as_ptr()) }
+}
+
+pub unsafe fn display_dispatch_pending(display: *mut WlDisplayRaw) -> i32 {
+    unsafe { wl_display_dispatch_pending(display) }
+}
+
+pub unsafe fn display_prepare_read(display: *mut WlDisplayRaw) -> i32 {
+    unsafe { wl_display_prepare_read(display) }
+}
+
+pub unsafe fn display_cancel_read(display: *mut WlDisplayRaw) {
+    unsafe { wl_display_cancel_read(display) }
+}
+
+pub unsafe fn display_read_events(display: *mut WlDisplayRaw) -> i32 {
+    unsafe { wl_display_read_events(display) }
 }
 
 impl Drop for WlDisplay {
