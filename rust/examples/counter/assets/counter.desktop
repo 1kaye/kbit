@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=counter
+Comment=Lightweight native Wayland counter built with kbit
+Exec=counter
+Icon=counter
+Terminal=false
+Categories=Utility;
+StartupWMClass=counter
