@@ -883,6 +883,7 @@ impl Ui {
         &self.nodes
     }
 
+    #[inline]
     pub fn find_node(&self, id: &str) -> Option<&Node> {
         if id.is_empty() {
             return None;

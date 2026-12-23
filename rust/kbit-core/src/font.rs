@@ -432,7 +432,20 @@ fn cont_bytes_u64(w: u64) -> usize {
 fn count_valid_utf8_chars(bytes: &[u8]) -> usize {
     let mut count = 0usize;
     let (chunks32, rem32) = bytes.as_chunks::<32>();
-    for c in chunks32 {
+    let mut idx = 0usize;
+    while idx < chunks32.len() {
+        let c = &chunks32[idx];
+        let w0 = u64::from_ne_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        let w1 = u64::from_ne_bytes([c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]]);
+        let w2 = u64::from_ne_bytes([c[16], c[17], c[18], c[19], c[20], c[21], c[22], c[23]]);
+        let w3 = u64::from_ne_bytes([c[24], c[25], c[26], c[27], c[28], c[29], c[30], c[31]]);
+        if ((w0 | w1 | w2 | w3) & 0x8080_8080_8080_8080) != 0 {
+            break;
+        }
+        count += 32;
+        idx += 1;
+    }
+    for c in &chunks32[idx..] {
         let w0 = u64::from_ne_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
         let w1 = u64::from_ne_bytes([c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]]);
         let w2 = u64::from_ne_bytes([c[16], c[17], c[18], c[19], c[20], c[21], c[22], c[23]]);
@@ -1038,6 +1051,9 @@ fn blit_glyph_1x_fast(
     bold: bool,
 ) {
     let width = if bold { 9 } else { 8 };
+    if stride < width {
+        return;
+    }
     let start = y * stride + x;
     let end = start + 15 * stride + width;
     let area = &mut buf[start..end];
@@ -1046,8 +1062,9 @@ fn blit_glyph_1x_fast(
             if bits == 0 {
                 continue;
             }
-            let dst: &mut [u32; 8] = (&mut row_slice[..8]).try_into().unwrap();
-            blit_row8_mask(dst, bits, px);
+            if let Ok(dst) = <&mut [u32; 8]>::try_from(&mut row_slice[..8]) {
+                blit_row8_mask(dst, bits, px);
+            }
         }
     } else {
         for (row_slice, &bits) in area.chunks_mut(stride).zip(g.iter()) {
@@ -1055,8 +1072,9 @@ fn blit_glyph_1x_fast(
                 continue;
             }
             let m = bits | (bits >> 1);
-            let dst: &mut [u32; 8] = (&mut row_slice[..8]).try_into().unwrap();
-            blit_row8_mask(dst, m, px);
+            if let Ok(dst) = <&mut [u32; 8]>::try_from(&mut row_slice[..8]) {
+                blit_row8_mask(dst, m, px);
+            }
             if (bits & 0x01) != 0 {
                 row_slice[8] = px;
             }
@@ -1075,6 +1093,9 @@ fn blit_glyph_2x_fast(
     bold: bool,
 ) {
     let width = if bold { 17 } else { 16 };
+    if stride < width {
+        return;
+    }
     let start = y * stride + x;
     let end = start + 31 * stride + width;
     let area = &mut buf[start..end];
