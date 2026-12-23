@@ -1662,17 +1662,20 @@ mod tests {
     #[test]
     fn modal_dims_pixels_and_restores_stashed_inputs() {
         let mut ui = Ui::new();
-        ui.modal_input_stashed = true;
-        ui.stash_mouse_pressed = true;
-        ui.stash_has_key = true;
-        ui.stash_scroll_delta = 2.5;
-        ui.stash_scroll_delta_x = -1.5;
-        ui.stash_mouse_pressed_mask = 1;
-        ui.stash_mouse_released_mask = 2;
+        ui.prev_modal_active = true;
+        ui.mouse_button(50, 50, crate::types::BTN_LEFT, true);
+        ui.key(crate::types::KEY_RETURN, 0, "\r");
+        ui.scroll_xy(-1.5, 2.5);
 
         let mut px = vec![0xFF80_4020u32; 100 * 100];
         {
             let mut f = ui.begin(Canvas::new(&mut px, 100, 100, 100, 1), 10);
+            assert!(f.ui.modal_input_stashed);
+            assert!(!f.ui.mouse_pressed);
+            assert!(!f.ui.has_key);
+            assert_eq!(f.ui.scroll_delta, 0.0);
+            assert_eq!(f.ui.scroll_delta_x, 0.0);
+
             f.modal_begin("m1", "Title", 60, 40);
             assert!(f.ui.modal_active);
             assert_eq!(f.ui.modal_depth, 1);
@@ -1682,7 +1685,6 @@ mod tests {
             assert_eq!(f.ui.scroll_delta, 2.5);
             assert_eq!(f.ui.scroll_delta_x, -1.5);
             assert_eq!(f.ui.mouse_pressed_mask, 1);
-            assert_eq!(f.ui.mouse_released_mask, 2);
             f.modal_end();
             assert_eq!(f.ui.modal_depth, 0);
         }

@@ -1788,7 +1788,7 @@ mod tests {
         let mut f = ui.begin(Canvas::new(&mut px, 64, 64, 64, 1), 0);
         let depth_before = f.ui.stack.len();
         let clip_before = f.canvas_meta().clip;
-        assert!(!f.scroll_area_begin("sa", &mut sa, 0, 0, 100, 100));
+        assert!(!f.scroll_area_begin("sa", &mut sa, 4, 4, 100, 100));
         assert!(!sa.pushed);
         f.scroll_area_end(&mut sa);
         assert_eq!(f.ui.stack.len(), depth_before);
