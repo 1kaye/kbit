@@ -697,9 +697,9 @@ fn hash_bytes64(bytes: &[u8]) -> u64 {
         let w2 = u64::from_ne_bytes([c[16], c[17], c[18], c[19], c[20], c[21], c[22], c[23]]);
         let w3 = u64::from_ne_bytes([c[24], c[25], c[26], c[27], c[28], c[29], c[30], c[31]]);
         h0 = (h0 ^ w0).wrapping_mul(0x9E37_79B1_85EB_CA87);
-        h1 = (h1 ^ w1).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-        h2 = (h2 ^ w2).wrapping_mul(0x1656_67B1_9E37_79F9);
-        h3 = (h3 ^ w3).wrapping_mul(0x85EB_CA77_C2B2_AE63);
+        h1 = h1.wrapping_add(w1).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+        h2 = (h2 ^ w2).rotate_left(7).wrapping_mul(0x1656_67B1_9E37_79F9);
+        h3 = h3.wrapping_add(w3).rotate_right(11).wrapping_mul(0x85EB_CA77_C2B2_AE63);
     }
     let mut h = h0 ^ (h1 << 1) ^ (h2 >> 1) ^ (h3 << 3);
     let (chunks8, tail8) = tail32.as_chunks::<8>();
@@ -2206,6 +2206,9 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         htot: i64,
         layer: i32,
     ) {
+        if !self.with_canvas(|c| c.is_valid()) {
+            return;
+        }
         let sc = self.scale();
         let input_focus = self.ui.theme.input_focus;
         let text_dim = self.ui.theme.text_dim;
@@ -2235,10 +2238,11 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             None => (false, 0, 0),
         };
         let caret_pos = self.ui.caret_pos;
-        let ime_pre = self.ui.ime_preedit;
+        let ime_pre = if ime { Some(self.ui.ime_preedit) } else { None };
         let ime_c0 = self.ui.ime_preedit_c0;
         let ime_c1 = self.ui.ime_preedit_c1;
-        let ce = self.ui.text_rt.wcache[m.ce_idx];
+        let start_line = if sy > 0 && lh > 0 { sy / lh } else { 0 };
+        let (mut cur, mut off) = wcache_seek_line(&self.ui.text_rt.wcache[m.ce_idx], start_line);
 
         self.with_canvas(|c| {
             if s.is_empty() && !ime && !foc {
@@ -2248,8 +2252,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                     draw::text_clipped(c, m.text_rect.x, m.text_rect.y, m.inner_w, pstr, text_dim);
                 }
             } else if tail || (!s.is_empty() && m.inner_w >= FONT_W * sc) {
-                let start_line = if sy > 0 && lh > 0 { sy / lh } else { 0 };
-                let (mut cur, mut off) = wcache_seek_line(&ce, start_line);
                 let mut dt = false;
                 while cur < 1_000_000 {
                     let Some((ls, vl)) = ml_next_line(s, m.inner_w, sc, wrap, tail, &mut off, &mut dt)
@@ -2269,6 +2271,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                             (0, 0)
                         };
                         if ime && cur == cl {
+                            let pre_str = ime_pre.as_ref().map_or("", |p| p.as_str());
                             draw_line_with_ime(
                                 c,
                                 m.text_rect.x - sx,
@@ -2278,7 +2281,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                                 (caret_pos - (l_s as i32)).clamp(0, vl as i32),
                                 l0,
                                 l1,
-                                ime_pre.as_str(),
+                                pre_str,
                                 ime_c0,
                                 ime_c1,
                                 text_pri,
