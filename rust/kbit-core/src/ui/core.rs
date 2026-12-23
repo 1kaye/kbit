@@ -1194,6 +1194,11 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         });
     }
 
+    pub fn toast(&mut self, msg: &str, duration_ms: i64) {
+        let now = self.ui.now_ms;
+        self.ui.toast_show(msg, duration_ms, now);
+    }
+
     pub fn toast_draw(&mut self) {
         if self.ui.toast_msg.is_empty() {
             return;
@@ -1793,5 +1798,19 @@ mod tests {
         ui.reset();
         assert_ne!(ui.ui_gen, old_gen);
         assert!(ui.nodes().is_empty());
+    }
+
+    #[test]
+    fn frame_toast_uses_current_now_ms() {
+        let mut ui = Ui::new();
+        let mut fb = make_fb(300, 200);
+        ui.frame(Canvas::new(&mut fb, 300, 200, 300, 1), 1000, |f| {
+            f.toast("Hi", 250);
+        });
+        assert_eq!(ui.toast_msg.as_str(), "Hi");
+        assert_eq!(ui.toast_until_ms, 1250);
+        assert!(ui.find_node("_toast").is_some());
+        ui.frame(Canvas::new(&mut fb, 300, 200, 300, 1), 1250, |_| {});
+        assert!(ui.find_node("_toast").is_none());
     }
 }

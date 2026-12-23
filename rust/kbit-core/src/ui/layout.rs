@@ -545,6 +545,27 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         font::text_width(text, sc) + sc * 14
     }
 
+    pub fn available_rect(&self) -> Rect {
+        let Some(lay) = self.ui.stack.last() else {
+            return Rect::ZERO;
+        };
+        let aw =
+            ((lay.bounds.x as i64) + (lay.bounds.w as i64) - (lay.pad as i64) - (lay.cur_x as i64))
+                .clamp(0, (i32::MAX / 2) as i64) as i32;
+        let ah =
+            ((lay.bounds.y as i64) + (lay.bounds.h as i64) - (lay.pad as i64) - (lay.cur_y as i64))
+                .clamp(0, (i32::MAX / 2) as i64) as i32;
+        Rect::new(lay.cur_x, lay.cur_y, aw, ah)
+    }
+
+    pub fn remaining_w(&self) -> i32 {
+        self.available_rect().w
+    }
+
+    pub fn remaining_h(&self) -> i32 {
+        self.available_rect().h
+    }
+
     pub fn alloc_rect(&mut self, w: i32, h: i32) -> Rect {
         let Some(lay) = self.ui.stack.last_mut() else {
             return Rect::ZERO;
@@ -843,5 +864,30 @@ mod tests {
             f.split_end();
         });
         assert!((split_r - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn available_rect_and_remaining_track_cursor_and_pad() {
+        let mut ui = Ui::new();
+        let mut fb = vec![0u32; 400 * 300];
+        ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 0, |f| {
+            assert_eq!(f.available_rect(), Rect::new(0, 0, 400, 300));
+            assert_eq!(f.remaining_w(), 400);
+            assert_eq!(f.remaining_h(), 300);
+
+            f.vbox_begin("v", 200, 150, 10, 5);
+            assert_eq!(f.available_rect(), Rect::new(10, 10, 180, 130));
+            let _ = f.alloc_rect(50, 30);
+            assert_eq!(f.available_rect(), Rect::new(10, 45, 180, 95));
+            assert_eq!(f.remaining_w(), 180);
+            assert_eq!(f.remaining_h(), 95);
+            f.vbox_end();
+
+            f.hbox_begin("h", 200, 40, 5, 6);
+            let _ = f.alloc_rect(40, 20);
+            assert_eq!(f.remaining_w(), 144);
+            assert_eq!(f.remaining_h(), 30);
+            f.hbox_end();
+        });
     }
 }

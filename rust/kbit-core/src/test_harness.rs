@@ -392,6 +392,16 @@ impl TestHarness {
         self.find(id).is_some_and(|n| n.rect == expected)
     }
 
+    pub fn assert_clean(&self) {
+        assert!(
+            !self.ui.overflowed(),
+            "ui node overflow: {} dropped",
+            self.ui.overflow_count()
+        );
+        let issues = self.lint(16);
+        assert!(issues.is_empty(), "lint issues: {issues:?}");
+    }
+
     fn resolve_rect<F>(&mut self, id: &str, draw: &mut F) -> Option<Rect>
     where
         F: FnMut(&mut UiFrame<'_, '_>),
@@ -1981,5 +1991,34 @@ mod tests {
         let total64 = lint_with_viewport(&ui64, 400, 300, &mut out, 32);
         assert!(total64 >= 3);
         assert!(out.iter().any(|i| i.kind == LintKind::Overlap));
+    }
+
+    #[test]
+    fn harness_assert_clean_passes_and_catches_issues() {
+        let mut h = TestHarness::new(320, 240, 1).unwrap();
+        h.frame(|f| {
+            f.vbox_begin("root", 0, 0, 8, 8);
+            f.label("lbl", "Clean", f.theme.text_pri);
+            f.vbox_end();
+        });
+        h.assert_clean();
+
+        let mut bad = TestHarness::new(320, 240, 1).unwrap();
+        bad.ui.nodes.push(make_node(
+            "oob",
+            "",
+            WidgetKind::Button,
+            Rect::new(300, 10, 50, 20),
+            Rect::new(0, 0, 320, 240),
+            -1,
+            true,
+        ));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bad.assert_clean()));
+        assert!(caught.is_err());
+
+        let mut ov = TestHarness::new(320, 240, 1).unwrap();
+        ov.ui.node_overflow_count = 1;
+        let caught_ov = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ov.assert_clean()));
+        assert!(caught_ov.is_err());
     }
 }

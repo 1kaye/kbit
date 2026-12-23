@@ -243,6 +243,21 @@ impl<const N: usize> fmt::Write for SmallStr<N> {
     }
 }
 
+#[macro_export]
+macro_rules! kfmt {
+    (&mut $buf:expr, $($arg:tt)*) => {{
+        let __kfmt_buf = &mut ($buf);
+        __kfmt_buf.clear();
+        let _ = ::core::fmt::Write::write_fmt(__kfmt_buf, ::core::format_args!($($arg)*));
+        __kfmt_buf.as_str()
+    }};
+    ($($arg:tt)*) => {{
+        let mut __kfmt_buf = $crate::LabelStr::new();
+        let _ = ::core::fmt::Write::write_fmt(&mut __kfmt_buf, ::core::format_args!($($arg)*));
+        __kfmt_buf
+    }};
+}
+
 pub type IdStr = SmallStr<UI_ID_MAX>;
 pub type LabelStr = SmallStr<UI_LABEL_MAX>;
 pub type ValueStr = SmallStr<64>;
@@ -1064,5 +1079,23 @@ mod tests {
     fn widget_kind_count_matches_names() {
         assert_eq!(WidgetKind::DndTarget as usize + 1, WIDGET_KIND_COUNT);
         assert_eq!(WidgetKind::DndTarget.as_str(), "dnd_target");
+    }
+
+    #[test]
+    fn kfmt_formats_into_small_str_and_label_str() {
+        let mut buf = SmallStr::<16>::new();
+        buf.set("stale");
+        let s = kfmt!(&mut buf, "n={} ok", 42);
+        assert_eq!(s, "n=42 ok");
+        assert_eq!(buf.as_str(), "n=42 ok");
+
+        let mut tiny = SmallStr::<5>::new();
+        let t = kfmt!(&mut tiny, "aéé{}", 1);
+        assert_eq!(t, "aéé");
+
+        let lbl = kfmt!("Count: {}", -7);
+        assert_eq!(lbl.as_str(), "Count: -7");
+        assert_eq!(lbl.capacity(), UI_LABEL_MAX);
+        assert_eq!(kfmt!("plain").as_str(), "plain");
     }
 }
