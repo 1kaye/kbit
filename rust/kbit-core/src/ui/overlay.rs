@@ -1676,6 +1676,7 @@ mod tests {
             assert_eq!(f.ui.scroll_delta, 0.0);
             assert_eq!(f.ui.scroll_delta_x, 0.0);
 
+            f.with_canvas(|c| c.px.fill(0xFF80_4020));
             f.modal_begin("m1", "Title", 60, 40);
             assert!(f.ui.modal_active);
             assert_eq!(f.ui.modal_depth, 1);
