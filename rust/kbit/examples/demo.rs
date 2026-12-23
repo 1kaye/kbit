@@ -4,9 +4,9 @@ use kbit::draw;
 use kbit::loop_ev::{EventLoop, LoopControl, handle_csd_control};
 use kbit::wl::{WlCallbacks, WlConfig, WlWindow};
 use kbit::{
-    Anim, BTN_RIGHT, BtnStyle, Ease, FONT_H, Image, ImgFmt, KEY_ESCAPE, MOD_CTRL, Rect,
+    Anim, BTN_RIGHT, BtnStyle, Ease, FONT_H, Grid, Image, ImgFmt, KEY_ESCAPE, MOD_CTRL, Rect,
     ScrollAreaState, ScrollState, TableCol, TableSort, TableState, TextAreaOpts, TextInputOpts,
-    TextStyle, UI_MAX_NODES, Ui, UiFrame, VERSION_STR,
+    TextStyle, UI_MAX_NODES, Ui, UiFrame, VERSION_STR, WIDGET_KIND_COUNT,
 };
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -47,7 +47,7 @@ const BASE_ROWS: &[TableRow] = &[
     TableRow { name: "picker.rs", size_kb: 24, layer: "sys", path: "rust/kbit/src/picker.rs" },
     TableRow { name: "build.rs", size_kb: 6, layer: "build", path: "rust/kbit/build.rs" },
     TableRow { name: "counter.rs", size_kb: 5, layer: "app", path: "rust/kbit/examples/counter.rs" },
-    TableRow { name: "demo.rs", size_kb: 24, layer: "app", path: "rust/kbit/examples/demo.rs" },
+    TableRow { name: "demo.rs", size_kb: 28, layer: "app", path: "rust/kbit/examples/demo.rs" },
     TableRow { name: "kbit-bench", size_kb: 34, layer: "bench", path: "rust/kbit-bench/src/main.rs" },
     TableRow { name: "parity_and_props", size_kb: 40, layer: "test", path: "rust/kbit-core/tests/parity_and_props.rs" },
     TableRow { name: "zero_alloc_frame", size_kb: 4, layer: "test", path: "rust/kbit-core/tests/zero_alloc_frame.rs" },
@@ -55,36 +55,78 @@ const BASE_ROWS: &[TableRow] = &[
     TableRow { name: "README.md", size_kb: 11, layer: "doc", path: "README.md" },
 ];
 
+const VIEW_DOC: &str = concat!(
+    "kbit::text_view is a read-only, word-wrapped, scrollable text widget ",
+    "with O(1) wrap-cache validation, drag-selection, Ctrl+C copy, and zero ",
+    "per-frame heap allocations.\n\n",
+    "Features demonstrated across all 5 tabs:\n",
+    "- Inputs: plain text_input, prefix, locked suffix, password, read-only, ",
+    "selectable label, float/int sliders, stepper, accordion, select, dropdown, ",
+    "toggle, checkbox, radio, pills.\n",
+    "- Buttons & Grid: all 6 BtnStyle variants, badges, removable chips, ",
+    "centered labels, kv_rows, 3-col grid with colspan, popover + nested dropdown, ",
+    "context menu, modal, toast, tooltip, and all 4 Ease curves.\n",
+    "- Text & Scroll: text_view, virtualized scroll_list (200 rows), multiline ",
+    "text_area with Undo/Redo & word-wrap toggle, and 2D scroll_area.\n",
+    "- Data & DnD: sortable/resizable/h-scroll table with keyboard nav, internal ",
+    "DnD source/target, external Wayland file drop, and register_custom.\n",
+    "- Canvas & Draw: pan/drag/stamp canvas, XRGB/ARGB/RGBA images, nearest vs ",
+    "bilinear scaling, styled/selected text, UTF-8 glyphs, and scrollbars."
+);
+
+const SWATCH_COLORS: [u32; 6] = [0x3B82F6, 0x22C55E, 0xF59E0B, 0xEF4444, 0xA855F7, 0x14B8A6];
+
 struct DemoState {
     active_tab: usize,
-    quality_pill: usize,
-    radio_mode: i32,
-    sort_mode: usize,
+    badge_on: bool,
+    split_ratio: f32,
+    text_split: f32,
+    data_split: f32,
+    gfx_split: f32,
+
+    plain_input: String,
+    prefixed_input: String,
+    suffix_input: String,
+    secret_input: String,
+    readonly_input: String,
+
+    toggle_val: bool,
+    check_val: bool,
+    radio_val: i32,
+    pill_idx: usize,
+    select_idx: usize,
+    dd_idx: usize,
     dd_open: bool,
+
+    gain: f32,
+    gain_anim: Anim,
+    int_pct: i32,
+    workers: i32,
+    acc_open: bool,
+
+    chip_sel: [bool; 4],
+    chip_vis: [bool; 4],
+    active_btn: bool,
+    btn_clicks: i32,
+
     pop_open: bool,
-    pop_dd_open: bool,
     pop_dd_idx: usize,
+    pop_dd_open: bool,
     menu_open: bool,
     menu_ax: i32,
     menu_ay: i32,
-    acc_open: bool,
-    live_active: bool,
-    strict_mode: bool,
     show_modal: bool,
-    split_ratio: f32,
-    data_split_ratio: f32,
-    gfx_split_ratio: f32,
-    gain: f32,
-    gain_anim: Anim,
-    concurrency: i32,
-    filename: String,
+
+    ease_target: f32,
+    ease_anims: [Anim; 4],
+
+    view_scroll: i32,
+    list: ScrollState,
     notes: String,
     notes_scroll: i32,
-    last_drop: String,
-    chip_sel: [bool; 3],
-    chip_vis: [bool; 3],
-    list: ScrollState,
-    lab_scroll: ScrollAreaState,
+    notes_wrap: bool,
+    sa: ScrollAreaState,
+
     cols: [TableCol<'static>; 4],
     sort: TableSort,
     table_scroll: i32,
@@ -92,6 +134,9 @@ struct DemoState {
     selected_row: i32,
     dnd_count: i32,
     dnd_payload: [u8; 4],
+    last_drop: String,
+    swatch_idx: usize,
+
     dot_x: i32,
     dot_y: i32,
     pan_x: i32,
@@ -99,61 +144,89 @@ struct DemoState {
     stamp_x: [i32; DEMO_MAX_STAMPS],
     stamp_y: [i32; DEMO_MAX_STAMPS],
     stamp_count: usize,
-    clicks: i32,
-    test_pattern: [u32; 16 * 16],
+    pat_xrgb: [u32; 16 * 16],
+    pat_argb: [u32; 16 * 16],
+    pat_rgba: [u32; 16 * 16],
 }
 
 impl DemoState {
     fn new() -> Self {
-        let mut pat = [0u32; 16 * 16];
+        let mut xrgb = [0u32; 16 * 16];
+        let mut argb = [0u32; 16 * 16];
+        let mut rgba = [0u32; 16 * 16];
         for y in 0..16 {
             for x in 0..16 {
                 let r = ((x * 255) / 15) as u32;
                 let g = ((y * 255) / 15) as u32;
-                let b = if (((x / 2) + (y / 2)) & 1) != 0 {
-                    210u32
-                } else {
-                    40u32
-                };
-                pat[y * 16 + x] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+                let b = if (((x / 2) + (y / 2)) & 1) != 0 { 220 } else { 40 };
+                let a = if (3..=12).contains(&x) && (3..=12).contains(&y) { 255 } else { 110 };
+                let pr = (r * a) / 255;
+                let pg = (g * a) / 255;
+                let pb = (b * a) / 255;
+                let idx = y * 16 + x;
+                xrgb[idx] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+                argb[idx] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+                rgba[idx] = (a << 24) | (b << 16) | (g << 8) | r;
             }
         }
         Self {
             active_tab: 0,
-            quality_pill: 0,
-            radio_mode: 0,
-            sort_mode: 0,
+            badge_on: true,
+            split_ratio: 0.50,
+            text_split: 0.46,
+            data_split: 0.62,
+            gfx_split: 0.56,
+
+            plain_input: String::from("plain text"),
+            prefixed_input: String::from("example.org/file"),
+            suffix_input: String::new(),
+            secret_input: String::from("hunter2"),
+            readonly_input: String::from("kbit v0.5.0 (read-only)"),
+
+            toggle_val: true,
+            check_val: true,
+            radio_val: 0,
+            pill_idx: 0,
+            select_idx: 1,
+            dd_idx: 0,
             dd_open: false,
+
+            gain: 0.65,
+            gain_anim: Anim::new(0.65),
+            int_pct: 42,
+            workers: 4,
+            acc_open: true,
+
+            chip_sel: [true, false, false, true],
+            chip_vis: [true, true, true, true],
+            active_btn: true,
+            btn_clicks: 0,
+
             pop_open: false,
-            pop_dd_open: false,
             pop_dd_idx: 0,
+            pop_dd_open: false,
             menu_open: false,
             menu_ax: 0,
             menu_ay: 0,
-            acc_open: true,
-            live_active: true,
-            strict_mode: true,
             show_modal: false,
-            split_ratio: 0.50,
-            data_split_ratio: 0.58,
-            gfx_split_ratio: 0.54,
-            gain: 0.65,
-            gain_anim: Anim::new(0.65),
-            concurrency: 3,
-            filename: String::new(),
+
+            ease_target: 1.0,
+            ease_anims: [Anim::new(0.0); 4],
+
+            view_scroll: 0,
+            list: ScrollState::default(),
             notes: concat!(
-                "Multiline TextArea with word-wrap, Up/Down/Enter, drag-select,\n",
-                "Ctrl+C/X/V clipboard, IME preedit, and Undo/Redo:\n",
-                "  Ctrl+Z undo   |   Ctrl+Shift+Z or Ctrl+Y redo\n",
-                "Drop files from your compositor onto the drop zone below."
+                "Editable multiline TextArea:\n",
+                "- Word-wrap toggle above\n",
+                "- Drag-select, Up/Down/Home/End\n",
+                "- Ctrl+C/X/V clipboard + IME preedit\n",
+                "- Ctrl+Z undo | Ctrl+Shift+Z / Ctrl+Y redo"
             )
             .to_string(),
             notes_scroll: 0,
-            last_drop: String::new(),
-            chip_sel: [true, false, false],
-            chip_vis: [true, true, true],
-            list: ScrollState::default(),
-            lab_scroll: ScrollAreaState::default(),
+            notes_wrap: true,
+            sa: ScrollAreaState::default(),
+
             cols: [
                 TableCol { label: "Module", width: 170.0, min_width: 90.0, resizable: true, sortable: true },
                 TableCol { label: "Size", width: 84.0, min_width: 60.0, resizable: true, sortable: true },
@@ -166,32 +239,46 @@ impl DemoState {
             selected_row: 0,
             dnd_count: 0,
             dnd_payload: 1i32.to_ne_bytes(),
+            last_drop: String::new(),
+            swatch_idx: 0,
+
             dot_x: 160,
-            dot_y: 140,
+            dot_y: 120,
             pan_x: 0,
             pan_y: 0,
             stamp_x: [0; DEMO_MAX_STAMPS],
             stamp_y: [0; DEMO_MAX_STAMPS],
             stamp_count: 0,
-            clicks: 0,
-            test_pattern: pat,
+            pat_xrgb: xrgb,
+            pat_argb: argb,
+            pat_rgba: rgba,
         }
     }
 
-    fn reset_controls(&mut self) {
+    fn reset_inputs(&mut self) {
+        self.plain_input = String::from("plain text");
+        self.prefixed_input = String::from("example.org/file");
+        self.suffix_input.clear();
+        self.secret_input = String::from("hunter2");
+        self.toggle_val = true;
+        self.check_val = true;
+        self.radio_val = 0;
+        self.pill_idx = 0;
+        self.select_idx = 1;
+        self.dd_idx = 0;
         self.gain = 0.65;
-        self.concurrency = 3;
-        self.quality_pill = 0;
-        self.radio_mode = 0;
-        self.sort_mode = 0;
-        self.split_ratio = 0.50;
-        self.filename.clear();
-        self.chip_sel = [true, false, false];
-        self.chip_vis = [true, true, true];
+        self.int_pct = 42;
+        self.workers = 4;
+        self.chip_sel = [true, false, false, true];
+        self.chip_vis = [true, true, true, true];
+    }
+
+    fn replay_ease(&mut self) {
+        self.ease_target = if self.ease_target > 0.5 { 0.0 } else { 1.0 };
     }
 }
 
-fn compare_table_rows(a: &TableRow, b: &TableRow, s: TableSort) -> Ordering {
+fn compare_rows(a: &TableRow, b: &TableRow, s: TableSort) -> Ordering {
     let cmp = match s.sort_col {
         0 => a.name.cmp(b.name),
         1 => a.size_kb.cmp(&b.size_kb),
@@ -206,28 +293,28 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
 
     frame.topbar_begin("topbar", 34);
     frame.label("brand", "kbit", theme.accent);
-    frame.spacer(8);
+    frame.spacer(6);
     if frame.badge(
-        "badge_mode",
-        if d.live_active { "SAFE RUST" } else { "PAUSED" },
-        if d.live_active { theme.green } else { theme.amber },
-        if d.live_active { theme.green_bg } else { theme.amber_bg },
-        if d.live_active { theme.green_bdr } else { theme.amber_bdr },
+        "badge_top",
+        if d.badge_on { "RUST" } else { "OFF" },
+        if d.badge_on { theme.green } else { theme.amber },
+        if d.badge_on { theme.green_bg } else { theme.amber_bg },
+        if d.badge_on { theme.green_bdr } else { theme.amber_bdr },
         true,
     ) {
-        d.live_active = !d.live_active;
+        d.badge_on = !d.badge_on;
         let now = frame.now_ms;
         frame.toast_show(
-            if d.live_active { "Live state active" } else { "Live state paused" },
-            2000,
+            if d.badge_on { "State active" } else { "State paused" },
+            1600,
             now,
         );
     }
-    frame.spacer(12);
-    const TAB_LABELS: [&str; 3] = ["Controls", "Data", "Graphics"];
-    frame.tabs("main_tabs", &TAB_LABELS, &mut d.active_tab);
-    let modal_btn_w = frame.measure_button_w("Modal");
-    frame.spacer_flex(modal_btn_w);
+    frame.spacer(8);
+    const TABS: [&str; 5] = ["Input", "Btns", "Text", "Data", "Draw"];
+    frame.tabs("main_tabs", &TABS, &mut d.active_tab);
+    let modal_w = frame.measure_button_w("Modal");
+    frame.spacer_flex(modal_w);
     if frame.button("btn_open_modal", "Modal", BtnStyle::Normal) {
         d.show_modal = true;
     }
@@ -235,88 +322,95 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
 
     frame.body_begin("content", 26, 12, 10);
 
-    let mut toast_tip_rect = Rect::ZERO;
-    let mut info_anchor = Rect::ZERO;
+    let mut pop_anchor = Rect::ZERO;
+    let mut tip_rect = Rect::ZERO;
 
     match d.active_tab {
         0 => {
-            frame.split_begin_drag("main_split", false, &mut d.split_ratio, 0.32, 0.70, 12);
+            frame.split_begin_drag("inp_split", false, &mut d.split_ratio, 0.34, 0.68, 12);
 
-            frame.panel_begin("panel_left", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
-            frame.label("sec_controls", "CONTROLS & INPUTS (R-CLICK MENU)", theme.text_sec);
+            frame.panel_begin("inp_left", 0, 0, 12, 6, theme.panel_bg, theme.hairline);
+            frame.label("hdr_txt_inputs", "TEXT INPUT VARIANTS", theme.text_sec);
             frame.divider();
 
-            frame.row_begin("btn_row", 28, 8);
-            if frame.button("btn_primary", "Toast", BtnStyle::Primary) {
-                d.clicks += 1;
-                let tmsg = format!("Primary action #{} triggered", d.clicks);
+            frame.label("lbl_plain", "Plain (no suffix)", theme.text_dim);
+            let mut sub_plain = false;
+            frame.text_input(
+                "inp_plain",
+                &mut d.plain_input,
+                128,
+                Some("Type anything..."),
+                0,
+                Some(&mut sub_plain),
+            );
+            if sub_plain {
                 let now = frame.now_ms;
-                frame.toast_show(&tmsg, 2200, now);
+                let msg = format!("Plain submitted: {}", d.plain_input);
+                frame.toast_show(&msg, 2000, now);
             }
-            if let Some(bt) = frame.find_node("btn_primary") {
-                toast_tip_rect = bt.rect;
-            }
-            if frame.button("btn_info", "Info", BtnStyle::Normal) {
-                d.pop_open = !d.pop_open;
-            }
-            if let Some(bi) = frame.find_node("btn_info") {
-                info_anchor = bi.rect;
-            }
-            if frame.button("btn_secondary", "Reset", BtnStyle::Normal) {
-                d.reset_controls();
-            }
-            frame.row_end();
 
-            frame.toggle("tog_live", "Live state updates", &mut d.live_active);
-            frame.checkbox("chk_strict", "Strict layout validation", &mut d.strict_mode);
-
-            frame.row_begin("radio_row", 22, 14);
-            frame.radio("rad_auto", "Auto", &mut d.radio_mode, 0);
-            frame.radio("rad_fast", "Fast", &mut d.radio_mode, 1);
-            frame.radio("rad_qual", "Quality", &mut d.radio_mode, 2);
-            frame.row_end();
-
-            const QUALS: [&str; 4] = ["Best", "1080p", "720p", "Audio"];
-            frame.pills("qual_pills", &QUALS, &mut d.quality_pill);
-
-            const SORTS: [&str; 3] = ["Newest", "Name", "Size"];
-            frame.dropdown("dd_sort", "Sort Order", &SORTS, &mut d.sort_mode, &mut d.dd_open);
-
-            let mut submitted = false;
-            let iopts = TextInputOpts {
-                placeholder: Some("output-name"),
-                locked_suffix: Some(".png"),
-                ..TextInputOpts::default()
+            frame.label("lbl_prefix", "Prefix (https://)", theme.text_dim);
+            let prefix_opts = TextInputOpts {
+                prefix: Some("https://"),
+                placeholder: Some("host/path"),
+                ..Default::default()
             };
-            frame.text_input_ex("txt_file", &mut d.filename, 95, 0, &iopts, Some(&mut submitted));
-            if submitted {
-                let name = if d.filename.is_empty() {
-                    "untitled"
-                } else {
-                    d.filename.as_str()
-                };
+            frame.text_input_ex("inp_prefix", &mut d.prefixed_input, 128, 0, &prefix_opts, None);
+
+            frame.label("lbl_suffix", "Locked suffix (.png)", theme.text_dim);
+            let mut sub_suf = false;
+            let suf_opts = TextInputOpts {
+                locked_suffix: Some(".png"),
+                placeholder: Some("output-name"),
+                ..Default::default()
+            };
+            frame.text_input_ex(
+                "inp_suffix",
+                &mut d.suffix_input,
+                95,
+                0,
+                &suf_opts,
+                Some(&mut sub_suf),
+            );
+            if sub_suf {
+                let name = if d.suffix_input.is_empty() { "untitled" } else { &d.suffix_input };
                 let msg = format!("Saved: {name}.png");
                 let now = frame.now_ms;
-                frame.toast_show(&msg, 2200, now);
+                frame.toast_show(&msg, 2000, now);
             }
 
+            frame.label("lbl_pw", "Password masked", theme.text_dim);
+            let pw_opts = TextInputOpts {
+                password: true,
+                placeholder: Some("secret"),
+                ..Default::default()
+            };
+            frame.text_input_ex("inp_pw", &mut d.secret_input, 64, 0, &pw_opts, None);
+
+            frame.label("lbl_ro", "Read-only (copyable)", theme.text_dim);
+            let ro_opts = TextInputOpts {
+                read_only: true,
+                ..Default::default()
+            };
+            frame.text_input_ex("inp_ro", &mut d.readonly_input, 64, 0, &ro_opts, None);
+
+            frame.divider();
             frame.label_selectable(
                 "lbl_sel",
-                "Selectable: drag, dbl/triple-click, Ctrl+C",
+                "Selectable label: drag, dbl/triple-click, Ctrl+C",
                 theme.text_sec,
             );
             frame.panel_end();
 
             frame.split_next();
 
-            frame.panel_begin("panel_right", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
-            frame.label("sec_meters", "METERS & VIRTUAL LIST", theme.text_sec);
-            frame.divider();
+            frame.panel_begin("inp_right", 0, 0, 8, 3, theme.panel_bg, theme.hairline);
+            frame.label("hdr_choice", "RANGE, CHOICE & METERS", theme.text_sec);
 
-            if frame.slider_f("sld_gain", "Gain / Progress", &mut d.gain, 0.0, 1.0, 0) {
+            if frame.slider_f("sld_gain", "Float Gain", &mut d.gain, 0.0, 1.0, 0) {
                 d.gain_anim.set(d.gain);
             }
-            frame.row_begin("gain_presets", 26, 6);
+            frame.row_begin("gain_presets", 24, 4);
             if frame.button("btn_g0", "0%", BtnStyle::Normal) {
                 d.gain = 0.0;
             }
@@ -326,46 +420,233 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
             if frame.button("btn_g100", "100%", BtnStyle::Normal) {
                 d.gain = 1.0;
             }
+            frame.spacer_flex(frame.measure_button_w("Reset"));
+            if frame.button("btn_reset_all", "Reset", BtnStyle::Danger) {
+                d.reset_inputs();
+            }
             frame.row_end();
-            frame.stepper_i("stp_jobs", "Workers", &mut d.concurrency, 1, 8, 1);
 
-            const CHIP_NAMES: [&str; 3] = ["wayland", "rust", "no-gl"];
-            frame.row_begin("chip_row", 24, 6);
-            for i in 0..3 {
+            frame.slider_i("sld_int", "Int Value", &mut d.int_pct, 0, 100, 0);
+            frame.stepper_i("stp_jobs", "Workers", &mut d.workers, 1, 16, 1);
+
+            if frame.accordion_begin("acc_meters", "Meters (accordion)", &mut d.acc_open) {
+                let anim_g = frame.anim_step(&mut d.gain_anim, d.gain, 180, Ease::OutCubic);
+                let glbl = format!("Gain ({:.0}%)", (anim_g * 100.0) as f64);
+                frame.progress("prog_gain", anim_g, 5, theme.prog_run, Some(&glbl));
+
+                let ilbl = format!("Int ({}%)", d.int_pct);
+                frame.progress("prog_int", d.int_pct as f32 / 100.0, 5, theme.accent, Some(&ilbl));
+
+                let wlbl = format!("Workers ({}/16)", d.workers);
+                frame.progress("prog_work", d.workers as f32 / 16.0, 5, theme.prog_done, Some(&wlbl));
+                frame.accordion_end();
+            }
+
+            frame.divider();
+            frame.row_begin("bool_row", 22, 10);
+            frame.toggle("tog_demo", "Toggle", &mut d.toggle_val);
+            frame.checkbox("chk_demo", "Check", &mut d.check_val);
+            frame.row_end();
+
+            frame.row_begin("rad_row", 20, 8);
+            frame.radio("rad_0", "Auto", &mut d.radio_val, 0);
+            frame.radio("rad_1", "Fast", &mut d.radio_val, 1);
+            frame.radio("rad_2", "Best", &mut d.radio_val, 2);
+            frame.row_end();
+
+            const PILLS: [&str; 3] = ["Best", "1080p", "720p"];
+            frame.pills("inp_pills", &PILLS, &mut d.pill_idx);
+
+            const SEL_OPTS: [&str; 3] = ["Compact", "Standard", "Expanded"];
+            frame.select("inp_select", "Select", &SEL_OPTS, &mut d.select_idx);
+
+            const DD_OPTS: [&str; 4] = ["Newest", "Oldest", "Name", "Size"];
+            frame.dropdown("inp_dd", "Dropdown", &DD_OPTS, &mut d.dd_idx, &mut d.dd_open);
+            frame.panel_end();
+            frame.split_end();
+        }
+        1 => {
+            frame.split_begin_drag("btn_split", false, &mut d.split_ratio, 0.35, 0.68, 12);
+
+            frame.panel_begin("btn_left", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
+            frame.label("hdr_btns", "ALL 6 BUTTON STYLES", theme.text_sec);
+            frame.divider();
+
+            frame.row_begin("btns_r1", 26, 6);
+            if frame.button("b_norm", "Normal", BtnStyle::Normal) {
+                d.btn_clicks += 1;
+            }
+            if frame.button("b_prim", "Primary", BtnStyle::Primary) {
+                d.btn_clicks += 1;
+            }
+            frame.row_end();
+
+            frame.row_begin("btns_r2", 26, 6);
+            if frame.button(
+                "b_act",
+                if d.active_btn { "Active*" } else { "Active" },
+                if d.active_btn { BtnStyle::Active } else { BtnStyle::Normal },
+            ) {
+                d.active_btn = !d.active_btn;
+                d.btn_clicks += 1;
+            }
+            if frame.button("b_dang", "Danger", BtnStyle::Danger) {
+                d.btn_clicks = 0;
+            }
+            frame.row_end();
+
+            frame.row_begin("btns_r3", 26, 6);
+            let _ = frame.button("b_dis", "Disabled", BtnStyle::Disabled);
+            if frame.button("b_ghost", "Ghost", BtnStyle::Ghost) {
+                d.btn_clicks += 1;
+            }
+            frame.row_end();
+
+            frame.label_centered("lbl_cnt", &format!("Total clicks: {}", d.btn_clicks), theme.text_sec);
+            frame.divider();
+
+            frame.label("hdr_badges", "BADGES & CHIPS", theme.text_sec);
+            frame.row_begin("badge_row", 24, 4);
+            let _ = frame.badge("bd_ok", "OK", theme.green, theme.green_bg, theme.green_bdr, false);
+            let _ = frame.badge("bd_warn", "WARN", theme.amber, theme.amber_bg, theme.amber_bdr, false);
+            let _ = frame.badge("bd_acc", "RUST", theme.accent, theme.pill_act_bg, theme.accent, false);
+            frame.row_end();
+
+            const CHIPS: [&str; 4] = ["wayland", "rust", "no-gl", "0-alloc"];
+            frame.row_begin("chips_r1", 24, 6);
+            for i in 0..2 {
                 if !d.chip_vis[i] {
                     continue;
                 }
                 let cid = format!("chip_{i}");
                 let mut rem = false;
-                if frame.chip(&cid, CHIP_NAMES[i], d.chip_sel[i], true, Some(&mut rem)) {
+                if frame.chip(&cid, CHIPS[i], d.chip_sel[i], true, Some(&mut rem)) {
                     d.chip_sel[i] = !d.chip_sel[i];
                 }
                 if rem {
                     d.chip_vis[i] = false;
                 }
             }
-            if d.chip_vis.iter().any(|&v| !v) {
-                frame.spacer_flex(frame.measure_button_w("Restore"));
-                if frame.button("btn_restore_chips", "Restore", BtnStyle::Normal) {
-                    d.chip_vis = [true, true, true];
+            frame.row_end();
+            frame.row_begin("chips_r2", 24, 6);
+            for i in 2..4 {
+                if !d.chip_vis[i] {
+                    continue;
                 }
+                let cid = format!("chip_{i}");
+                let mut rem = false;
+                if frame.chip(&cid, CHIPS[i], d.chip_sel[i], true, Some(&mut rem)) {
+                    d.chip_sel[i] = !d.chip_sel[i];
+                }
+                if rem {
+                    d.chip_vis[i] = false;
+                }
+            }
+            if d.chip_vis.iter().any(|&v| !v)
+                && frame.button("btn_chips_restore", "Restore", BtnStyle::Normal)
+            {
+                d.chip_vis = [true; 4];
             }
             frame.row_end();
 
-            if frame.accordion_begin("acc_prog", "Transfer Meters", &mut d.acc_open) {
-                let anim_gain = frame.anim_step(&mut d.gain_anim, d.gain, 180, Ease::OutCubic);
-                let plbl = format!("Transfer ({:.0}%)", (anim_gain * 100.0) as f64);
-                frame.progress("prog_main", anim_gain, 6, theme.prog_run, Some(&plbl));
-                let worker_frac = (d.concurrency as f32) / 8.0;
-                let wlbl = format!("Workers ({}/8)", d.concurrency);
-                frame.progress("prog_workers", worker_frac, 6, theme.prog_done, Some(&wlbl));
-                frame.accordion_end();
+            frame.divider();
+            frame.label("hdr_grid", "GRID LAYOUT (3 COLS + COLSPAN)", theme.text_sec);
+            let mut grid = Grid::default();
+            frame.grid_begin("demo_grid", &mut grid, 3, 6, 26);
+            let cells: [(i32, &str, u32); 5] = [
+                (1, "col 1", theme.sub_bg),
+                (1, "col 2", theme.sub_bg),
+                (1, "col 3", theme.sub_bg),
+                (2, "colspan = 2", theme.pill_act_bg),
+                (1, "col 3", theme.sub_bg),
+            ];
+            for (ci, (span, txt, bg)) in cells.into_iter().enumerate() {
+                let r = frame.grid_cell(&mut grid, span);
+                frame.with_canvas(|c| {
+                    draw::rect(c, r, bg);
+                    draw::rect_outline(c, r, theme.hairline, sc);
+                    let ty = r.y + (r.h - FONT_H * sc) / 2;
+                    draw::text_clipped(c, r.x + 8 * sc, ty, (r.w - 16 * sc).max(0), txt, theme.text_pri);
+                });
+                let _ = ci;
             }
+            frame.grid_end(&mut grid);
+            frame.panel_end();
 
-            frame.scroll_section("RECENT ENTRIES");
-            frame.scroll_list_begin("mini_list", &mut d.list, DEMO_LIST_ITEMS, 24, 0);
+            frame.split_next();
+
+            frame.panel_begin("btn_right", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
+            frame.label("hdr_ov", "OVERLAYS & FEEDBACK (R-CLICK TOO)", theme.text_sec);
+            frame.divider();
+
+            frame.row_begin("ov_r1", 26, 6);
+            if frame.button("btn_pop", "Popover", BtnStyle::Primary) {
+                d.pop_open = !d.pop_open;
+            }
+            if let Some(n) = frame.find_node("btn_pop") {
+                pop_anchor = n.rect;
+            }
+            if frame.button("btn_ctx", "Menu", BtnStyle::Normal)
+                && let Some(n) = frame.find_node("btn_ctx")
+            {
+                d.menu_open = true;
+                d.menu_ax = n.rect.x;
+                d.menu_ay = n.rect.y + n.rect.h;
+            }
+            frame.row_end();
+            frame.row_begin("ov_r2", 26, 6);
+            if frame.button("btn_toast", "Toast", BtnStyle::Normal) {
+                let now = frame.now_ms;
+                frame.toast_show("Toast notification from kbit", 2200, now);
+            }
+            if let Some(n) = frame.find_node("btn_toast") {
+                tip_rect = n.rect;
+            }
+            if frame.button("btn_modal_2", "Modal", BtnStyle::Normal) {
+                d.show_modal = true;
+            }
+            frame.row_end();
+
+            frame.kv_row("kv_ver", "Version", VERSION_STR, theme.accent, false);
+            frame.kv_row("kv_widgets", "Widget Kinds", &format!("{WIDGET_KIND_COUNT} built-in"), theme.green, false);
+            frame.kv_row("kv_safety", "kbit-core", "forbid(unsafe_code)", theme.green, false);
+            frame.divider();
+
+            frame.row_begin("ease_hdr", 26, 8);
+            frame.label("lbl_ease", "EASING", theme.text_sec);
+            frame.spacer_flex(frame.measure_button_w("Replay"));
+            if frame.button("btn_ease_replay", "Replay", BtnStyle::Primary) {
+                d.replay_ease();
+            }
+            frame.row_end();
+
+            const EASES: [(&str, Ease, u32); 4] = [
+                ("Linear", Ease::Linear, 0x94A3B8),
+                ("OutQuad", Ease::OutQuad, 0x3B82F6),
+                ("InOutQuad", Ease::InOutQuad, 0xF59E0B),
+                ("OutCubic", Ease::OutCubic, 0x22C55E),
+            ];
+            for (idx, (name, ease, col)) in EASES.into_iter().enumerate() {
+                let v = frame.anim_step(&mut d.ease_anims[idx], d.ease_target, 650, ease);
+                let lbl = format!("{name} ({:.0}%)", (v * 100.0) as f64);
+                let pid = format!("ease_prog_{idx}");
+                frame.progress(&pid, v, 8, col, Some(&lbl));
+            }
+            frame.panel_end();
+            frame.split_end();
+        }
+        2 => {
+            frame.split_begin_drag("txt_split", false, &mut d.text_split, 0.34, 0.66, 12);
+
+            frame.panel_begin("txt_left", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
+            frame.label("hdr_tv", "TEXT_VIEW (READ-ONLY, SELECTABLE)", theme.text_sec);
+            frame.text_view("demo_tv", VIEW_DOC, 180 * sc, &mut d.view_scroll);
+            frame.divider();
+
+            frame.scroll_section("VIRTUALIZED SCROLL_LIST (200 ITEMS)");
+            frame.scroll_list_begin("demo_list", &mut d.list, DEMO_LIST_ITEMS, 24, 0);
             for i in d.list.visible_first..d.list.visible_last {
-                let id = format!("item_{i}");
+                let id = format!("li_{i}");
                 let tag = match i % 3 {
                     0 => "[Ready]",
                     1 => "[Queued]",
@@ -373,8 +654,7 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                 };
                 let lbl = format!("Entry #{:03}  {tag}", i + 1);
                 let mut rr = Rect::ZERO;
-                let mut clicked = false;
-                let mut hovered = false;
+                let (mut clicked, mut hovered) = (false, false);
                 if frame.scroll_list_item(
                     &mut d.list,
                     i,
@@ -385,31 +665,72 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                     Some(&mut hovered),
                 ) {
                     let ty = rr.y + (rr.h - FONT_H * sc) / 2;
-                    let col = if d.list.selected_idx == i {
-                        theme.accent
-                    } else {
-                        theme.text_pri
-                    };
+                    let col = if d.list.selected_idx == i { theme.accent } else { theme.text_pri };
                     frame.with_canvas(|c| {
-                        draw::text_clipped(c, rr.x + 10 * sc, ty, rr.w - 20 * sc, &lbl, col);
+                        draw::text_clipped(c, rr.x + 10 * sc, ty, (rr.w - 20 * sc).max(0), &lbl, col);
                     });
                     if clicked {
                         let now = frame.now_ms;
-                        frame.toast_show(&lbl, 1800, now);
+                        frame.toast_show(&lbl, 1600, now);
                     }
                 }
             }
             frame.scroll_list_end(&mut d.list);
+            frame.panel_end();
 
+            frame.split_next();
+
+            frame.panel_begin("txt_right", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
+            let lines = d.notes.bytes().filter(|&b| b == b'\n').count() + 1;
+            frame.row_begin("ta_hdr", 28, 6);
+            frame.label(
+                "ta_lbl",
+                &format!("NOTES ({}B/{}L)", d.notes.len(), lines),
+                theme.text_sec,
+            );
+            frame.spacer_flex(frame.measure_button_w("Clear"));
+            if frame.button("btn_ta_clear", "Clear", BtnStyle::Normal) {
+                d.notes.clear();
+            }
+            frame.row_end();
+            frame.checkbox("chk_wrap", "Word wrap", &mut d.notes_wrap);
+
+            let ta_opts = TextAreaOpts {
+                placeholder: Some("Multiline notes (Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo)"),
+                word_wrap: d.notes_wrap,
+                ..Default::default()
+            };
+            frame.text_area(
+                "demo_ta",
+                &mut d.notes,
+                1023,
+                160 * sc,
+                &mut d.notes_scroll,
+                &ta_opts,
+            );
+
+            frame.divider();
+            frame.label("sa_hdr", "2D SCROLL_AREA (AUTO-H + V/H BARS)", theme.text_sec);
+            if frame.scroll_area_begin("demo_sa", &mut d.sa, 0, 0, 560 * sc, 0) {
+                for i in 0..16 {
+                    let sid = format!("sa_r_{i}");
+                    let slbl = format!(
+                        "Row #{:02} — wide horizontal content for testing both scrollbars smoothly",
+                        i + 1
+                    );
+                    frame.label(&sid, &slbl, if (i & 1) != 0 { theme.text_sec } else { theme.text_pri });
+                }
+                frame.scroll_area_end(&mut d.sa);
+            }
             frame.panel_end();
             frame.split_end();
         }
-        1 => {
+        3 => {
             let nrows = BASE_ROWS.len();
             let mut order: Vec<usize> = (0..nrows).collect();
-            order.sort_by(|&a, &b| compare_table_rows(&BASE_ROWS[a], &BASE_ROWS[b], d.sort));
+            order.sort_by(|&a, &b| compare_rows(&BASE_ROWS[a], &BASE_ROWS[b], d.sort));
 
-            frame.split_begin_drag("data_split", true, &mut d.data_split_ratio, 0.30, 0.78, 10);
+            frame.split_begin_drag("data_split", true, &mut d.data_split, 0.35, 0.80, 10);
 
             let mut tbl = TableState::default();
             let row_h_log = 24;
@@ -460,37 +781,68 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                     Some(&mut activated),
                 );
                 if activated && d.selected_row >= 0 && (d.selected_row as usize) < nrows {
-                    let msg = format!("Selected {}", BASE_ROWS[order[d.selected_row as usize]].path);
+                    let msg = format!("Opened {}", BASE_ROWS[order[d.selected_row as usize]].path);
                     let now = frame.now_ms;
-                    frame.toast_show(&msg, 2000, now);
+                    frame.toast_show(&msg, 1800, now);
                 }
                 frame.table_end(&mut tbl, &mut d.table_scroll, Some(&mut d.table_scroll_x));
             }
 
             frame.split_next();
 
-            frame.panel_begin("notes_panel", 0, 0, 10, 6, theme.panel_bg, theme.hairline);
-            let lines = d.notes.bytes().filter(|&b| b == b'\n').count() + 1;
-            let meta = format!("NOTES ({} B, {} lines)", d.notes.len(), lines);
-            frame.row_begin("notes_hdr", 28, 8);
-            frame.label("notes_lbl", &meta, theme.text_sec);
-            frame.spacer_flex(frame.measure_button_w("Clear"));
-            if frame.button("btn_notes_clear", "Clear", BtnStyle::Normal) {
-                d.notes.clear();
-            }
-            frame.row_end();
+            frame.panel_begin("dnd_panel", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
+            frame.label("hdr_dnd", "INTERNAL DND, FILE DROP & CUSTOM WIDGET", theme.text_sec);
+            frame.divider();
 
-            let drop_r = frame.alloc_rect(0, 26 * sc);
+            frame.row_begin("dnd_row", 32, 10);
+            let src_r = frame.alloc_rect(110 * sc, 30 * sc);
+            frame.with_canvas(|c| {
+                draw::rect(c, src_r, theme.pill_act_bg);
+                draw::rect_outline(c, src_r, theme.accent, sc);
+                let ty = src_r.y + (src_r.h - FONT_H * sc) / 2;
+                draw::text_clipped(c, src_r.x + 8 * sc, ty, (src_r.w - 16 * sc).max(0), "Drag Me", theme.pill_act_fg);
+            });
+            frame.dnd_source("demo_dnd_src", src_r, "demo_item", &d.dnd_payload, "Payload");
+
+            let dst_r = frame.alloc_rect(220 * sc, 30 * sc);
+            frame.with_canvas(|c| {
+                draw::rect(c, dst_r, theme.sub_bg);
+                draw::rect_outline(c, dst_r, theme.hairline, sc);
+            });
+            let outcome = frame.dnd_target("demo_dnd_dst", dst_r, "demo_item");
+            if outcome.dropped {
+                d.dnd_count += 1;
+                let now = frame.now_ms;
+                frame.toast_show("Internal DnD dropped!", 1600, now);
+            }
+            let dlbl = if outcome.hovered {
+                "Release to drop".to_string()
+            } else {
+                format!("Internal target ({})", d.dnd_count)
+            };
+            frame.with_canvas(|c| {
+                let ty = dst_r.y + (dst_r.h - FONT_H * sc) / 2;
+                draw::text_clipped(
+                    c,
+                    dst_r.x + 8 * sc,
+                    ty,
+                    (dst_r.w - 16 * sc).max(0),
+                    &dlbl,
+                    if outcome.hovered { theme.accent } else { theme.text_sec },
+                );
+            });
+
+            let drop_r = frame.alloc_rect(0, 30 * sc);
             let mut dropped = String::new();
             if frame.take_drop(drop_r, &mut dropped) {
                 d.last_drop = dropped.lines().next().unwrap_or("").to_string();
                 let now = frame.now_ms;
-                frame.toast_show("File dropped", 1800, now);
+                frame.toast_show("External file dropped", 1600, now);
             }
-            let drop_txt = if d.last_drop.is_empty() {
-                "Drop external files here (Wayland DnD)".to_string()
+            let ext_txt = if d.last_drop.is_empty() {
+                "Drop OS files here (Wayland DnD)".to_string()
             } else {
-                format!("Last drop: {}", d.last_drop)
+                format!("Dropped: {}", d.last_drop)
             };
             frame.with_canvas(|c| {
                 draw::rect(c, drop_r, theme.sub_bg);
@@ -501,35 +853,48 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                     drop_r.x + 8 * sc,
                     ty,
                     (drop_r.w - 16 * sc).max(0),
-                    &drop_txt,
+                    &ext_txt,
                     if d.last_drop.is_empty() { theme.text_dim } else { theme.green },
                 );
             });
+            frame.row_end();
 
-            let ta_opts = TextAreaOpts {
-                placeholder: Some("Multiline notes (Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo)"),
-                word_wrap: true,
-                ..TextAreaOpts::default()
-            };
-            frame.text_area(
-                "demo_text_area",
-                &mut d.notes,
-                1023,
-                0,
-                &mut d.notes_scroll,
-                &ta_opts,
+            frame.row_begin("swatch_row", 28, 6);
+            frame.label("swatch_lbl", "register_custom:", theme.text_sec);
+            for (i, &col) in SWATCH_COLORS.iter().enumerate() {
+                let r = frame.alloc_rect(28 * sc, 24 * sc);
+                let sid = format!("custom_sw_{i}");
+                let (_, clicked, hovered) = frame.register_custom(&sid, &sid, r, true);
+                if clicked {
+                    d.swatch_idx = i;
+                }
+                let sel = d.swatch_idx == i;
+                frame.with_canvas(|c| {
+                    draw::rect(c, r, col);
+                    if sel {
+                        draw::focus_ring(c, r, 0xFFFFFF);
+                    } else if hovered {
+                        draw::rect_outline(c, r, theme.text_pri, sc);
+                    }
+                });
+            }
+            frame.spacer(6);
+            frame.label(
+                "swatch_val",
+                &format!("Selected #{:06X}", SWATCH_COLORS[d.swatch_idx]),
+                SWATCH_COLORS[d.swatch_idx],
             );
+            frame.row_end();
             frame.panel_end();
-
             frame.split_end();
         }
         _ => {
-            frame.split_begin_drag("gfx_split", false, &mut d.gfx_split_ratio, 0.35, 0.72, 12);
+            frame.split_begin_drag("gfx_split", false, &mut d.gfx_split, 0.38, 0.72, 12);
 
             frame.panel_begin("cv_panel", 0, 0, 10, 6, theme.panel_bg, theme.hairline);
             frame.label(
                 "cv_hdr",
-                "CANVAS: drag marker  dbl-click stamp  r-click reset  scroll pan",
+                "CANVAS: drag dot  dbl-click stamp  r-click reset  scroll pan",
                 theme.text_sec,
             );
             if let Some(cs) = frame.canvas_begin("demo_canvas", 0, 0) {
@@ -558,7 +923,9 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                     "local=({},{}) pan=({},{}) stamps={}",
                     cs.local_mx, cs.local_my, d.pan_x, d.pan_y, d.stamp_count
                 );
-                let pat = Image::new(&d.test_pattern, 16, 16, 16, ImgFmt::Xrgb8888);
+                let img_xrgb = Image::new(&d.pat_xrgb, 16, 16, 16, ImgFmt::Xrgb8888);
+                let img_argb = Image::new(&d.pat_argb, 16, 16, 16, ImgFmt::Argb8888);
+                let img_rgba = Image::new(&d.pat_rgba, 16, 16, 16, ImgFmt::Rgba8888);
 
                 frame.with_canvas(|c| {
                     draw::rect(c, cs.rect, theme.sub_bg);
@@ -601,18 +968,30 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                         theme.text_pri,
                     );
 
-                    let sz = 64 * sc;
-                    if cs.rect.w > sz * 2 + 32 * sc && cs.rect.h > sz + 48 * sc {
-                        let ix = cs.rect.x + cs.rect.w - sz * 2 - 20 * sc;
-                        let iy = cs.rect.y + cs.rect.h - sz - 12 * sc;
-                        draw::text(c, ix, iy - 18 * sc, "nearest", theme.text_dim);
-                        let nr = Rect::new(ix, iy, sz, sz);
-                        draw::image_scaled(c, nr, &pat, false, 255);
-                        draw::rect_outline(c, nr, theme.hairline, sc);
-                        draw::text(c, ix + sz + 8 * sc, iy - 18 * sc, "bilinear", theme.text_dim);
-                        let br = Rect::new(ix + sz + 8 * sc, iy, sz, sz);
-                        draw::image_scaled(c, br, &pat, true, 255);
-                        draw::rect_outline(c, br, theme.hairline, sc);
+                    let sz = 54 * sc;
+                    if cs.rect.w > sz * 3 + 36 * sc && cs.rect.h > sz * 2 + 64 * sc {
+                        let bx = cs.rect.x + 12 * sc;
+                        let by = cs.rect.y + cs.rect.h - sz - 12 * sc;
+                        for (idx, (lbl, img, bilin, alpha)) in [
+                            ("XRGB near", &img_xrgb, false, 255u8),
+                            ("ARGB bilin", &img_argb, true, 255u8),
+                            ("RGBA a=180", &img_rgba, true, 180u8),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let rx = bx + (idx as i32) * (sz + 10 * sc);
+                            let rr = Rect::new(rx, by, sz, sz);
+                            draw::text(c, rx, by - 16 * sc, lbl, theme.text_dim);
+                            draw::image_scaled(c, rr, img, bilin, alpha);
+                            draw::rect_outline(c, rr, theme.hairline, sc);
+                        }
+                        let raw_x = bx;
+                        let raw_y = by - 46 * sc;
+                        draw::text(c, raw_x, raw_y - 16 * sc, "1:1 image()", theme.text_dim);
+                        draw::image(c, raw_x, raw_y, &img_xrgb, 255);
+                        draw::image(c, raw_x + 22, raw_y, &img_argb, 200);
+                        draw::image(c, raw_x + 44, raw_y, &img_rgba, 255);
                     }
                 });
                 frame.canvas_end();
@@ -621,92 +1000,53 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
 
             frame.split_next();
 
-            frame.panel_begin("lab_panel", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
-            frame.label("about_title", &format!("kbit v{VERSION_STR} — Safe Rust"), theme.accent);
-            frame.kv_row("kv_core", "Core", "forbid(unsafe_code)", theme.green, false);
-            let node_info = format!("{}/{} (Threads=1, {}x)", frame.nodes().len(), UI_MAX_NODES, sc);
-            frame.kv_row("kv_rt", "Runtime", &node_info, theme.text_pri, false);
+            frame.panel_begin("draw_panel", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
+            frame.label("hdr_draw", "FONT, TEXT & DRAW PRIMITIVES", theme.text_sec);
             frame.divider();
 
-            frame.label("style_hdr", "STYLED TEXT & UTF-8 GLYPHS", theme.text_sec);
             let sr = frame.alloc_rect(0, 20 * sc);
-            if sr.w > 0 && sr.h > 0 {
-                frame.with_canvas(|c| {
-                    let cx = draw::text_styled(c, sr.x, sr.y, "Bold ", theme.text_pri, TextStyle::BOLD);
-                    let cx = draw::text_styled(c, cx, sr.y, "Italic ", theme.accent, TextStyle::ITALIC);
-                    let cx = draw::text_styled(c, cx, sr.y, "Under ", theme.green, TextStyle::UNDERLINE);
-                    draw::text_styled(c, cx, sr.y, "Strike", theme.amber, TextStyle::STRIKE);
-                });
-            }
+            frame.with_canvas(|c| {
+                let cx = draw::text_styled(c, sr.x, sr.y, "Bold ", theme.text_pri, TextStyle::BOLD);
+                let cx = draw::text_styled(c, cx, sr.y, "Italic ", theme.accent, TextStyle::ITALIC);
+                let cx = draw::text_styled(c, cx, sr.y, "Under ", theme.green, TextStyle::UNDERLINE);
+                draw::text_styled(c, cx, sr.y, "Strike", theme.amber, TextStyle::STRIKE);
+            });
+
+            let sel_r = frame.alloc_rect(0, 20 * sc);
+            frame.with_canvas(|c| {
+                draw::text_selected(
+                    c,
+                    sel_r.x,
+                    sel_r.y,
+                    "draw::text_selected highlight demo",
+                    6,
+                    19,
+                    theme.text_pri,
+                    theme.accent,
+                    0x000000,
+                );
+            });
+
             frame.label(
                 "glyph_row",
-                "Glyphs: \u{2190}\u{2191}\u{2192}\u{2193} \u{2260} \u{2264} \u{2265} \u{221E} \u{2605}\u{2606} \u{2713}\u{2715} caf\u{00E9}",
+                "UTF-8: \u{2190}\u{2191}\u{2192}\u{2193} \u{2260} \u{2264} \u{2265} \u{221E} \u{2605}\u{2606} \u{2713}\u{2715} caf\u{00E9}",
                 theme.text_sec,
             );
             frame.divider();
 
-            frame.label("dnd_hdr", "INTERNAL DRAG & DROP", theme.text_sec);
-            frame.row_begin("dnd_row", 32, 10);
-            let src_r = frame.alloc_rect(104 * sc, 30 * sc);
+            frame.label("hdr_sb", "SCROLLBAR PRIMITIVES (V & H)", theme.text_sec);
+            let sb_r = frame.alloc_rect(0, 44 * sc);
             frame.with_canvas(|c| {
-                draw::rect(c, src_r, theme.pill_act_bg);
-                draw::rect_outline(c, src_r, theme.accent, sc);
-                draw::text_clipped(
-                    c,
-                    src_r.x + 8 * sc,
-                    src_r.y + 7 * sc,
-                    (src_r.w - 16 * sc).max(0),
-                    "Drag Me",
-                    theme.pill_act_fg,
-                );
+                let vtrk = Rect::new(sb_r.x, sb_r.y, 10 * sc, sb_r.h);
+                draw::scrollbar(c, vtrk, 400, 120, 80, theme.sub_bg, theme.accent);
+                let htrk = Rect::new(sb_r.x + 20 * sc, sb_r.y + sb_r.h / 2 - 5 * sc, (sb_r.w - 28 * sc).max(0), 10 * sc);
+                draw::scrollbar_h(c, htrk, 600, 180, 160, theme.sub_bg, theme.green);
             });
-            frame.dnd_source("demo_dnd_src", src_r, "demo_item", &d.dnd_payload, "Payload");
 
-            let dst_r = frame.alloc_rect(0, 30 * sc);
-            frame.with_canvas(|c| {
-                draw::rect(c, dst_r, theme.sub_bg);
-                draw::rect_outline(c, dst_r, theme.hairline, sc);
-            });
-            let outcome = frame.dnd_target("demo_dnd_dst", dst_r, "demo_item");
-            if outcome.dropped {
-                d.dnd_count += 1;
-                let now = frame.now_ms;
-                frame.toast_show("Dropped onto target!", 1800, now);
-            }
-            let dlbl = if outcome.hovered {
-                "Release to drop".to_string()
-            } else {
-                format!("Drop target ({})", d.dnd_count)
-            };
-            frame.with_canvas(|c| {
-                draw::text_clipped(
-                    c,
-                    dst_r.x + 8 * sc,
-                    dst_r.y + 7 * sc,
-                    (dst_r.w - 16 * sc).max(0),
-                    &dlbl,
-                    if outcome.hovered { theme.accent } else { theme.text_sec },
-                );
-            });
-            frame.row_end();
             frame.divider();
-
-            frame.label("sa_hdr", "2D SCROLL AREA (AUTO-H + V/H BARS)", theme.text_sec);
-            if frame.scroll_area_begin("lab_sa", &mut d.lab_scroll, 0, 0, 500 * sc, 0) {
-                for i in 0..14 {
-                    let sid = format!("sa_row_{i}");
-                    let slbl = format!(
-                        "Scrollable row #{:02} — wide horizontal content for H-bar test",
-                        i + 1
-                    );
-                    frame.label(
-                        &sid,
-                        &slbl,
-                        if (i & 1) != 0 { theme.text_sec } else { theme.text_pri },
-                    );
-                }
-                frame.scroll_area_end(&mut d.lab_scroll);
-            }
+            frame.kv_row("rt_ver", "kbit", VERSION_STR, theme.accent, false);
+            frame.kv_row("rt_nodes", "Nodes", &format!("{}/{}", frame.nodes().len(), UI_MAX_NODES), theme.text_pri, false);
+            frame.kv_row("rt_scale", "Scale", &format!("{sc}x (Threads=1)"), theme.green, false);
             frame.panel_end();
             frame.split_end();
         }
@@ -716,50 +1056,44 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
 
     frame.statusbar_begin("statusbar", 26);
     let status = format!(
-        "Tab: focus  R-click: menu  Ctrl+Q: quit  Gain: {:.0}%  Selected: #{}",
+        "Tab: focus  R-click: menu  Ctrl+Q: quit  Gain: {:.0}%  Clicks: {}  List: #{}",
         (d.gain * 100.0) as f64,
+        d.btn_clicks,
         d.list.selected_idx + 1
     );
     frame.label("status_text", &status, theme.text_sec);
     frame.statusbar_end();
 
-    if d.active_tab == 0 {
-        if frame.popover_begin("info_pop", info_anchor, 250, 128, &mut d.pop_open) {
+    if d.active_tab == 1 {
+        if frame.popover_begin("info_pop", pop_anchor, 250, 128, &mut d.pop_open) {
             frame.label("pop_t", "Deferred Popover", theme.accent);
             frame.label("pop_b", "Supports nested dropdowns.", theme.text_sec);
             const POP_OPTS: [&str; 3] = ["Fast", "Balanced", "Quality"];
-            frame.dropdown(
-                "pop_dd",
-                "Preset",
-                &POP_OPTS,
-                &mut d.pop_dd_idx,
-                &mut d.pop_dd_open,
-            );
+            frame.dropdown("pop_dd", "Preset", &POP_OPTS, &mut d.pop_dd_idx, &mut d.pop_dd_open);
             if frame.button("btn_pop_close", "Dismiss", BtnStyle::Primary) {
                 d.pop_open = false;
             }
             frame.popover_end();
         }
-
-        if frame.context_menu_begin("ctx_menu", &mut d.menu_open, &mut d.menu_ax, &mut d.menu_ay, 190) {
-            if frame.context_menu_item("Trigger Toast", Some("T"), false) {
-                d.clicks += 1;
-                let now = frame.now_ms;
-                frame.toast_show("Context menu action", 1800, now);
-            }
-            if frame.context_menu_item("Toggle Live Badge", None, false) {
-                d.live_active = !d.live_active;
-            }
-            frame.context_menu_sep();
-            if frame.context_menu_item("Reset Controls", Some("R"), false) {
-                d.reset_controls();
-            }
-            frame.context_menu_end(&mut d.menu_open);
+        if tip_rect.w > 0 && !d.pop_open && !d.menu_open {
+            frame.tooltip(tip_rect, "Triggers a kbit toast (400ms hover)");
         }
+    }
 
-        if toast_tip_rect.w > 0 && !d.pop_open && !d.menu_open && !d.dd_open {
-            frame.tooltip(toast_tip_rect, "Show a toast notification (400ms hover)");
+    if frame.context_menu_begin("ctx_menu", &mut d.menu_open, &mut d.menu_ax, &mut d.menu_ay, 196) {
+        if frame.context_menu_item("Trigger Toast", Some("T"), false) {
+            let now = frame.now_ms;
+            frame.toast_show("Context menu item clicked", 1800, now);
         }
+        if frame.context_menu_item("Toggle Top Badge", None, false) {
+            d.badge_on = !d.badge_on;
+        }
+        let _ = frame.context_menu_item("Disabled Item", None, true);
+        frame.context_menu_sep();
+        if frame.context_menu_item("Reset Inputs", Some("R"), false) {
+            d.reset_inputs();
+        }
+        frame.context_menu_end(&mut d.menu_open);
     }
 
     if d.show_modal {
@@ -768,8 +1102,8 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
         frame.label("modal_hint", "Press Escape or click Close to dismiss.", theme.text_sec);
         frame.spacer_flex(30 * sc);
         frame.row_begin("modal_btns", 28, 8);
-        let close_w = frame.measure_button_w("Close");
-        frame.spacer_flex(close_w);
+        let cw = frame.measure_button_w("Close");
+        frame.spacer_flex(cw);
         if frame.button("btn_modal_close", "Close", BtnStyle::Primary) {
             d.show_modal = false;
         }
@@ -785,11 +1119,11 @@ fn main() -> ExitCode {
 
     let cfg = WlConfig {
         app_id: "kbit-demo".to_string(),
-        title: "kbit UI demo".to_string(),
-        init_w: 920,
-        init_h: 580,
-        min_w: 640,
-        min_h: 420,
+        title: "kbit UI showcase".to_string(),
+        init_w: 1020,
+        init_h: 640,
+        min_w: 680,
+        min_h: 440,
         enable_dnd: true,
         enable_clipboard: true,
         ..WlConfig::default()
@@ -839,10 +1173,9 @@ fn main() -> ExitCode {
             let ctrl = ctrl.clone();
             let state = state.clone();
             Box::new(move |x, y, btn, pressed, time_ms| {
-                ui.borrow_mut()
-                    .mouse_button_time(x, y, btn, pressed, time_ms);
-                let mut d = state.borrow_mut();
-                if pressed && btn == BTN_RIGHT && d.active_tab == 0 {
+                ui.borrow_mut().mouse_button_time(x, y, btn, pressed, time_ms);
+                if pressed && btn == BTN_RIGHT {
+                    let mut d = state.borrow_mut();
                     d.menu_open = true;
                     d.menu_ax = x;
                     d.menu_ay = y;
@@ -888,8 +1221,7 @@ fn main() -> ExitCode {
             Box::new(move |bytes| {
                 if let Ok(s) = std::str::from_utf8(bytes) {
                     let mut u = ui.borrow_mut();
-                    let x = u.mouse_x;
-                    let y = u.mouse_y;
+                    let (x, y) = (u.mouse_x, u.mouse_y);
                     u.drop_files(x, y, s);
                     ctrl.mark_dirty();
                 }
@@ -897,15 +1229,11 @@ fn main() -> ExitCode {
         }),
         on_resize: Some({
             let ctrl = ctrl.clone();
-            Box::new(move |_pw, _ph, _s120, _sc| {
-                ctrl.mark_dirty();
-            })
+            Box::new(move |_pw, _ph, _s120, _sc| ctrl.mark_dirty())
         }),
         on_close: Some({
             let ctrl = ctrl.clone();
-            Box::new(move || {
-                ctrl.quit();
-            })
+            Box::new(move || ctrl.quit())
         }),
         ..WlCallbacks::default()
     };
@@ -920,12 +1248,11 @@ fn main() -> ExitCode {
     ev_loop.set_ui_shared(
         ui,
         Box::new(move |frame| {
-            handle_csd_control(frame, &mut wl.borrow_mut(), &ctrl, "kbit UI demo");
+            handle_csd_control(frame, &mut wl.borrow_mut(), &ctrl, "kbit UI showcase");
             let mut d = state.borrow_mut();
             draw_demo(frame, &mut d);
         }),
     );
-
     ev_loop.run();
     ExitCode::SUCCESS
 }
