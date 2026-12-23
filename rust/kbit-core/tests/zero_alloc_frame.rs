@@ -1,0 +1,461 @@
+use kbit_core::draw;
+use kbit_core::test_harness::{lint_with_viewport, png_write};
+use kbit_core::types::{
+    Anim, BtnStyle, Canvas, Ease, Grid, Image, ImgFmt, LintIssue, MOD_CTRL, Rect, ScrollAreaState,
+    ScrollState, TableCol, TableSort, TableState, TextAreaOpts, TextInputOpts,
+};
+use kbit_core::Ui;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct CountingAlloc;
+
+thread_local! {
+    static TRACK_THIS_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+
+static ALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
+static REALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
+static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+fn record_alloc(size: usize, is_realloc: bool) {
+    let tracked = TRACK_THIS_THREAD.try_with(Cell::get).unwrap_or(false);
+    if tracked {
+        if is_realloc {
+            REALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        } else {
+            ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+        ALLOC_BYTES.fetch_add(size, Ordering::Relaxed);
+    }
+}
+
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        record_alloc(layout.size(), false);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        record_alloc(layout.size(), false);
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        record_alloc(new_size, true);
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL_ALLOC: CountingAlloc = CountingAlloc;
+
+fn reset_counters() {
+    ALLOC_CALLS.store(0, Ordering::SeqCst);
+    REALLOC_CALLS.store(0, Ordering::SeqCst);
+    ALLOC_BYTES.store(0, Ordering::SeqCst);
+}
+
+fn begin_tracking() {
+    reset_counters();
+    TRACK_THIS_THREAD.with(|c| c.set(true));
+}
+
+fn end_tracking() -> (usize, usize, usize) {
+    TRACK_THIS_THREAD.with(|c| c.set(false));
+    (
+        ALLOC_CALLS.load(Ordering::SeqCst),
+        REALLOC_CALLS.load(Ordering::SeqCst),
+        ALLOC_BYTES.load(Ordering::SeqCst),
+    )
+}
+
+struct SceneState {
+    tab: usize,
+    pill: usize,
+    sel: usize,
+    dd_idx: usize,
+    dd_open: bool,
+    tog: bool,
+    chk: bool,
+    rad: i32,
+    sf: f32,
+    si: i32,
+    step: i32,
+    acc_open: bool,
+    pop_open: bool,
+    ctx_open: bool,
+    ctx_x: i32,
+    ctx_y: i32,
+    modal_open: bool,
+    split_ratio: f32,
+    list_st: ScrollState,
+    area_st: ScrollAreaState,
+    tbl_scroll: i32,
+    tbl_scroll_x: i32,
+    tbl_sort: TableSort,
+    tbl_cols: [TableCol<'static>; 3],
+    tv_scroll: i32,
+    ta_scroll: i32,
+    input_buf: String,
+    area_buf: String,
+    anim: Anim,
+    img_px: [u32; 16],
+}
+
+impl SceneState {
+    fn new() -> Self {
+        let mut input_buf = String::with_capacity(256);
+        input_buf.push_str("steady state text input");
+        let mut area_buf = String::with_capacity(512);
+        area_buf.push_str("line one\nline two with utf8 café\nline three");
+        let mut anim = Anim::default();
+        anim.set(0.25);
+        Self {
+            tab: 0,
+            pill: 1,
+            sel: 0,
+            dd_idx: 0,
+            dd_open: true,
+            tog: true,
+            chk: false,
+            rad: 1,
+            sf: 0.4,
+            si: 42,
+            step: 5,
+            acc_open: true,
+            pop_open: true,
+            ctx_open: true,
+            ctx_x: 200,
+            ctx_y: 120,
+            modal_open: false,
+            split_ratio: 0.5,
+            list_st: ScrollState::default(),
+            area_st: ScrollAreaState::default(),
+            tbl_scroll: 0,
+            tbl_scroll_x: 0,
+            tbl_sort: TableSort {
+                sort_col: 0,
+                sort_desc: false,
+            },
+            tbl_cols: [
+                TableCol {
+                    label: "Name",
+                    width: 110.0,
+                    min_width: 40.0,
+                    resizable: true,
+                    sortable: true,
+                },
+                TableCol {
+                    label: "Value",
+                    width: 80.0,
+                    min_width: 40.0,
+                    resizable: true,
+                    sortable: true,
+                },
+                TableCol {
+                    label: "Notes",
+                    width: 0.0,
+                    min_width: 40.0,
+                    resizable: false,
+                    sortable: false,
+                },
+            ],
+            tv_scroll: 0,
+            ta_scroll: 0,
+            input_buf,
+            area_buf,
+            anim,
+            img_px: [0xFF33_6699; 16],
+        }
+    }
+}
+
+fn draw_complex_scene(
+    ui: &mut Ui,
+    px: &mut [u32],
+    w: i32,
+    h: i32,
+    now_ms: i64,
+    st: &mut SceneState,
+) {
+    let canvas = Canvas::new(px, w, h, w, 1);
+    ui.frame(canvas, now_ms, |f| {
+        let th = f.ui.theme;
+        let _ = f.ui.anim_step(&mut st.anim, 1.0, 200, Ease::OutQuad);
+
+        f.topbar_begin("tb", 36);
+        let _ = f.tabs("tabs", &["Main", "Data", "Text"], &mut st.tab);
+        f.spacer_flex(120);
+        let _ = f.badge("bdg", "LIVE", th.accent, th.bg, th.hairline, false);
+        let _ = f.button("tb_btn", "Run", BtnStyle::Primary);
+        f.topbar_end();
+
+        f.body_begin("body", 28, 8, 6);
+        let _ = f.split_begin_drag("sp", false, &mut st.split_ratio, 0.25, 0.75, 6);
+
+        f.vbox_begin("left", 0, 0, 0, 4);
+        f.label("lbl", "Dashboard", th.text_pri);
+        let _ = f.label_selectable("sel_lbl", "Copyable summary text", th.text_dim);
+        let _ = f.pills("pills", &["A", "B", "C"], &mut st.pill);
+        let _ = f.toggle("tog", "Enable", &mut st.tog);
+        let _ = f.checkbox("chk", "Confirm", &mut st.chk);
+        let _ = f.radio("rad1", "Opt 1", &mut st.rad, 1);
+        let _ = f.radio("rad2", "Opt 2", &mut st.rad, 2);
+        let _ = f.slider_f("sf", "Gain", &mut st.sf, 0.0, 1.0, 140);
+        let _ = f.slider_i("si", "Count", &mut st.si, 0, 100, 140);
+        f.progress("pg", st.sf, 10, th.prog_run, Some("40%"));
+        let _ = f.stepper_i("step", "Step", &mut st.step, 0, 10, 1);
+        let _ = f.chip("chip", "Tag", true, true, None);
+        let _ = f.select("sel", "Mode", &["Fast", "Accurate"], &mut st.sel);
+        let _ = f.kv_row("kv", "Status", "Ready", th.text_pri, false);
+        let _ = f.dropdown(
+            "dd",
+            "Choice",
+            &["One", "Two", "Three"],
+            &mut st.dd_idx,
+            &mut st.dd_open,
+        );
+
+        if f.accordion_begin("acc", "Section", &mut st.acc_open) {
+            f.label("acc_l", "Nested label", th.text_pri);
+            f.accordion_end();
+        }
+
+        let mut g = Grid::default();
+        f.grid_begin("grid", &mut g, 2, 4, 24);
+        let c0 = f.grid_cell(&mut g, 1);
+        let c1 = f.grid_cell(&mut g, 1);
+        f.with_canvas(|c| {
+            let img = Image {
+                px: &st.img_px,
+                w: 4,
+                h: 4,
+                stride: 4,
+                fmt: ImgFmt::Xrgb8888,
+            };
+            draw::image(c, c0.x, c0.y, &img, 255);
+            draw::image_scaled(c, c1, &img, true, 200);
+        });
+        f.grid_end(&mut g);
+
+        if let Some(cs) = f.canvas_begin("cv", 160, 48) {
+            f.with_canvas(|c| {
+                draw::rect(c, cs.rect, 0x20_24_2C);
+                draw::circle(c, cs.rect.x + 24, cs.rect.y + 24, 12, th.accent);
+            });
+            f.canvas_end();
+        }
+        f.vbox_end();
+
+        f.split_next();
+
+        f.vbox_begin("right", 0, 0, 0, 6);
+        let opts_in = TextInputOpts {
+            placeholder: Some("Type..."),
+            ..TextInputOpts::default()
+        };
+        let _ = f.text_input_ex("ti", &mut st.input_buf, 200, 260, &opts_in, None);
+        let opts_ta = TextAreaOpts {
+            placeholder: Some("Notes..."),
+            ..TextAreaOpts::default()
+        };
+        let _ = f.text_area(
+            "ta",
+            &mut st.area_buf,
+            400,
+            72,
+            &mut st.ta_scroll,
+            &opts_ta,
+        );
+        let _ = f.text_view(
+            "tv",
+            "Read-only wrapped text view with enough words to trigger wrapping across lines.",
+            56,
+            &mut st.tv_scroll,
+        );
+
+        f.scroll_list_begin("slist", &mut st.list_st, 10, 24, 90);
+        for i in st.list_st.visible_first..st.list_st.visible_last {
+            let id = match i {
+                0 => "li0",
+                1 => "li1",
+                2 => "li2",
+                3 => "li3",
+                4 => "li4",
+                5 => "li5",
+                6 => "li6",
+                7 => "li7",
+                8 => "li8",
+                _ => "li9",
+            };
+            let _ = f.scroll_list_item(&mut st.list_st, i, id, "Row", None, None, None);
+        }
+        f.scroll_list_end(&mut st.list_st);
+
+        if f.scroll_area_begin("sa", &mut st.area_st, 0, 64, 0, 0) {
+            f.label("sa_l0", "Area item 0", th.text_pri);
+            f.label("sa_l1", "Area item 1", th.text_pri);
+            f.label("sa_l2", "Area item 2", th.text_pri);
+        }
+        f.scroll_area_end(&mut st.area_st);
+
+        let mut ts = TableState::default();
+        kbit_core::UiFrame::table_set_scroll_x(&mut ts, st.tbl_scroll_x);
+        if f.table_begin(
+            "tbl",
+            &mut ts,
+            &mut st.tbl_cols,
+            &mut st.tbl_scroll,
+            160,
+            Some(&mut st.tbl_sort),
+            90,
+        ) {
+            for r in 0..4 {
+                if f.table_row_begin(&mut ts, r, 24, r == 0, None) {
+                    let c0 = f.table_cell(&ts, 0);
+                    f.with_canvas(|c| {
+                        draw::text_clipped(c, c0.x + 4, c0.y + 4, c0.w - 8, "Row", th.text_pri);
+                    });
+                    f.table_row_end(&mut ts);
+                }
+            }
+            f.table_end(&mut ts, &mut st.tbl_scroll, Some(&mut st.tbl_scroll_x));
+        }
+        f.vbox_end();
+
+        f.split_end();
+        f.body_end();
+
+        f.statusbar_begin("sb", 28);
+        f.label("sb_l", "Zero-alloc steady state", th.text_dim);
+        f.statusbar_end();
+
+        let anchor = Rect {
+            x: 20,
+            y: 44,
+            w: 80,
+            h: 24,
+        };
+        if f.popover_begin("pop", anchor, 140, 80, &mut st.pop_open) {
+            let _ = f.button("pop_btn", "Inside", BtnStyle::Normal);
+            f.popover_end();
+        }
+        if f.context_menu_begin("ctx", &mut st.ctx_open, &mut st.ctx_x, &mut st.ctx_y, 140) {
+            let _ = f.context_menu_item("Copy", Some("Ctrl+C"), false);
+            f.context_menu_sep();
+            let _ = f.context_menu_item("Paste", Some("Ctrl+V"), false);
+            f.context_menu_end(&mut st.ctx_open);
+        }
+        f.tooltip(anchor, "Tooltip text");
+
+        if st.modal_open {
+            f.modal_begin("mod", "Modal", 240, 120);
+            let _ = f.button("mod_ok", "OK", BtnStyle::Primary);
+            f.modal_end();
+        }
+        f.toast_draw();
+    });
+}
+
+#[test]
+fn zero_heap_allocations_in_steady_state_frames() {
+    let w = 960;
+    let h = 720;
+    let mut px = vec![0u32; (w * h) as usize];
+    let mut ui = Ui::new();
+    let mut st = SceneState::new();
+    let mut issues: Vec<LintIssue> = Vec::with_capacity(64);
+
+    ui.toast_show("Hello steady state", 60_000, 1000);
+    for warm in 0..4 {
+        let t = 1000 + warm * 16;
+        ui.mouse_move(100 + warm as i32 * 5, 100);
+        draw_complex_scene(&mut ui, &mut px, w, h, t, &mut st);
+        lint_with_viewport(&ui, w, h, &mut issues, 64);
+    }
+
+    st.modal_open = true;
+    draw_complex_scene(&mut ui, &mut px, w, h, 1080, &mut st);
+    st.modal_open = false;
+    draw_complex_scene(&mut ui, &mut px, w, h, 1096, &mut st);
+
+    let png_path = std::env::temp_dir().join("kbit_zero_alloc_warmup.png");
+    assert!(png_write(&png_path, &px, w, h, w));
+    let _ = std::fs::remove_file(&png_path);
+
+    begin_tracking();
+    for step in 0..20i64 {
+        let t = 2000 + step * 16;
+        let _ = ui.mouse_move(40 + (step as i32) * 10, 60 + (step as i32) * 4);
+        let _ = ui.shortcut(0x0073, MOD_CTRL);
+        draw_complex_scene(&mut ui, &mut px, w, h, t, &mut st);
+        lint_with_viewport(&ui, w, h, &mut issues, 64);
+    }
+    let (allocs, reallocs, bytes) = end_tracking();
+    assert_eq!(
+        (allocs, reallocs, bytes),
+        (0, 0, 0),
+        "INV-1.1 violated: steady-state frames performed heap allocations (allocs={allocs}, reallocs={reallocs}, bytes={bytes})"
+    );
+
+    st.modal_open = true;
+    begin_tracking();
+    for step in 0..5i64 {
+        draw_complex_scene(&mut ui, &mut px, w, h, 3000 + step * 16, &mut st);
+        lint_with_viewport(&ui, w, h, &mut issues, 64);
+    }
+    let (m_allocs, m_reallocs, m_bytes) = end_tracking();
+    assert_eq!(
+        (m_allocs, m_reallocs, m_bytes),
+        (0, 0, 0),
+        "INV-1.1 violated during modal steady-state frames (allocs={m_allocs}, reallocs={m_reallocs}, bytes={m_bytes})"
+    );
+
+    st.modal_open = false;
+    st.pop_open = false;
+    st.ctx_open = false;
+    st.dd_open = false;
+    draw_complex_scene(&mut ui, &mut px, w, h, 3480, &mut st);
+    ui.set_focus("ti");
+    ui.key(b'x' as u32, 0, "x");
+    draw_complex_scene(&mut ui, &mut px, w, h, 3500, &mut st);
+    ui.key(0xFF08, 0, "");
+    draw_complex_scene(&mut ui, &mut px, w, h, 3510, &mut st);
+    ui.key(0x007A, MOD_CTRL, "");
+    draw_complex_scene(&mut ui, &mut px, w, h, 3520, &mut st);
+    ui.key(0x0079, MOD_CTRL, "");
+    draw_complex_scene(&mut ui, &mut px, w, h, 3540, &mut st);
+
+    begin_tracking();
+    for step in 0..8i64 {
+        let t = 4000 + step * 40;
+        ui.key(b'a' as u32, 0, "a");
+        draw_complex_scene(&mut ui, &mut px, w, h, t, &mut st);
+        ui.key(0x007A, MOD_CTRL, "");
+        draw_complex_scene(&mut ui, &mut px, w, h, t + 10, &mut st);
+        ui.key(0x0079, MOD_CTRL, "");
+        draw_complex_scene(&mut ui, &mut px, w, h, t + 20, &mut st);
+        ui.key(0xFF08, 0, "");
+        draw_complex_scene(&mut ui, &mut px, w, h, t + 30, &mut st);
+    }
+    let (e_allocs, e_reallocs, e_bytes) = end_tracking();
+    assert_eq!(
+        (e_allocs, e_reallocs, e_bytes),
+        (0, 0, 0),
+        "INV-1.1 violated during steady-state text editing/undo (allocs={e_allocs}, reallocs={e_reallocs}, bytes={e_bytes})"
+    );
+
+    begin_tracking();
+    let probe: Vec<u8> = std::hint::black_box(Vec::with_capacity(64));
+    let (p_allocs, _, p_bytes) = end_tracking();
+    drop(probe);
+    assert!(p_allocs >= 1 && p_bytes >= 64);
+}
