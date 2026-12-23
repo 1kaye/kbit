@@ -1,4 +1,4 @@
-use crate::color::{lerp_xrgb, rgb_to_xrgb};
+use crate::color::{blend_premul_over, lerp_argb, lerp_xrgb, premul_px, rgb_to_xrgb};
 use crate::font;
 use crate::types::{Canvas, FONT_W, Image, ImgFmt, Rect, TextStyle, clamp_font_scale};
 
@@ -548,78 +548,163 @@ pub fn scrollbar_h(
 }
 
 #[inline(always)]
-const fn blend_xrgb_swar(d: u32, s: u32, a: u32, inv: u32) -> u32 {
-    let rb = (s & 0x00FF_00FF) * a + (d & 0x00FF_00FF) * inv;
-    let rb = ((rb + 0x0001_0001 + ((rb >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF;
-    let g = ((s >> 8) & 0xFF) * a + ((d >> 8) & 0xFF) * inv;
-    let g = (g + 1 + (g >> 8)) & 0xFF00;
-    0xFF00_0000 | rb | g
-}
-
-#[inline(always)]
-const fn unpack_rgb64(px: u32) -> u64 {
-    ((px & 0x00FF_00FF) as u64) | (((px & 0x0000_FF00) as u64) << 24)
-}
-
-#[inline(always)]
-const fn unpack_rgba_rgb64(px: u32) -> u64 {
-    let rb = ((px & 0x0000_00FF) << 16) | ((px >> 16) & 0x0000_00FF);
-    (rb as u64) | (((px & 0x0000_FF00) as u64) << 24)
-}
-
-#[inline(always)]
-const fn pack_rgb64(q: u64) -> u32 {
-    ((q as u32) & 0x00FF_00FF) | (((q >> 24) as u32) & 0x0000_FF00)
-}
-
-#[inline(always)]
-const fn div255_u64_3(v: u64) -> u64 {
-    ((v + 0x0000_0001_0001_0001 + ((v >> 8) & 0x0000_00FF_00FF_00FF)) >> 8)
-        & 0x0000_00FF_00FF_00FF
-}
-
-#[inline(always)]
-const fn div255_u64_4(v: u64) -> u64 {
-    ((v + 0x0001_0001_0001_0001 + ((v >> 8) & 0x00FF_00FF_00FF_00FF)) >> 8)
-        & 0x00FF_00FF_00FF_00FF
-}
-
-#[inline(always)]
-const fn premul_u64(px: u32, is_rgba: bool) -> u64 {
-    let a = (px >> 24) as u64;
-    let rgb = if is_rgba {
-        unpack_rgba_rgb64(px)
-    } else {
-        unpack_rgb64(px)
-    };
-    div255_u64_3(rgb * a) | (a << 48)
-}
-
-#[inline(always)]
-const fn blend_premul64_over(d: u32, q: u64) -> u32 {
-    let sa = q >> 48;
-    let inv = 255 - sa;
-    let dp = div255_u64_3(unpack_rgb64(d) * inv);
-    let res = (q & 0x0000_FFFF_FFFF_FFFF) + dp;
-    let oa = if sa != 0 { 0xFF00_0000 } else { d & 0xFF00_0000 };
-    oa | pack_rgb64(res)
-}
-
-#[inline(always)]
-fn vert_lerp_xrgb_4(dst: &mut [u32; 4], h0: &[u32; 4], h1: &[u32; 4], w0: u16, w1: u16) {
-    let mut b0 = [0u8; 16];
-    let mut b1 = [0u8; 16];
-    for i in 0..4 {
-        let k = i * 4;
-        b0[k..k + 4].copy_from_slice(&h0[i].to_le_bytes());
-        b1[k..k + 4].copy_from_slice(&h1[i].to_le_bytes());
+fn horiz_lerp_chunk8<const FORCE_OPAQUE: bool>(
+    dst: &mut [u32; 8],
+    p0: &[u32; 8],
+    p1: &[u32; 8],
+    fx: &[u8; 8],
+) {
+    let mut a = [0u16; 16];
+    let mut b = [0u16; 16];
+    let mut w1 = [0u16; 16];
+    for i in 0..8 {
+        a[i * 2] = p0[i] as u16;
+        a[i * 2 + 1] = (p0[i] >> 16) as u16;
+        b[i * 2] = p1[i] as u16;
+        b[i * 2 + 1] = (p1[i] >> 16) as u16;
+        let f = fx[i] as u16;
+        w1[i * 2] = f;
+        w1[i * 2 + 1] = f;
     }
-    let mut ob = [0u8; 16];
+    let mut o = [0u16; 16];
     for j in 0..16 {
-        ob[j] = (((b0[j] as u16) * w0 + (b1[j] as u16) * w1 + 128) >> 8) as u8;
+        let f1 = w1[j];
+        let f0 = 256 - f1;
+        let lo = ((a[j] & 0x00FF) * f0 + (b[j] & 0x00FF) * f1 + 128) >> 8;
+        let hi = ((a[j] >> 8) * f0 + (b[j] >> 8) * f1 + 128) >> 8;
+        o[j] = lo | (hi << 8);
     }
-    for (slot, b) in dst.iter_mut().zip(ob.as_chunks::<4>().0.iter()) {
-        *slot = u32::from_le_bytes(*b);
+    for i in 0..8 {
+        let px = (o[i * 2] as u32) | ((o[i * 2 + 1] as u32) << 16);
+        dst[i] = if FORCE_OPAQUE { px | 0xFF00_0000 } else { px };
+    }
+}
+
+#[inline(always)]
+fn vert_lerp_chunk8<const FORCE_OPAQUE: bool>(
+    dst: &mut [u32; 8],
+    h0: &[u32; 8],
+    h1: &[u32; 8],
+    w0: u16,
+    w1: u16,
+) {
+    let mut a = [0u16; 16];
+    let mut b = [0u16; 16];
+    for i in 0..8 {
+        a[i * 2] = h0[i] as u16;
+        a[i * 2 + 1] = (h0[i] >> 16) as u16;
+        b[i * 2] = h1[i] as u16;
+        b[i * 2 + 1] = (h1[i] >> 16) as u16;
+    }
+    let mut o = [0u16; 16];
+    for j in 0..16 {
+        let lo = ((a[j] & 0x00FF) * w0 + (b[j] & 0x00FF) * w1 + 128) >> 8;
+        let hi = ((a[j] >> 8) * w0 + (b[j] >> 8) * w1 + 128) >> 8;
+        o[j] = lo | (hi << 8);
+    }
+    for i in 0..8 {
+        let px = (o[i * 2] as u32) | ((o[i * 2 + 1] as u32) << 16);
+        dst[i] = if FORCE_OPAQUE { px | 0xFF00_0000 } else { px };
+    }
+}
+
+#[inline(always)]
+fn premul_chunk8<const IS_RGBA: bool>(dst: &mut [u32; 8], src: &[u32; 8]) {
+    const ODD_HI: [u16; 16] = [
+        0, 0xFF00, 0, 0xFF00, 0, 0xFF00, 0, 0xFF00, 0, 0xFF00, 0, 0xFF00, 0, 0xFF00, 0, 0xFF00,
+    ];
+    let mut sw = [0u16; 16];
+    for i in 0..8 {
+        sw[i * 2] = src[i] as u16;
+        sw[i * 2 + 1] = (src[i] >> 16) as u16;
+    }
+    let mut av = [0u16; 16];
+    for i in 0..8 {
+        let sa = sw[i * 2 + 1] >> 8;
+        av[i * 2] = sa;
+        av[i * 2 + 1] = sa;
+    }
+    let mut s_lo = [0u16; 16];
+    if IS_RGBA {
+        for i in 0..8 {
+            s_lo[i * 2] = sw[i * 2 + 1] & 0x00FF;
+            s_lo[i * 2 + 1] = sw[i * 2] & 0x00FF;
+        }
+    } else {
+        for j in 0..16 {
+            s_lo[j] = sw[j] & 0x00FF;
+        }
+    }
+    let mut ow = [0u16; 16];
+    for j in 0..16 {
+        let a = av[j];
+        let lo = s_lo[j] * a;
+        let hi = (sw[j] >> 8) * a;
+        let lo = (lo + 1 + (lo >> 8)) >> 8;
+        let hi = (hi + 1 + (hi >> 8)) >> 8;
+        let hi_b = ((hi << 8) & !ODD_HI[j]) | ((a << 8) & ODD_HI[j]);
+        ow[j] = lo | hi_b;
+    }
+    for i in 0..8 {
+        dst[i] = (ow[i * 2] as u32) | ((ow[i * 2 + 1] as u32) << 16);
+    }
+}
+
+#[inline(always)]
+fn scale_premul_chunk8(buf: &mut [u32; 8], g16: u16) {
+    let mut w = [0u16; 16];
+    for i in 0..8 {
+        w[i * 2] = buf[i] as u16;
+        w[i * 2 + 1] = (buf[i] >> 16) as u16;
+    }
+    let mut o = [0u16; 16];
+    for j in 0..16 {
+        let lo = (w[j] & 0x00FF) * g16;
+        let hi = (w[j] >> 8) * g16;
+        let lo = (lo + 1 + (lo >> 8)) >> 8;
+        let hi = (hi + 1 + (hi >> 8)) >> 8;
+        o[j] = lo | (hi << 8);
+    }
+    for i in 0..8 {
+        buf[i] = (o[i * 2] as u32) | ((o[i * 2 + 1] as u32) << 16);
+    }
+}
+
+#[inline(always)]
+fn blend_premul_chunk8(dst: &mut [u32; 8], src: &[u32; 8]) {
+    const ODD_HI: [u16; 16] = [
+        0, 0xFF00, 0, 0xFF00, 0, 0xFF00, 0, 0xFF00, 0, 0xFF00, 0, 0xFF00, 0, 0xFF00, 0, 0xFF00,
+    ];
+    let mut qw = [0u16; 16];
+    let mut dw = [0u16; 16];
+    for i in 0..8 {
+        qw[i * 2] = src[i] as u16;
+        qw[i * 2 + 1] = (src[i] >> 16) as u16;
+        dw[i * 2] = dst[i] as u16;
+        dw[i * 2 + 1] = (dst[i] >> 16) as u16;
+    }
+    let mut av = [0u16; 16];
+    for i in 0..8 {
+        let sa = qw[i * 2 + 1] >> 8;
+        av[i * 2] = sa;
+        av[i * 2 + 1] = sa;
+    }
+    let mut ow = [0u16; 16];
+    for j in 0..16 {
+        let sa = av[j];
+        let inv = 255 - sa;
+        let d_lo = (dw[j] & 0x00FF) * inv;
+        let d_hi = (dw[j] >> 8) * inv;
+        let d_lo = (d_lo + 1 + (d_lo >> 8)) >> 8;
+        let d_hi = (d_hi + 1 + (d_hi >> 8)) >> 8;
+        let lo = (qw[j] & 0x00FF) + d_lo;
+        let hi = (qw[j] >> 8) + d_hi;
+        let a_hi = if sa != 0 { 0xFF00 } else { dw[j] & 0xFF00 };
+        let hi_b = ((hi << 8) & !ODD_HI[j]) | (a_hi & ODD_HI[j]);
+        ow[j] = lo | hi_b;
+    }
+    for i in 0..8 {
+        dst[i] = (ow[i * 2] as u32) | ((ow[i * 2 + 1] as u32) << 16);
     }
 }
 
@@ -944,15 +1029,37 @@ fn horiz_filter_xrgb(
     let c0 = srow[0] | 0xFF00_0000;
     let c1 = srow[src_w - 1] | 0xFF00_0000;
     out[..left_n].fill(c0);
-    for i in left_n..right_start {
-        let x0 = hx0[i] as usize;
-        out[i] = lerp_xrgb(srow[x0], srow[x0 + 1], hfx[i] as u32);
+    let (oc, or) = out[left_n..right_start].as_chunks_mut::<8>();
+    let (xc, xr) = hx0[left_n..right_start].as_chunks::<8>();
+    let (fc, fr) = hfx[left_n..right_start].as_chunks::<8>();
+    for ((dst_c, x_c), f_c) in oc.iter_mut().zip(xc.iter()).zip(fc.iter()) {
+        let mut p0 = [0u32; 8];
+        let mut p1 = [0u32; 8];
+        for k in 0..8 {
+            let idx = x_c[k] as usize;
+            let pair = &srow[idx..idx + 2];
+            p0[k] = pair[0];
+            p1[k] = pair[1];
+        }
+        horiz_lerp_chunk8::<true>(dst_c, &p0, &p1, f_c);
+    }
+    for ((dst_px, &x0), &fx) in or.iter_mut().zip(xr.iter()).zip(fr.iter()) {
+        let idx = x0 as usize;
+        *dst_px = lerp_xrgb(srow[idx], srow[idx + 1], fx as u32);
     }
     out[right_start..tw].fill(c1);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn vert_blend_xrgb(drow: &mut [u32], h0: &[u32; IMG_TILE_W], h1: &[u32; IMG_TILE_W], tw: usize, fy: u32, ga: u8) {
+fn vert_blend_xrgb(
+    drow: &mut [u32],
+    h0: &[u32; IMG_TILE_W],
+    h1: &[u32; IMG_TILE_W],
+    vtmp: &mut [u32; IMG_TILE_W],
+    tw: usize,
+    fy: u32,
+    ga: u8,
+) {
     let drow = &mut drow[..tw];
     let h0 = &h0[..tw];
     let h1 = &h1[..tw];
@@ -963,11 +1070,11 @@ fn vert_blend_xrgb(drow: &mut [u32], h0: &[u32; IMG_TILE_W], h1: &[u32; IMG_TILE
             drow.copy_from_slice(h0);
             return;
         }
-        let (dc, dr) = drow.as_chunks_mut::<4>();
-        let (c0, r0) = h0.as_chunks::<4>();
-        let (c1, r1) = h1.as_chunks::<4>();
+        let (dc, dr) = drow.as_chunks_mut::<8>();
+        let (c0, r0) = h0.as_chunks::<8>();
+        let (c1, r1) = h1.as_chunks::<8>();
         for ((d, p0), p1) in dc.iter_mut().zip(c0.iter()).zip(c1.iter()) {
-            vert_lerp_xrgb_4(d, p0, p1, w0, w1);
+            vert_lerp_chunk8::<true>(d, p0, p1, w0, w1);
         }
         for ((d, &p0), &p1) in dr.iter_mut().zip(r0.iter()).zip(r1.iter()) {
             *d = lerp_xrgb(p0, p1, fy);
@@ -977,19 +1084,24 @@ fn vert_blend_xrgb(drow: &mut [u32], h0: &[u32; IMG_TILE_W], h1: &[u32; IMG_TILE
     if fy == 0 {
         blend_row(drow, h0, ImgFmt::Xrgb8888, ga);
     } else {
-        let a = ga as u32;
-        let inv = 255 - a;
-        for ((d, &p0), &p1) in drow.iter_mut().zip(h0.iter()).zip(h1.iter()) {
-            let p = lerp_xrgb(p0, p1, fy);
-            *d = blend_xrgb_swar(*d, p, a, inv);
+        let vt = &mut vtmp[..tw];
+        let (vc, vr) = vt.as_chunks_mut::<8>();
+        let (c0, r0) = h0.as_chunks::<8>();
+        let (c1, r1) = h1.as_chunks::<8>();
+        for ((v, p0), p1) in vc.iter_mut().zip(c0.iter()).zip(c1.iter()) {
+            vert_lerp_chunk8::<true>(v, p0, p1, w0, w1);
         }
+        for ((v, &p0), &p1) in vr.iter_mut().zip(r0.iter()).zip(r1.iter()) {
+            *v = lerp_xrgb(p0, p1, fy);
+        }
+        blend_row(drow, vt, ImgFmt::Xrgb8888, ga);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn horiz_filter_alpha(
     srow: &[u32],
-    out: &mut [u64; IMG_TILE_W],
+    out: &mut [u32; IMG_TILE_W],
     src_w: usize,
     tw: usize,
     left_n: usize,
@@ -999,54 +1111,90 @@ fn horiz_filter_alpha(
     hx0: &[i32; IMG_TILE_W],
     hfx: &[u8; IMG_TILE_W],
     is_rgba: bool,
-    pbuf: &mut [u64; 1024],
+    pbuf: &mut [u32; 1024],
 ) {
     let use_pbuf = s_span > 0 && s_span <= 1024;
     if use_pbuf {
         let src_slice = &srow[s_min..s_min + s_span];
         let dst_slice = &mut pbuf[..s_span];
+        let (dc, dr) = dst_slice.as_chunks_mut::<8>();
+        let (sc, sr) = src_slice.as_chunks::<8>();
         if !is_rgba {
-            for (slot, &sp) in dst_slice.iter_mut().zip(src_slice.iter()) {
-                *slot = premul_u64(sp, false);
+            for (d, s) in dc.iter_mut().zip(sc.iter()) {
+                premul_chunk8::<false>(d, s);
+            }
+            for (slot, &sp) in dr.iter_mut().zip(sr.iter()) {
+                *slot = premul_px(sp, false);
             }
         } else {
-            for (slot, &sp) in dst_slice.iter_mut().zip(src_slice.iter()) {
-                *slot = premul_u64(sp, true);
+            for (d, s) in dc.iter_mut().zip(sc.iter()) {
+                premul_chunk8::<true>(d, s);
+            }
+            for (slot, &sp) in dr.iter_mut().zip(sr.iter()) {
+                *slot = premul_px(sp, true);
             }
         }
     }
 
     if left_n > 0 {
-        out[..left_n].fill(premul_u64(srow[0], is_rgba));
+        out[..left_n].fill(premul_px(srow[0], is_rgba));
     }
     if use_pbuf {
-        for i in left_n..right_start {
-            let idx = (hx0[i] as usize) - s_min;
-            let fx = hfx[i] as u64;
-            let ifx = 256 - fx;
-            let q0 = pbuf[idx];
-            let q1 = pbuf[idx + 1];
-            out[i] = ((q0 * ifx + q1 * fx + 0x0080_0080_0080_0080) >> 8) & 0x00FF_00FF_00FF_00FF;
+        let pb = &pbuf[..s_span];
+        let (oc, or) = out[left_n..right_start].as_chunks_mut::<8>();
+        let (xc, xr) = hx0[left_n..right_start].as_chunks::<8>();
+        let (fc, fr) = hfx[left_n..right_start].as_chunks::<8>();
+        for ((dst_c, x_c), f_c) in oc.iter_mut().zip(xc.iter()).zip(fc.iter()) {
+            let mut p0 = [0u32; 8];
+            let mut p1 = [0u32; 8];
+            for k in 0..8 {
+                let idx = (x_c[k] as usize) - s_min;
+                let pair = &pb[idx..idx + 2];
+                p0[k] = pair[0];
+                p1[k] = pair[1];
+            }
+            horiz_lerp_chunk8::<false>(dst_c, &p0, &p1, f_c);
+        }
+        for ((dst_px, &x0), &fx) in or.iter_mut().zip(xr.iter()).zip(fr.iter()) {
+            let idx = (x0 as usize) - s_min;
+            *dst_px = lerp_argb(pb[idx], pb[idx + 1], fx as u32);
         }
     } else {
-        for i in left_n..right_start {
-            let x0 = hx0[i] as usize;
-            let fx = hfx[i] as u64;
-            let ifx = 256 - fx;
-            let q0 = premul_u64(srow[x0], is_rgba);
-            let q1 = premul_u64(srow[x0 + 1], is_rgba);
-            out[i] = ((q0 * ifx + q1 * fx + 0x0080_0080_0080_0080) >> 8) & 0x00FF_00FF_00FF_00FF;
+        for ((dst_px, &x0), &fx) in out[left_n..right_start]
+            .iter_mut()
+            .zip(&hx0[left_n..right_start])
+            .zip(&hfx[left_n..right_start])
+        {
+            let idx = x0 as usize;
+            let p0 = premul_px(srow[idx], is_rgba);
+            let p1 = premul_px(srow[idx + 1], is_rgba);
+            *dst_px = lerp_argb(p0, p1, fx as u32);
         }
     }
     if right_start < tw {
-        out[right_start..tw].fill(premul_u64(srow[src_w - 1], is_rgba));
+        out[right_start..tw].fill(premul_px(srow[src_w - 1], is_rgba));
     }
 }
 
+#[inline(always)]
+const fn scale_premul_scalar(p: u32, g32: u32) -> u32 {
+    let b = (p & 0xFF) * g32;
+    let g = ((p >> 8) & 0xFF) * g32;
+    let r = ((p >> 16) & 0xFF) * g32;
+    let a = (p >> 24) * g32;
+    let b = (b + 1 + (b >> 8)) >> 8;
+    let g = (g + 1 + (g >> 8)) >> 8;
+    let r = (r + 1 + (r >> 8)) >> 8;
+    let a = (a + 1 + (a >> 8)) >> 8;
+    b | (g << 8) | (r << 16) | (a << 24)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn vert_blend_alpha(
     drow: &mut [u32],
-    h0: &[u64; IMG_TILE_W],
-    h1: &[u64; IMG_TILE_W],
+    h0: &[u32; IMG_TILE_W],
+    h1: &[u32; IMG_TILE_W],
+    vbuf: &mut [u32; IMG_TILE_W],
     tw: usize,
     fy: u32,
     ga: u8,
@@ -1054,57 +1202,56 @@ fn vert_blend_alpha(
     let drow = &mut drow[..tw];
     let h0 = &h0[..tw];
     let h1 = &h1[..tw];
-    let w1 = fy as u64;
+    let w1 = fy as u16;
     let w0 = 256 - w1;
 
-    match (fy == 0, ga == 255) {
-        (true, true) => {
-            let (dc, dr) = drow.as_chunks_mut::<4>();
-            let (c0, r0) = h0.as_chunks::<4>();
-            for (d, p0) in dc.iter_mut().zip(c0.iter()) {
-                d[0] = blend_premul64_over(d[0], p0[0]);
-                d[1] = blend_premul64_over(d[1], p0[1]);
-                d[2] = blend_premul64_over(d[2], p0[2]);
-                d[3] = blend_premul64_over(d[3], p0[3]);
+    let vp: &[u32] = if fy != 0 {
+        let vt = &mut vbuf[..tw];
+        let (vc, vr) = vt.as_chunks_mut::<8>();
+        let (c0, r0) = h0.as_chunks::<8>();
+        let (c1, r1) = h1.as_chunks::<8>();
+        for ((v, p0), p1) in vc.iter_mut().zip(c0.iter()).zip(c1.iter()) {
+            vert_lerp_chunk8::<false>(v, p0, p1, w0, w1);
+        }
+        for ((v, &p0), &p1) in vr.iter_mut().zip(r0.iter()).zip(r1.iter()) {
+            *v = lerp_argb(p0, p1, fy);
+        }
+        if ga != 255 {
+            let g16 = ga as u16;
+            let g32 = ga as u32;
+            let (vc, vr) = vt.as_chunks_mut::<8>();
+            for v in vc {
+                scale_premul_chunk8(v, g16);
             }
-            for (d, &p0) in dr.iter_mut().zip(r0.iter()) {
-                *d = blend_premul64_over(*d, p0);
+            for v in vr {
+                *v = scale_premul_scalar(*v, g32);
             }
         }
-        (false, true) => {
-            let (dc, dr) = drow.as_chunks_mut::<4>();
-            let (c0, r0) = h0.as_chunks::<4>();
-            let (c1, r1) = h1.as_chunks::<4>();
-            for ((d, p0), p1) in dc.iter_mut().zip(c0.iter()).zip(c1.iter()) {
-                let q0 = ((p0[0] * w0 + p1[0] * w1 + 0x0080_0080_0080_0080) >> 8) & 0x00FF_00FF_00FF_00FF;
-                let q1 = ((p0[1] * w0 + p1[1] * w1 + 0x0080_0080_0080_0080) >> 8) & 0x00FF_00FF_00FF_00FF;
-                let q2 = ((p0[2] * w0 + p1[2] * w1 + 0x0080_0080_0080_0080) >> 8) & 0x00FF_00FF_00FF_00FF;
-                let q3 = ((p0[3] * w0 + p1[3] * w1 + 0x0080_0080_0080_0080) >> 8) & 0x00FF_00FF_00FF_00FF;
-                d[0] = blend_premul64_over(d[0], q0);
-                d[1] = blend_premul64_over(d[1], q1);
-                d[2] = blend_premul64_over(d[2], q2);
-                d[3] = blend_premul64_over(d[3], q3);
-            }
-            for ((d, &p0), &p1) in dr.iter_mut().zip(r0.iter()).zip(r1.iter()) {
-                let q = ((p0 * w0 + p1 * w1 + 0x0080_0080_0080_0080) >> 8) & 0x00FF_00FF_00FF_00FF;
-                *d = blend_premul64_over(*d, q);
-            }
+        &vbuf[..tw]
+    } else if ga != 255 {
+        let vt = &mut vbuf[..tw];
+        vt.copy_from_slice(h0);
+        let g16 = ga as u16;
+        let g32 = ga as u32;
+        let (vc, vr) = vt.as_chunks_mut::<8>();
+        for v in vc {
+            scale_premul_chunk8(v, g16);
         }
-        (true, false) => {
-            let g64 = ga as u64;
-            for (d, &p0) in drow.iter_mut().zip(h0.iter()) {
-                let q = div255_u64_4(p0 * g64);
-                *d = blend_premul64_over(*d, q);
-            }
+        for v in vr {
+            *v = scale_premul_scalar(*v, g32);
         }
-        (false, false) => {
-            let g64 = ga as u64;
-            for ((d, &p0), &p1) in drow.iter_mut().zip(h0.iter()).zip(h1.iter()) {
-                let q = ((p0 * w0 + p1 * w1 + 0x0080_0080_0080_0080) >> 8) & 0x00FF_00FF_00FF_00FF;
-                let q = div255_u64_4(q * g64);
-                *d = blend_premul64_over(*d, q);
-            }
-        }
+        &vbuf[..tw]
+    } else {
+        h0
+    };
+
+    let (dc, dr) = drow.as_chunks_mut::<8>();
+    let (vc, vr) = vp.as_chunks::<8>();
+    for (d, v) in dc.iter_mut().zip(vc.iter()) {
+        blend_premul_chunk8(d, v);
+    }
+    for (d, &v) in dr.iter_mut().zip(vr.iter()) {
+        *d = blend_premul_over(*d, v);
     }
 }
 
@@ -1211,6 +1358,7 @@ pub fn image_scaled(
 
     if img.fmt == ImgFmt::Xrgb8888 {
         let mut hbuf = [[0u32; IMG_TILE_W]; 2];
+        let mut vbuf = [0u32; IMG_TILE_W];
         let mut tx = 0usize;
         while tx < cw {
             let tw = (cw - tx).min(IMG_TILE_W);
@@ -1290,6 +1438,7 @@ pub fn image_scaled(
                     &mut c.px[dst_start..dst_start + tw],
                     &hbuf[s0],
                     &hbuf[s1],
+                    &mut vbuf,
                     tw,
                     if y1 == y0 { 0 } else { fy },
                     alpha,
@@ -1301,8 +1450,9 @@ pub fn image_scaled(
     }
 
     let is_rgba = img.fmt == ImgFmt::Rgba8888;
-    let mut hbuf = [[0u64; IMG_TILE_W]; 2];
-    let mut pbuf = [0u64; 1024];
+    let mut hbuf = [[0u32; IMG_TILE_W]; 2];
+    let mut vbuf = [0u32; IMG_TILE_W];
+    let mut pbuf = [0u32; 1024];
 
     let mut tx = 0usize;
     while tx < cw {
@@ -1409,6 +1559,7 @@ pub fn image_scaled(
                 &mut c.px[dst_start..dst_start + tw],
                 &hbuf[s0],
                 &hbuf[s1],
+                &mut vbuf,
                 tw,
                 if y1 == y0 { 0 } else { fy },
                 alpha,
