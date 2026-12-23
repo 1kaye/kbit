@@ -6,3 +6,4 @@ examples/demo
 *.o
 *.a
 *.png
+rust/target/
