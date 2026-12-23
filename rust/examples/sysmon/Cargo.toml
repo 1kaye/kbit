@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "sysmon"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "sysmon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sysmon"
+path = "src/main.rs"
+
+[dependencies]
+kbit = { path = "../../kbit" }
+kbit-core = { path = "../../kbit-core" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
