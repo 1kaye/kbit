@@ -1,10 +1,12 @@
+#![forbid(unsafe_code)]
+
 use kbit::draw;
 use kbit::loop_ev::{EventLoop, LoopControl, handle_csd_control};
 use kbit::wl::{WlCallbacks, WlConfig, WlWindow};
 use kbit::{
     Anim, BTN_RIGHT, BtnStyle, Ease, FONT_H, Image, ImgFmt, KEY_ESCAPE, MOD_CTRL, Rect,
     ScrollAreaState, ScrollState, TableCol, TableSort, TableState, TextAreaOpts, TextInputOpts,
-    TextStyle, Ui, UiFrame,
+    TextStyle, UI_MAX_NODES, Ui, UiFrame, VERSION_STR,
 };
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -12,57 +14,45 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 const DEMO_LIST_ITEMS: i32 = 200;
-const DEMO_TABLE_ROWS: usize = 40;
 const DEMO_MAX_STAMPS: usize = 24;
 
 #[derive(Clone, Copy)]
 struct TableRow {
     name: &'static str,
     size_kb: i32,
-    status: &'static str,
+    layer: &'static str,
+    path: &'static str,
 }
 
-const BASE_ROWS: [TableRow; DEMO_TABLE_ROWS] = [
-    TableRow { name: "kbit_wl.c", size_kb: 48, status: "core" },
-    TableRow { name: "kbit_loop.c", size_kb: 22, status: "core" },
-    TableRow { name: "kbit_font.c", size_kb: 31, status: "draw" },
-    TableRow { name: "kbit_draw.c", size_kb: 14, status: "draw" },
-    TableRow { name: "kbit_ui_core.c", size_kb: 18, status: "ui" },
-    TableRow { name: "kbit_ui_layout.c", size_kb: 16, status: "ui" },
-    TableRow { name: "kbit_ui_widgets.c", size_kb: 36, status: "ui" },
-    TableRow { name: "kbit_ui_text.c", size_kb: 38, status: "ui" },
-    TableRow { name: "kbit_ui_scroll.c", size_kb: 21, status: "ui" },
-    TableRow { name: "kbit_ui_overlay.c", size_kb: 24, status: "ui" },
-    TableRow { name: "kbit_proc.c", size_kb: 9, status: "sys" },
-    TableRow { name: "kbit_picker.c", size_kb: 12, status: "sys" },
-    TableRow { name: "kbit_ipc.c", size_kb: 8, status: "sys" },
-    TableRow { name: "kbit_toml.c", size_kb: 11, status: "sys" },
-    TableRow { name: "kbit_test.c", size_kb: 15, status: "test" },
-    TableRow { name: "test_kbit.c", size_kb: 29, status: "test" },
-    TableRow { name: "test_props.c", size_kb: 13, status: "test" },
-    TableRow { name: "demo.c", size_kb: 14, status: "app" },
-    TableRow { name: "counter.c", size_kb: 4, status: "app" },
-    TableRow { name: "kbit.h", size_kb: 26, status: "hdr" },
-    TableRow { name: "kbit_wl.h", size_kb: 6, status: "hdr" },
-    TableRow { name: "kbit_ui_internal.h", size_kb: 5, status: "hdr" },
-    TableRow { name: "Makefile", size_kb: 5, status: "build" },
-    TableRow { name: "kbit.pc.in", size_kb: 1, status: "build" },
-    TableRow { name: "README.md", size_kb: 12, status: "doc" },
-    TableRow { name: "alpha.bin", size_kb: 104, status: "asset" },
-    TableRow { name: "beta.bin", size_kb: 64, status: "asset" },
-    TableRow { name: "gamma.bin", size_kb: 256, status: "asset" },
-    TableRow { name: "delta.bin", size_kb: 16, status: "asset" },
-    TableRow { name: "epsilon.bin", size_kb: 88, status: "asset" },
-    TableRow { name: "zeta.bin", size_kb: 42, status: "asset" },
-    TableRow { name: "eta.bin", size_kb: 19, status: "asset" },
-    TableRow { name: "theta.bin", size_kb: 73, status: "asset" },
-    TableRow { name: "iota.bin", size_kb: 5, status: "asset" },
-    TableRow { name: "kappa.bin", size_kb: 91, status: "asset" },
-    TableRow { name: "lambda.bin", size_kb: 33, status: "asset" },
-    TableRow { name: "mu.bin", size_kb: 27, status: "asset" },
-    TableRow { name: "nu.bin", size_kb: 61, status: "asset" },
-    TableRow { name: "xi.bin", size_kb: 12, status: "asset" },
-    TableRow { name: "omega.bin", size_kb: 140, status: "asset" },
+const BASE_ROWS: &[TableRow] = &[
+    TableRow { name: "color.rs", size_kb: 4, layer: "core", path: "rust/kbit-core/src/color.rs" },
+    TableRow { name: "types.rs", size_kb: 28, layer: "core", path: "rust/kbit-core/src/types.rs" },
+    TableRow { name: "font.rs", size_kb: 42, layer: "draw", path: "rust/kbit-core/src/font.rs" },
+    TableRow { name: "draw.rs", size_kb: 56, layer: "draw", path: "rust/kbit-core/src/draw.rs" },
+    TableRow { name: "ui/mod.rs", size_kb: 9, layer: "ui", path: "rust/kbit-core/src/ui/mod.rs" },
+    TableRow { name: "ui/core.rs", size_kb: 54, layer: "ui", path: "rust/kbit-core/src/ui/core.rs" },
+    TableRow { name: "ui/layout.rs", size_kb: 21, layer: "ui", path: "rust/kbit-core/src/ui/layout.rs" },
+    TableRow { name: "ui/widgets.rs", size_kb: 44, layer: "ui", path: "rust/kbit-core/src/ui/widgets.rs" },
+    TableRow { name: "ui/text.rs", size_kb: 96, layer: "ui", path: "rust/kbit-core/src/ui/text.rs" },
+    TableRow { name: "ui/scroll.rs", size_kb: 48, layer: "ui", path: "rust/kbit-core/src/ui/scroll.rs" },
+    TableRow { name: "ui/overlay.rs", size_kb: 50, layer: "ui", path: "rust/kbit-core/src/ui/overlay.rs" },
+    TableRow { name: "toml.rs", size_kb: 26, layer: "data", path: "rust/kbit-core/src/toml.rs" },
+    TableRow { name: "test_harness.rs", size_kb: 52, layer: "test", path: "rust/kbit-core/src/test_harness.rs" },
+    TableRow { name: "sys.rs", size_kb: 18, layer: "sys", path: "rust/kbit/src/sys.rs" },
+    TableRow { name: "wl_ffi.rs", size_kb: 19, layer: "wl", path: "rust/kbit/src/wl_ffi.rs" },
+    TableRow { name: "wl.rs", size_kb: 128, layer: "wl", path: "rust/kbit/src/wl.rs" },
+    TableRow { name: "loop_ev.rs", size_kb: 36, layer: "sys", path: "rust/kbit/src/loop_ev.rs" },
+    TableRow { name: "proc_sys.rs", size_kb: 12, layer: "sys", path: "rust/kbit/src/proc_sys.rs" },
+    TableRow { name: "ipc.rs", size_kb: 9, layer: "sys", path: "rust/kbit/src/ipc.rs" },
+    TableRow { name: "picker.rs", size_kb: 24, layer: "sys", path: "rust/kbit/src/picker.rs" },
+    TableRow { name: "build.rs", size_kb: 6, layer: "build", path: "rust/kbit/build.rs" },
+    TableRow { name: "counter.rs", size_kb: 5, layer: "app", path: "rust/kbit/examples/counter.rs" },
+    TableRow { name: "demo.rs", size_kb: 24, layer: "app", path: "rust/kbit/examples/demo.rs" },
+    TableRow { name: "kbit-bench", size_kb: 34, layer: "bench", path: "rust/kbit-bench/src/main.rs" },
+    TableRow { name: "parity_and_props", size_kb: 40, layer: "test", path: "rust/kbit-core/tests/parity_and_props.rs" },
+    TableRow { name: "zero_alloc_frame", size_kb: 4, layer: "test", path: "rust/kbit-core/tests/zero_alloc_frame.rs" },
+    TableRow { name: "INVARIANTS.md", size_kb: 32, layer: "doc", path: "INVARIANTS.md" },
+    TableRow { name: "README.md", size_kb: 11, layer: "doc", path: "README.md" },
 ];
 
 struct DemoState {
@@ -78,17 +68,19 @@ struct DemoState {
     menu_ax: i32,
     menu_ay: i32,
     acc_open: bool,
-    enable_tor: bool,
-    strict_privacy: bool,
+    live_active: bool,
+    strict_mode: bool,
     show_modal: bool,
     split_ratio: f32,
     data_split_ratio: f32,
+    gfx_split_ratio: f32,
     gain: f32,
     gain_anim: Anim,
     concurrency: i32,
     filename: String,
     notes: String,
     notes_scroll: i32,
+    last_drop: String,
     chip_sel: [bool; 3],
     chip_vis: [bool; 3],
     list: ScrollState,
@@ -139,32 +131,34 @@ impl DemoState {
             menu_ax: 0,
             menu_ay: 0,
             acc_open: true,
-            enable_tor: true,
-            strict_privacy: true,
+            live_active: true,
+            strict_mode: true,
             show_modal: false,
-            split_ratio: 0.52,
+            split_ratio: 0.50,
             data_split_ratio: 0.58,
+            gfx_split_ratio: 0.54,
             gain: 0.65,
             gain_anim: Anim::new(0.65),
             concurrency: 3,
             filename: String::new(),
             notes: concat!(
-                "kbit_text_area supports multiline word-wrap, Up/Down/Enter,\n",
-                "drag selection, Ctrl+C/X/V, and coalesced Undo/Redo:\n",
+                "Multiline TextArea with word-wrap, Up/Down/Enter, drag-select,\n",
+                "Ctrl+C/X/V clipboard, IME preedit, and Undo/Redo:\n",
                 "  Ctrl+Z undo   |   Ctrl+Shift+Z or Ctrl+Y redo\n",
-                "Above: table horizontal scroll + arrow/Page/Home/End nav."
+                "Drop files from your compositor onto the drop zone below."
             )
             .to_string(),
             notes_scroll: 0,
+            last_drop: String::new(),
             chip_sel: [true, false, false],
             chip_vis: [true, true, true],
             list: ScrollState::default(),
             lab_scroll: ScrollAreaState::default(),
             cols: [
-                TableCol { label: "File", width: 260.0, min_width: 100.0, resizable: true, sortable: true },
-                TableCol { label: "Size", width: 140.0, min_width: 64.0, resizable: true, sortable: true },
-                TableCol { label: "Group", width: 140.0, min_width: 60.0, resizable: true, sortable: true },
-                TableCol { label: "Path", width: 360.0, min_width: 120.0, resizable: true, sortable: false },
+                TableCol { label: "Module", width: 170.0, min_width: 90.0, resizable: true, sortable: true },
+                TableCol { label: "Size", width: 84.0, min_width: 60.0, resizable: true, sortable: true },
+                TableCol { label: "Layer", width: 86.0, min_width: 60.0, resizable: true, sortable: true },
+                TableCol { label: "Path", width: 340.0, min_width: 120.0, resizable: true, sortable: false },
             ],
             sort: TableSort::default(),
             table_scroll: 0,
@@ -172,7 +166,7 @@ impl DemoState {
             selected_row: 0,
             dnd_count: 0,
             dnd_payload: 1i32.to_ne_bytes(),
-            dot_x: 180,
+            dot_x: 160,
             dot_y: 140,
             pan_x: 0,
             pan_y: 0,
@@ -188,8 +182,9 @@ impl DemoState {
         self.gain = 0.65;
         self.concurrency = 3;
         self.quality_pill = 0;
+        self.radio_mode = 0;
         self.sort_mode = 0;
-        self.split_ratio = 0.52;
+        self.split_ratio = 0.50;
         self.filename.clear();
         self.chip_sel = [true, false, false];
         self.chip_vis = [true, true, true];
@@ -200,7 +195,7 @@ fn compare_table_rows(a: &TableRow, b: &TableRow, s: TableSort) -> Ordering {
     let cmp = match s.sort_col {
         0 => a.name.cmp(b.name),
         1 => a.size_kb.cmp(&b.size_kb),
-        _ => a.status.cmp(b.status),
+        _ => a.layer.cmp(b.layer),
     };
     if s.sort_desc { cmp.reverse() } else { cmp }
 }
@@ -213,27 +208,23 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
     frame.label("brand", "kbit", theme.accent);
     frame.spacer(8);
     if frame.badge(
-        "badge_privacy",
-        if d.enable_tor { "TOR READY" } else { "DIRECT" },
-        if d.enable_tor { theme.green } else { theme.amber },
-        if d.enable_tor { theme.green_bg } else { theme.amber_bg },
-        if d.enable_tor { theme.green_bdr } else { theme.amber_bdr },
+        "badge_mode",
+        if d.live_active { "SAFE RUST" } else { "PAUSED" },
+        if d.live_active { theme.green } else { theme.amber },
+        if d.live_active { theme.green_bg } else { theme.amber_bg },
+        if d.live_active { theme.green_bdr } else { theme.amber_bdr },
         true,
     ) {
-        d.enable_tor = !d.enable_tor;
+        d.live_active = !d.live_active;
         let now = frame.now_ms;
         frame.toast_show(
-            if d.enable_tor {
-                "Tor privacy enabled"
-            } else {
-                "Direct mode enabled"
-            },
-            2500,
+            if d.live_active { "Live state active" } else { "Live state paused" },
+            2000,
             now,
         );
     }
     frame.spacer(12);
-    const TAB_LABELS: [&str; 4] = ["Controls", "Data", "Canvas", "v0.4"];
+    const TAB_LABELS: [&str; 3] = ["Controls", "Data", "Graphics"];
     frame.tabs("main_tabs", &TAB_LABELS, &mut d.active_tab);
     let modal_btn_w = frame.measure_button_w("Modal");
     frame.spacer_flex(modal_btn_w);
@@ -249,7 +240,7 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
 
     match d.active_tab {
         0 => {
-            frame.split_begin_drag("main_split", false, &mut d.split_ratio, 0.30, 0.72, 12);
+            frame.split_begin_drag("main_split", false, &mut d.split_ratio, 0.32, 0.70, 12);
 
             frame.panel_begin("panel_left", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
             frame.label("sec_controls", "CONTROLS & INPUTS (R-CLICK MENU)", theme.text_sec);
@@ -260,7 +251,7 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                 d.clicks += 1;
                 let tmsg = format!("Primary action #{} triggered", d.clicks);
                 let now = frame.now_ms;
-                frame.toast_show(&tmsg, 2500, now);
+                frame.toast_show(&tmsg, 2200, now);
             }
             if let Some(bt) = frame.find_node("btn_primary") {
                 toast_tip_rect = bt.rect;
@@ -276,13 +267,13 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
             }
             frame.row_end();
 
-            frame.toggle("tog_tor", "Route traffic through Tor", &mut d.enable_tor);
-            frame.checkbox("chk_strict", "Fail-closed strict privacy", &mut d.strict_privacy);
+            frame.toggle("tog_live", "Live state updates", &mut d.live_active);
+            frame.checkbox("chk_strict", "Strict layout validation", &mut d.strict_mode);
 
             frame.row_begin("radio_row", 22, 14);
             frame.radio("rad_auto", "Auto", &mut d.radio_mode, 0);
-            frame.radio("rad_media", "Media", &mut d.radio_mode, 1);
-            frame.radio("rad_file", "File", &mut d.radio_mode, 2);
+            frame.radio("rad_fast", "Fast", &mut d.radio_mode, 1);
+            frame.radio("rad_qual", "Quality", &mut d.radio_mode, 2);
             frame.row_end();
 
             const QUALS: [&str; 4] = ["Best", "1080p", "720p", "Audio"];
@@ -306,7 +297,7 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                 };
                 let msg = format!("Saved: {name}.png");
                 let now = frame.now_ms;
-                frame.toast_show(&msg, 2500, now);
+                frame.toast_show(&msg, 2200, now);
             }
 
             frame.label_selectable(
@@ -319,10 +310,23 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
             frame.split_next();
 
             frame.panel_begin("panel_right", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
-            frame.label("sec_meters", "WIDGETS & LIST", theme.text_sec);
+            frame.label("sec_meters", "METERS & VIRTUAL LIST", theme.text_sec);
             frame.divider();
 
-            frame.slider_f("sld_gain", "Gain / Progress", &mut d.gain, 0.0, 1.0, 220);
+            if frame.slider_f("sld_gain", "Gain / Progress", &mut d.gain, 0.0, 1.0, 0) {
+                d.gain_anim.set(d.gain);
+            }
+            frame.row_begin("gain_presets", 26, 6);
+            if frame.button("btn_g0", "0%", BtnStyle::Normal) {
+                d.gain = 0.0;
+            }
+            if frame.button("btn_g50", "50%", BtnStyle::Normal) {
+                d.gain = 0.5;
+            }
+            if frame.button("btn_g100", "100%", BtnStyle::Normal) {
+                d.gain = 1.0;
+            }
+            frame.row_end();
             frame.stepper_i("stp_jobs", "Workers", &mut d.concurrency, 1, 8, 1);
 
             const CHIP_NAMES: [&str; 3] = ["wayland", "rust", "no-gl"];
@@ -340,13 +344,21 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                     d.chip_vis[i] = false;
                 }
             }
+            if d.chip_vis.iter().any(|&v| !v) {
+                frame.spacer_flex(frame.measure_button_w("Restore"));
+                if frame.button("btn_restore_chips", "Restore", BtnStyle::Normal) {
+                    d.chip_vis = [true, true, true];
+                }
+            }
             frame.row_end();
 
             if frame.accordion_begin("acc_prog", "Transfer Meters", &mut d.acc_open) {
-                let anim_gain = frame.anim_step(&mut d.gain_anim, d.gain, 220, Ease::OutCubic);
+                let anim_gain = frame.anim_step(&mut d.gain_anim, d.gain, 180, Ease::OutCubic);
                 let plbl = format!("Transfer ({:.0}%)", (anim_gain * 100.0) as f64);
                 frame.progress("prog_main", anim_gain, 6, theme.prog_run, Some(&plbl));
-                frame.progress("prog_done", 1.0, 6, theme.prog_done, Some("Completed (100%)"));
+                let worker_frac = (d.concurrency as f32) / 8.0;
+                let wlbl = format!("Workers ({}/8)", d.concurrency);
+                frame.progress("prog_workers", worker_frac, 6, theme.prog_done, Some(&wlbl));
                 frame.accordion_end();
             }
 
@@ -383,7 +395,7 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                     });
                     if clicked {
                         let now = frame.now_ms;
-                        frame.toast_show(&lbl, 2000, now);
+                        frame.toast_show(&lbl, 1800, now);
                     }
                 }
             }
@@ -393,10 +405,11 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
             frame.split_end();
         }
         1 => {
-            let mut order: [usize; DEMO_TABLE_ROWS] = core::array::from_fn(|i| i);
+            let nrows = BASE_ROWS.len();
+            let mut order: Vec<usize> = (0..nrows).collect();
             order.sort_by(|&a, &b| compare_table_rows(&BASE_ROWS[a], &BASE_ROWS[b], d.sort));
 
-            frame.split_begin_drag("data_split", true, &mut d.data_split_ratio, 0.30, 0.80, 10);
+            frame.split_begin_drag("data_split", true, &mut d.data_split_ratio, 0.30, 0.78, 10);
 
             let mut tbl = TableState::default();
             let row_h_log = 24;
@@ -406,7 +419,7 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                 &mut tbl,
                 &mut d.cols,
                 &mut d.table_scroll,
-                (DEMO_TABLE_ROWS as i32) * row_h_log * sc,
+                (nrows as i32) * row_h_log * sc,
                 Some(&mut d.sort),
                 0,
             ) {
@@ -426,12 +439,11 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                         let c3 = frame.table_cell(&tbl, 3);
                         let ty = c0.y + (c0.h - FONT_H * sc) / 2;
                         let sz = format!("{} KB", tr.size_kb);
-                        let path_buf = format!("src/{}", tr.name);
                         frame.with_canvas(|c| {
                             draw::text_clipped(c, c0.x, ty, c0.w, tr.name, theme.text_pri);
                             draw::text_clipped(c, c1.x, ty, c1.w, &sz, theme.text_sec);
-                            draw::text_clipped(c, c2.x, ty, c2.w, tr.status, theme.accent);
-                            draw::text_clipped(c, c3.x, ty, c3.w, &path_buf, theme.text_dim);
+                            draw::text_clipped(c, c2.x, ty, c2.w, tr.layer, theme.accent);
+                            draw::text_clipped(c, c3.x, ty, c3.w, tr.path, theme.text_dim);
                         });
                         if clk {
                             d.selected_row = i as i32;
@@ -442,13 +454,13 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                 let mut activated = false;
                 frame.table_nav(
                     &mut tbl,
-                    DEMO_TABLE_ROWS as i32,
+                    nrows as i32,
                     row_h_log * sc,
                     &mut d.selected_row,
                     Some(&mut activated),
                 );
-                if activated && d.selected_row >= 0 && (d.selected_row as usize) < DEMO_TABLE_ROWS {
-                    let msg = format!("Opened {}", BASE_ROWS[order[d.selected_row as usize]].name);
+                if activated && d.selected_row >= 0 && (d.selected_row as usize) < nrows {
+                    let msg = format!("Selected {}", BASE_ROWS[order[d.selected_row as usize]].path);
                     let now = frame.now_ms;
                     frame.toast_show(&msg, 2000, now);
                 }
@@ -456,6 +468,43 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
             }
 
             frame.split_next();
+
+            frame.panel_begin("notes_panel", 0, 0, 10, 6, theme.panel_bg, theme.hairline);
+            let lines = d.notes.bytes().filter(|&b| b == b'\n').count() + 1;
+            let meta = format!("NOTES ({} B, {} lines)", d.notes.len(), lines);
+            frame.row_begin("notes_hdr", 28, 8);
+            frame.label("notes_lbl", &meta, theme.text_sec);
+            frame.spacer_flex(frame.measure_button_w("Clear"));
+            if frame.button("btn_notes_clear", "Clear", BtnStyle::Normal) {
+                d.notes.clear();
+            }
+            frame.row_end();
+
+            let drop_r = frame.alloc_rect(0, 26 * sc);
+            let mut dropped = String::new();
+            if frame.take_drop(drop_r, &mut dropped) {
+                d.last_drop = dropped.lines().next().unwrap_or("").to_string();
+                let now = frame.now_ms;
+                frame.toast_show("File dropped", 1800, now);
+            }
+            let drop_txt = if d.last_drop.is_empty() {
+                "Drop external files here (Wayland DnD)".to_string()
+            } else {
+                format!("Last drop: {}", d.last_drop)
+            };
+            frame.with_canvas(|c| {
+                draw::rect(c, drop_r, theme.sub_bg);
+                draw::rect_outline(c, drop_r, theme.hairline, sc);
+                let ty = drop_r.y + (drop_r.h - FONT_H * sc) / 2;
+                draw::text_clipped(
+                    c,
+                    drop_r.x + 8 * sc,
+                    ty,
+                    (drop_r.w - 16 * sc).max(0),
+                    &drop_txt,
+                    if d.last_drop.is_empty() { theme.text_dim } else { theme.green },
+                );
+            });
 
             let ta_opts = TextAreaOpts {
                 placeholder: Some("Multiline notes (Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo)"),
@@ -465,18 +514,22 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
             frame.text_area(
                 "demo_text_area",
                 &mut d.notes,
-                511,
+                1023,
                 0,
                 &mut d.notes_scroll,
                 &ta_opts,
             );
+            frame.panel_end();
 
             frame.split_end();
         }
-        2 => {
+        _ => {
+            frame.split_begin_drag("gfx_split", false, &mut d.gfx_split_ratio, 0.35, 0.72, 12);
+
+            frame.panel_begin("cv_panel", 0, 0, 10, 6, theme.panel_bg, theme.hairline);
             frame.label(
                 "cv_hdr",
-                "Interactive Canvas: drag marker  dbl-click stamp  r-click reset  h/v scroll pan",
+                "CANVAS: drag marker  dbl-click stamp  r-click reset  scroll pan",
                 theme.text_sec,
             );
             if let Some(cs) = frame.canvas_begin("demo_canvas", 0, 0) {
@@ -502,13 +555,13 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                 }
 
                 let hud = format!(
-                    "local=({},{}) drag=({},{}) pan=({},{}) stamps={}",
-                    cs.local_mx, cs.local_my, cs.drag_dx, cs.drag_dy, d.pan_x, d.pan_y, d.stamp_count
+                    "local=({},{}) pan=({},{}) stamps={}",
+                    cs.local_mx, cs.local_my, d.pan_x, d.pan_y, d.stamp_count
                 );
                 let pat = Image::new(&d.test_pattern, 16, 16, 16, ImgFmt::Xrgb8888);
 
                 frame.with_canvas(|c| {
-                    draw::rect(c, cs.rect, theme.panel_bg);
+                    draw::rect(c, cs.rect, theme.sub_bg);
                     let step = 32 * sc;
                     let ox = d.pan_x.rem_euclid(step);
                     let oy = d.pan_y.rem_euclid(step);
@@ -543,7 +596,7 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                         c,
                         cs.rect.x + 10 * sc,
                         cs.rect.y + 8 * sc,
-                        cs.rect.w - 20 * sc,
+                        (cs.rect.w - 20 * sc).max(0),
                         &hud,
                         theme.text_pri,
                     );
@@ -564,17 +617,17 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                 });
                 frame.canvas_end();
             }
-        }
-        _ => {
-            frame.split_begin_drag("lab_split", false, &mut d.split_ratio, 0.35, 0.70, 12);
+            frame.panel_end();
 
-            frame.panel_begin("about_panel", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
-            frame.label("about_title", "kbit v0.5 - Native Wayland UI", theme.accent);
+            frame.split_next();
+
+            frame.panel_begin("lab_panel", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
+            frame.label("about_title", &format!("kbit v{VERSION_STR} — Safe Rust"), theme.accent);
+            frame.kv_row("kv_core", "Core", "forbid(unsafe_code)", theme.green, false);
+            let node_info = format!("{}/{} (Threads=1, {}x)", frame.nodes().len(), UI_MAX_NODES, sc);
+            frame.kv_row("kv_rt", "Runtime", &node_info, theme.text_pri, false);
             frame.divider();
-            frame.kv_row("kv_lang", "Core", "Safe Rust, Threads=1", theme.text_pri, false);
-            frame.kv_row("kv_wl", "Wayland", "text-input-v3, popup", theme.green, false);
-            frame.kv_row("kv_ui", "v0.4 UI", "scroll/text, anim, DnD", theme.text_pri, false);
-            frame.divider();
+
             frame.label("style_hdr", "STYLED TEXT & UTF-8 GLYPHS", theme.text_sec);
             let sr = frame.alloc_rect(0, 20 * sc);
             if sr.w > 0 && sr.h > 0 {
@@ -591,9 +644,10 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                 theme.text_sec,
             );
             frame.divider();
+
             frame.label("dnd_hdr", "INTERNAL DRAG & DROP", theme.text_sec);
             frame.row_begin("dnd_row", 32, 10);
-            let src_r = frame.alloc_rect(110 * sc, 30 * sc);
+            let src_r = frame.alloc_rect(104 * sc, 30 * sc);
             frame.with_canvas(|c| {
                 draw::rect(c, src_r, theme.pill_act_bg);
                 draw::rect_outline(c, src_r, theme.accent, sc);
@@ -601,7 +655,7 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                     c,
                     src_r.x + 8 * sc,
                     src_r.y + 7 * sc,
-                    src_r.w - 16 * sc,
+                    (src_r.w - 16 * sc).max(0),
                     "Drag Me",
                     theme.pill_act_fg,
                 );
@@ -629,38 +683,26 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                     c,
                     dst_r.x + 8 * sc,
                     dst_r.y + 7 * sc,
-                    dst_r.w - 16 * sc,
+                    (dst_r.w - 16 * sc).max(0),
                     &dlbl,
-                    if outcome.hovered {
-                        theme.accent
-                    } else {
-                        theme.text_sec
-                    },
+                    if outcome.hovered { theme.accent } else { theme.text_sec },
                 );
             });
             frame.row_end();
-            frame.panel_end();
-
-            frame.split_next();
-
-            frame.panel_begin("sa_panel", 0, 0, 12, 8, theme.panel_bg, theme.hairline);
-            frame.label("sa_hdr", "2D SCROLL AREA (AUTO-H + V/H BARS)", theme.text_sec);
             frame.divider();
-            if frame.scroll_area_begin("lab_sa", &mut d.lab_scroll, 0, 0, 520 * sc, 0) {
-                for i in 0..16 {
+
+            frame.label("sa_hdr", "2D SCROLL AREA (AUTO-H + V/H BARS)", theme.text_sec);
+            if frame.scroll_area_begin("lab_sa", &mut d.lab_scroll, 0, 0, 500 * sc, 0) {
+                for i in 0..14 {
                     let sid = format!("sa_row_{i}");
                     let slbl = format!(
-                        "Scrollable row #{:02} — wide horizontal content for H-scrollbar test",
+                        "Scrollable row #{:02} — wide horizontal content for H-bar test",
                         i + 1
                     );
                     frame.label(
                         &sid,
                         &slbl,
-                        if (i & 1) != 0 {
-                            theme.text_sec
-                        } else {
-                            theme.text_pri
-                        },
+                        if (i & 1) != 0 { theme.text_sec } else { theme.text_pri },
                     );
                 }
                 frame.scroll_area_end(&mut d.lab_scroll);
@@ -674,7 +716,8 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
 
     frame.statusbar_begin("statusbar", 26);
     let status = format!(
-        "Tab: focus  Drag split/scrollbar/text  R-click: menu  Ctrl+Q: quit  Selected: #{}",
+        "Tab: focus  R-click: menu  Ctrl+Q: quit  Gain: {:.0}%  Selected: #{}",
+        (d.gain * 100.0) as f64,
         d.list.selected_idx + 1
     );
     frame.label("status_text", &status, theme.text_sec);
@@ -702,10 +745,10 @@ fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
             if frame.context_menu_item("Trigger Toast", Some("T"), false) {
                 d.clicks += 1;
                 let now = frame.now_ms;
-                frame.toast_show("Context menu action", 2000, now);
+                frame.toast_show("Context menu action", 1800, now);
             }
-            if frame.context_menu_item("Toggle Tor", None, false) {
-                d.enable_tor = !d.enable_tor;
+            if frame.context_menu_item("Toggle Live Badge", None, false) {
+                d.live_active = !d.live_active;
             }
             frame.context_menu_sep();
             if frame.context_menu_item("Reset Controls", Some("R"), false) {
@@ -743,10 +786,12 @@ fn main() -> ExitCode {
     let cfg = WlConfig {
         app_id: "kbit-demo".to_string(),
         title: "kbit UI demo".to_string(),
-        init_w: 860,
-        init_h: 560,
+        init_w: 920,
+        init_h: 580,
         min_w: 640,
         min_h: 420,
+        enable_dnd: true,
+        enable_clipboard: true,
         ..WlConfig::default()
     };
 
@@ -819,6 +864,35 @@ fn main() -> ExitCode {
             Box::new(move |dx, dy, _px, _py| {
                 ui.borrow_mut().scroll_xy(dx, dy);
                 ctrl.mark_dirty();
+            })
+        }),
+        on_text_preedit: Some({
+            let ui = ui.clone();
+            let ctrl = ctrl.clone();
+            Box::new(move |utf8, c0, c1| {
+                ui.borrow_mut().ime_preedit(utf8, c0, c1);
+                ctrl.mark_dirty();
+            })
+        }),
+        on_text_commit: Some({
+            let ui = ui.clone();
+            let ctrl = ctrl.clone();
+            Box::new(move |utf8| {
+                ui.borrow_mut().ime_commit(utf8);
+                ctrl.mark_dirty();
+            })
+        }),
+        on_drop: Some({
+            let ui = ui.clone();
+            let ctrl = ctrl.clone();
+            Box::new(move |bytes| {
+                if let Ok(s) = std::str::from_utf8(bytes) {
+                    let mut u = ui.borrow_mut();
+                    let x = u.mouse_x;
+                    let y = u.mouse_y;
+                    u.drop_files(x, y, s);
+                    ctrl.mark_dirty();
+                }
             })
         }),
         on_resize: Some({
