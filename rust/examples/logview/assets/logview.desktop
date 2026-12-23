@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=logview
+Comment=Lightweight native Wayland log and text file viewer built with kbit
+Exec=logview %f
+Icon=logview
+Terminal=false
+Categories=Utility;TextTools;
+MimeType=text/plain;text/x-log;
+StartupWMClass=logview
