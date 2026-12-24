@@ -30,11 +30,7 @@ pub(crate) struct SbLayout {
     pub show_h: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DndTargetOutcome {
-    pub dropped: bool,
-    pub hovered: bool,
-}
+pub use crate::types::DndTargetOutcome;
 
 pub struct Ui {
     pub theme: Theme,

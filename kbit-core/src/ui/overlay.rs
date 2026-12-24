@@ -665,7 +665,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
 
     pub(crate) fn overlay_draw_deferred(&mut self) {
         while self.ui.overlay_rt.pop_rec_depth > 0 {
-            self.popover_end();
+            self.popover_end_internal();
         }
         let pop_count = self.ui.overlay_rt.def_pop_count;
         for i in 0..pop_count {
@@ -725,7 +725,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         self.ui.overlay_rt.clear_deferred();
     }
 
-    pub fn modal_begin(&mut self, id: &str, title: &str, w_log: i32, h_log: i32) {
+    fn modal_begin_internal(&mut self, id: &str, title: &str, w: i32, h: i32) {
         if self.ui.stack.len() >= UI_MAX_STACK {
             self.ui.stack_overflow_depth += 1;
             return;
@@ -763,8 +763,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             }
         });
 
-        let mut mw = self.sc_px(if w_log > 0 { w_log } else { 380 });
-        let mut mh = self.sc_px(if h_log > 0 { h_log } else { 220 });
+        let mut mw = self.sc_px(if w > 0 { w } else { 380 });
+        let mut mh = self.sc_px(if h > 0 { h } else { 220 });
         let max_w = cw - self.sc_px(24);
         let max_h = ch - self.sc_px(24);
         if max_w > 0 && mw > max_w {
@@ -828,7 +828,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         }
     }
 
-    pub fn modal_end(&mut self) {
+    fn modal_end_internal(&mut self) {
         if self.ui.stack_overflow_depth > 0 {
             self.ui.stack_overflow_depth -= 1;
             return;
@@ -839,12 +839,30 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         }
     }
 
-    pub fn popover_begin(
+    #[inline]
+    pub fn modal(
+        &mut self,
+        id: &str,
+        title: &str,
+        w: i32,
+        h: i32,
+        open: bool,
+        body: impl FnOnce(&mut Self),
+    ) {
+        if !open {
+            return;
+        }
+        self.modal_begin_internal(id, title, w, h);
+        body(self);
+        self.modal_end_internal();
+    }
+
+    fn popover_begin_internal(
         &mut self,
         id: &str,
         anchor: Rect,
-        w_log: i32,
-        h_log: i32,
+        w: i32,
+        h: i32,
         open: &mut bool,
     ) -> bool {
         if !*open
@@ -856,8 +874,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             return false;
         }
         let sc = self.scale();
-        let w = self.sc_px(if w_log > 0 { w_log } else { 220 });
-        let h = self.sc_px(if h_log > 0 { h_log } else { 140 });
+        let w = self.sc_px(if w > 0 { w } else { 220 });
+        let h = self.sc_px(if h > 0 { h } else { 140 });
         let r = self.anchor_popup_rect(anchor, w, h);
         let off_x = self.ui.overlay_rt.pop_off_x;
         let off_y = self.ui.overlay_rt.pop_off_y;
@@ -993,7 +1011,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         true
     }
 
-    pub fn popover_end(&mut self) {
+    fn popover_end_internal(&mut self) {
         self.pop_layout();
         if self.ui.overlay_rt.pop_rec_depth > 0 {
             self.ui.overlay_rt.pop_rec_depth -= 1;
@@ -1016,6 +1034,24 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             }
         }
         self.overlay_pop_layer();
+    }
+
+    #[inline]
+    pub fn popover(
+        &mut self,
+        id: &str,
+        anchor: Rect,
+        w: i32,
+        h: i32,
+        open: &mut bool,
+        body: impl FnOnce(&mut Self),
+    ) -> bool {
+        if !self.popover_begin_internal(id, anchor, w, h, open) {
+            return false;
+        }
+        body(self);
+        self.popover_end_internal();
+        true
     }
 
     fn popup_poll_list_key(&mut self, allow_act: bool) -> i32 {
@@ -1042,13 +1078,13 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         a
     }
 
-    pub fn context_menu_begin(
+    fn context_menu_begin_internal(
         &mut self,
         id: &str,
         open: &mut bool,
         ax: &mut i32,
         ay: &mut i32,
-        w_log: i32,
+        w: i32,
     ) -> bool {
         let nid = self.ui.make_id(id);
         let same = self.ui.overlay_rt.ctx.has_state
@@ -1067,7 +1103,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let mut fresh = !same;
         let cur_ax = *ax;
         let cur_ay = *ay;
-        let w = self.sc_px(if w_log > 0 { w_log } else { 180 });
+        let w = self.sc_px(if w > 0 { w } else { 180 });
         if self.ui.has_key && self.ui.key_sym == KEY_ESCAPE {
             *open = false;
             self.ui.overlay_rt.ctx.has_state = false;
@@ -1218,7 +1254,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         self.ui.overlay_rt.ctx.cur_y += sh;
     }
 
-    pub fn context_menu_end(&mut self, open: &mut bool) {
+    fn context_menu_end_internal(&mut self, open: &mut bool) {
         if !self.ui.overlay_rt.ctx.active {
             return;
         }
@@ -1323,6 +1359,24 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             self.ui.cursor = Cursor::Pointer;
         }
         self.overlay_pop_layer();
+    }
+
+    #[inline]
+    pub fn context_menu(
+        &mut self,
+        id: &str,
+        open: &mut bool,
+        ax: &mut i32,
+        ay: &mut i32,
+        w: i32,
+        body: impl FnOnce(&mut Self),
+    ) -> bool {
+        if !self.context_menu_begin_internal(id, open, ax, ay, w) {
+            return false;
+        }
+        body(self);
+        self.context_menu_end_internal(open);
+        true
     }
 
     pub fn dropdown(
@@ -1671,16 +1725,16 @@ mod tests {
             assert_eq!(f.ui.scroll_delta_x, 0.0);
 
             f.with_canvas(|c| c.px.fill(0xFF80_4020));
-            f.modal_begin("m1", "Title", 60, 40);
-            assert!(f.ui.modal_active);
-            assert_eq!(f.ui.modal_depth, 1);
-            assert!(!f.ui.modal_input_stashed);
-            assert!(f.ui.mouse_pressed);
-            assert!(f.ui.has_key);
-            assert_eq!(f.ui.scroll_delta, 2.5);
-            assert_eq!(f.ui.scroll_delta_x, -1.5);
-            assert_eq!(f.ui.mouse_pressed_mask, 1);
-            f.modal_end();
+            f.modal("m1", "Title", 60, 40, true, |f| {
+                assert!(f.ui.modal_active);
+                assert_eq!(f.ui.modal_depth, 1);
+                assert!(!f.ui.modal_input_stashed);
+                assert!(f.ui.mouse_pressed);
+                assert!(f.ui.has_key);
+                assert_eq!(f.ui.scroll_delta, 2.5);
+                assert_eq!(f.ui.scroll_delta_x, -1.5);
+                assert_eq!(f.ui.mouse_pressed_mask, 1);
+            });
             assert_eq!(f.ui.modal_depth, 0);
         }
         assert_eq!(px[0], 0xFF40_2010u32);
@@ -1695,12 +1749,12 @@ mod tests {
 
         {
             let mut f = ui.begin(Canvas::new(&mut px, 200, 200, 200, 1), 0);
-            assert!(f.popover_begin("p1", anchor, 50, 40, &mut open));
-            assert!(f.ui.overlay_rt.has_active_redirect());
-            f.with_canvas(|c| {
-                c.px.fill(0xFFAA_BBCC);
-            });
-            f.popover_end();
+            assert!(f.popover("p1", anchor, 50, 40, &mut open, |f| {
+                assert!(f.ui.overlay_rt.has_active_redirect());
+                f.with_canvas(|c| {
+                    c.px.fill(0xFFAA_BBCC);
+                });
+            }));
             assert!(!f.ui.overlay_rt.has_active_redirect());
             f.end();
         }
@@ -1712,8 +1766,7 @@ mod tests {
         px.fill(0xFF10_1010);
         {
             let mut f = ui.begin(Canvas::new(&mut px, 200, 200, 200, 1), 16);
-            assert!(f.popover_begin("p1", anchor, 50, 40, &mut open));
-            f.popover_end();
+            assert!(f.popover("p1", anchor, 50, 40, &mut open, |_f| {}));
             f.end();
         }
         assert_eq!(ui.overlay_rt.pop_arena.capacity(), cap_after_frame1);
@@ -1775,16 +1828,28 @@ mod tests {
 
     #[test]
     fn nested_popover_stack_capped_and_clean() {
+        fn nest(f: &mut UiFrame<'_, '_>, anchor: Rect, opens: &mut [bool]) -> usize {
+            let Some((first, rest)) = opens.split_first_mut() else {
+                return 0;
+            };
+            let mut inner = 0usize;
+            if f.popover("p", anchor, 60, 40, first, |f| {
+                inner = 1 + nest(f, anchor, rest);
+            }) {
+                inner
+            } else {
+                0
+            }
+        }
+
         let mut ui = Ui::new();
         let mut px = vec![0u32; 300 * 300];
-        let mut open = true;
+        let mut opens = [true; POP_STACK_MAX + 2];
         let anchor = Rect::new(5, 5, 20, 10);
         let mut f = ui.begin(Canvas::new(&mut px, 300, 300, 300, 1), 0);
-        for _ in 0..POP_STACK_MAX {
-            assert!(f.popover_begin("p", anchor, 60, 40, &mut open));
-        }
-        assert!(!f.popover_begin("p_extra", anchor, 60, 40, &mut open));
-        assert_eq!(f.ui.overlay_rt.pop_rec_depth, POP_STACK_MAX);
+        let depth = nest(&mut f, anchor, &mut opens);
+        assert_eq!(depth, POP_STACK_MAX);
+        assert_eq!(f.ui.overlay_rt.pop_rec_depth, 0);
         f.end();
         assert_eq!(ui.overlay_rt.pop_rec_depth, 0);
         assert_eq!(ui.overlay_depth, 0);
@@ -1801,11 +1866,11 @@ mod tests {
 
         {
             let mut f = ui.begin(Canvas::new(&mut px, 200, 200, 200, 1), 0);
-            assert!(f.context_menu_begin("cm", &mut open, &mut ax, &mut ay, 120));
-            assert!(!f.context_menu_item("Disabled", None, true));
-            f.context_menu_sep();
-            assert!(!f.context_menu_item("Action", Some("Ctrl+A"), false));
-            f.context_menu_end(&mut open);
+            assert!(f.context_menu("cm", &mut open, &mut ax, &mut ay, 120, |f| {
+                assert!(!f.context_menu_item("Disabled", None, true));
+                f.context_menu_sep();
+                assert!(!f.context_menu_item("Action", Some("Ctrl+A"), false));
+            }));
             f.end();
         }
         assert!(open);
@@ -1814,11 +1879,11 @@ mod tests {
             let mut f = ui.begin(Canvas::new(&mut px, 200, 200, 200, 1), 16);
             f.ui.has_key = true;
             f.ui.key_sym = KEY_DOWN;
-            assert!(f.context_menu_begin("cm", &mut open, &mut ax, &mut ay, 120));
-            assert!(!f.context_menu_item("Disabled", None, true));
-            f.context_menu_sep();
-            assert!(!f.context_menu_item("Action", Some("Ctrl+A"), false));
-            f.context_menu_end(&mut open);
+            assert!(f.context_menu("cm", &mut open, &mut ax, &mut ay, 120, |f| {
+                assert!(!f.context_menu_item("Disabled", None, true));
+                f.context_menu_sep();
+                assert!(!f.context_menu_item("Action", Some("Ctrl+A"), false));
+            }));
             assert_eq!(f.ui.overlay_rt.ctx.kb_idx, 2);
             f.end();
         }
@@ -1827,11 +1892,11 @@ mod tests {
             let mut f = ui.begin(Canvas::new(&mut px, 200, 200, 200, 1), 32);
             f.ui.has_key = true;
             f.ui.key_sym = crate::types::KEY_RETURN;
-            assert!(f.context_menu_begin("cm", &mut open, &mut ax, &mut ay, 120));
-            assert!(!f.context_menu_item("Disabled", None, true));
-            f.context_menu_sep();
-            assert!(f.context_menu_item("Action", Some("Ctrl+A"), false));
-            f.context_menu_end(&mut open);
+            assert!(f.context_menu("cm", &mut open, &mut ax, &mut ay, 120, |f| {
+                assert!(!f.context_menu_item("Disabled", None, true));
+                f.context_menu_sep();
+                assert!(f.context_menu_item("Action", Some("Ctrl+A"), false));
+            }));
             f.end();
         }
         assert!(!open);

@@ -1996,9 +1996,9 @@ mod tests {
     fn harness_assert_clean_passes_and_catches_issues() {
         let mut h = TestHarness::new(320, 240, 1).unwrap();
         h.frame(|f| {
-            f.vbox_begin("root", 0, 0, 8, 8);
-            f.label("lbl", "Clean", f.theme.text_pri);
-            f.vbox_end();
+            f.col("root", 0, 0, 8, 8, |f| {
+                f.label("lbl", "Clean", f.theme.text_pri);
+            });
         });
         h.assert_clean();
 

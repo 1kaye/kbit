@@ -1,10 +1,10 @@
 use kbit_core::draw;
 use kbit_core::test_harness::{lint_with_viewport, png_write};
 use kbit_core::types::{
-    Anim, BtnStyle, Canvas, Ease, Grid, Image, ImgFmt, LintIssue, MOD_CTRL, Rect, ScrollAreaState,
-    ScrollState, TableCol, TableSort, TableState, TextAreaOpts, TextInputOpts,
+    Anim, BtnStyle, Canvas, Ease, Image, ImgFmt, LintIssue, MOD_CTRL, Rect, ScrollAreaState,
+    ScrollState, TableCol, TableSort, TextAreaOpts, TextInputOpts,
 };
-use kbit_core::Ui;
+use kbit_core::{Ui, kfmt};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -85,7 +85,7 @@ struct SceneState {
     dd_open: bool,
     tog: bool,
     chk: bool,
-    rad: i32,
+    rad: usize,
     sf: f32,
     si: i32,
     step: i32,
@@ -191,152 +191,144 @@ fn draw_complex_scene(
         let th = f.ui.theme;
         let _ = f.ui.anim_step(&mut st.anim, 1.0, 200, Ease::OutQuad);
 
-        f.topbar_begin("tb", 36);
-        let _ = f.tabs("tabs", &["Main", "Data", "Text"], &mut st.tab);
-        f.spacer_flex(120);
-        let _ = f.badge("bdg", "LIVE", th.accent, th.bg, th.hairline, false);
-        let _ = f.button("tb_btn", "Run", BtnStyle::Primary);
-        f.topbar_end();
-
-        f.body_begin("body", 28, 8, 6);
-        let _ = f.split_begin_drag("sp", false, &mut st.split_ratio, 0.25, 0.75, 6);
-
-        f.vbox_begin("left", 0, 0, 0, 4);
-        f.label("lbl", "Dashboard", th.text_pri);
-        let _ = f.label_selectable("sel_lbl", "Copyable summary text", th.text_dim);
-        let _ = f.pills("pills", &["A", "B", "C"], &mut st.pill);
-        let _ = f.toggle("tog", "Enable", &mut st.tog);
-        let _ = f.checkbox("chk", "Confirm", &mut st.chk);
-        let _ = f.radio("rad1", "Opt 1", &mut st.rad, 1);
-        let _ = f.radio("rad2", "Opt 2", &mut st.rad, 2);
-        let _ = f.slider_f("sf", "Gain", &mut st.sf, 0.0, 1.0, 140);
-        let _ = f.slider_i("si", "Count", &mut st.si, 0, 100, 140);
-        f.progress("pg", st.sf, 10, th.prog_run, Some("40%"));
-        let _ = f.stepper_i("step", "Step", &mut st.step, 0, 10, 1);
-        let _ = f.chip("chip", "Tag", true, true, None);
-        let _ = f.select("sel", "Mode", &["Fast", "Accurate"], &mut st.sel);
-        let _ = f.kv_row("kv", "Status", "Ready", th.text_pri, false);
-        let _ = f.dropdown(
-            "dd",
-            "Choice",
-            &["One", "Two", "Three"],
-            &mut st.dd_idx,
-            &mut st.dd_open,
-        );
-
-        if f.accordion_begin("acc", "Section", &mut st.acc_open) {
-            f.label("acc_l", "Nested label", th.text_pri);
-            f.accordion_end();
-        }
-
-        let mut g = Grid::default();
-        f.grid_begin("grid", &mut g, 2, 4, 24);
-        let c0 = f.grid_cell(&mut g, 1);
-        let c1 = f.grid_cell(&mut g, 1);
-        f.with_canvas(|c| {
-            let img = Image {
-                px: &st.img_px,
-                w: 4,
-                h: 4,
-                stride: 4,
-                fmt: ImgFmt::Xrgb8888,
-            };
-            draw::image(c, c0.x, c0.y, &img, 255);
-            draw::image_scaled(c, c1, &img, true, 200);
-        });
-        f.grid_end(&mut g);
-
-        if let Some(cs) = f.canvas_begin("cv", 160, 48) {
-            f.with_canvas(|c| {
-                draw::rect(c, cs.rect, 0x20_24_2C);
-                draw::circle(c, cs.rect.x + 24, cs.rect.y + 24, 12, th.accent);
+        f.topbar("tb", 36, |f| {
+            let _ = f.tabs("tabs", &["Main", "Data", "Text"], &mut st.tab);
+            let tail = f.measure_badge_w("LIVE") + 8 + f.measure_button_w("Run");
+            f.right(tail, |f| {
+                let _ = f.badge("bdg", "LIVE", th.accent, th.bg, th.hairline, false);
+                let _ = f.button("tb_btn", "Run", BtnStyle::Primary);
             });
-            f.canvas_end();
-        }
-        f.vbox_end();
+        });
 
-        f.split_next();
+        f.body("body", 28, 8, 6, |f| {
+            let _ = f.split_drag(
+                "sp",
+                false,
+                &mut st.split_ratio,
+                0.25,
+                0.75,
+                6,
+                |f| {
+                    f.col("left", 0, 0, 0, 4, |f| {
+                        f.label("lbl", "Dashboard", th.text_pri);
+                        let _ = f.label_selectable("sel_lbl", "Copyable summary text", th.text_dim);
+                        let _ = f.pills("pills", &["A", "B", "C"], &mut st.pill);
+                        let _ = f.toggle("tog", "Enable", &mut st.tog);
+                        let _ = f.checkbox("chk", "Confirm", &mut st.chk);
+                        let _ = f.radio("rad1", "Opt 1", &mut st.rad, 1);
+                        let _ = f.radio("rad2", "Opt 2", &mut st.rad, 2);
+                        let _ = f.slider_f("sf", "Gain", &mut st.sf, 0.0, 1.0, 140);
+                        let _ = f.slider_i("si", "Count", &mut st.si, 0, 100, 140);
+                        f.progress("pg", st.sf, 10, th.prog_run, Some("40%"));
+                        let _ = f.stepper_i("step", "Step", &mut st.step, 0, 10, 1);
+                        f.wrap_row("chips_wrap", 4, |f| {
+                            let _ = f.chip("chip", "Tag", true, true);
+                            let _ = f.chip("chip2", "Fast", false, false);
+                        });
+                        f.form_row("fr_mode", "Mode", 64, |f| {
+                            let _ = f.select("sel", "", &["Fast", "Accurate"], &mut st.sel);
+                        });
+                        let _ = f.kv_row("kv", "Status", "Ready", th.text_pri, false);
+                        let _ = f.dropdown(
+                            "dd",
+                            "Choice",
+                            &["One", "Two", "Three"],
+                            &mut st.dd_idx,
+                            &mut st.dd_open,
+                        );
 
-        f.vbox_begin("right", 0, 0, 0, 6);
-        let opts_in = TextInputOpts {
-            placeholder: Some("Type..."),
-            ..TextInputOpts::default()
-        };
-        let _ = f.text_input_ex("ti", &mut st.input_buf, 200, 260, &opts_in, None);
-        let opts_ta = TextAreaOpts {
-            placeholder: Some("Notes..."),
-            ..TextAreaOpts::default()
-        };
-        let _ = f.text_area(
-            "ta",
-            &mut st.area_buf,
-            400,
-            72,
-            &mut st.ta_scroll,
-            &opts_ta,
-        );
-        let _ = f.text_view(
-            "tv",
-            "Read-only wrapped text view with enough words to trigger wrapping across lines.",
-            56,
-            &mut st.tv_scroll,
-        );
+                        let _ = f.accordion("acc", "Section", &mut st.acc_open, |f| {
+                            f.label("acc_l", "Nested label", th.text_pri);
+                        });
 
-        f.scroll_list_begin("slist", &mut st.list_st, 10, 24, 90);
-        for i in st.list_st.visible_first..st.list_st.visible_last {
-            let id = match i {
-                0 => "li0",
-                1 => "li1",
-                2 => "li2",
-                3 => "li3",
-                4 => "li4",
-                5 => "li5",
-                6 => "li6",
-                7 => "li7",
-                8 => "li8",
-                _ => "li9",
-            };
-            let _ = f.scroll_list_item(&mut st.list_st, i, id, "Row", None, None, None);
-        }
-        f.scroll_list_end(&mut st.list_st);
+                        let img = Image {
+                            px: &st.img_px,
+                            w: 4,
+                            h: 4,
+                            stride: 4,
+                            fmt: ImgFmt::Xrgb8888,
+                        };
+                        f.image("thumb", &img, 24, 16, true, 200);
 
-        if f.scroll_area_begin("sa", &mut st.area_st, 0, 64, 0, 0) {
-            f.label("sa_l0", "Area item 0", th.text_pri);
-            f.label("sa_l1", "Area item 1", th.text_pri);
-            f.label("sa_l2", "Area item 2", th.text_pri);
-        }
-        f.scroll_area_end(&mut st.area_st);
+                        f.grid("grid", 2, 4, 24, |f, g| {
+                            let c0 = g.cell(1);
+                            let c1 = g.cell(1);
+                            f.with_canvas(|c| {
+                                draw::image(c, c0.x, c0.y, &img, 255);
+                                draw::image_scaled(c, c1, &img, true, 200);
+                            });
+                        });
 
-        let mut ts = TableState::default();
-        kbit_core::UiFrame::table_set_scroll_x(&mut ts, st.tbl_scroll_x);
-        if f.table_begin(
-            "tbl",
-            &mut ts,
-            &mut st.tbl_cols,
-            &mut st.tbl_scroll,
-            160,
-            Some(&mut st.tbl_sort),
-            90,
-        ) {
-            for r in 0..4 {
-                if f.table_row_begin(&mut ts, r, 24, r == 0, None) {
-                    let c0 = f.table_cell(&ts, 0);
-                    f.with_canvas(|c| {
-                        draw::text_clipped(c, c0.x + 4, c0.y + 4, c0.w - 8, "Row", th.text_pri);
+                        f.canvas("cv", 160, 48, |f, cs| {
+                            f.with_canvas(|c| {
+                                draw::rect(c, cs.rect, 0x20_24_2C);
+                                draw::circle(c, cs.rect.x + 24, cs.rect.y + 24, 12, th.accent);
+                            });
+                        });
                     });
-                    f.table_row_end(&mut ts);
-                }
-            }
-            f.table_end(&mut ts, &mut st.tbl_scroll, Some(&mut st.tbl_scroll_x));
-        }
-        f.vbox_end();
+                },
+                |f| {
+                    f.col("right", 0, 0, 0, 6, |f| {
+                        let opts_in = TextInputOpts {
+                            placeholder: Some("Type..."),
+                            ..TextInputOpts::default()
+                        };
+                        let _ = f.text_input_opts("ti", &mut st.input_buf, 200, 260, &opts_in);
+                        let opts_ta = TextAreaOpts {
+                            placeholder: Some("Notes..."),
+                            ..TextAreaOpts::default()
+                        };
+                        let _ = f.text_area(
+                            "ta",
+                            &mut st.area_buf,
+                            400,
+                            72,
+                            &mut st.ta_scroll,
+                            &opts_ta,
+                        );
+                        let _ = f.text_view(
+                            "tv",
+                            "Read-only wrapped text view with enough words to trigger wrapping across lines.",
+                            56,
+                            &mut st.tv_scroll,
+                        );
 
-        f.split_end();
-        f.body_end();
+                        f.scroll_list("slist", &mut st.list_st, 10, 24, 90, |f, idx, item| {
+                            let lbl = kfmt!("Row {idx}");
+                            f.list_item_text(&item, lbl.as_str(), th.text_pri);
+                        });
 
-        f.statusbar_begin("sb", 28);
-        f.label("sb_l", "Zero-alloc steady state", th.text_dim);
-        f.statusbar_end();
+                        f.scroll_area("sa", &mut st.area_st, 0, 64, 0, 0, |f| {
+                            f.label("sa_l0", "Area item 0", th.text_pri);
+                            f.label("sa_l1", "Area item 1", th.text_pri);
+                            f.label("sa_l2", "Area item 2", th.text_pri);
+                        });
+
+                        f.table(
+                            "tbl",
+                            &mut st.tbl_cols,
+                            &mut st.tbl_scroll,
+                            Some(&mut st.tbl_scroll_x),
+                            160,
+                            Some(&mut st.tbl_sort),
+                            90,
+                            |f, tb| {
+                                for r in 0..4usize {
+                                    f.table_row(tb, r, 24, r == 0, |f, row| {
+                                        f.cell_text(row.cell(0), "Row", th.text_pri);
+                                    });
+                                }
+                            },
+                        );
+                    });
+                },
+            );
+        });
+
+        f.statusbar("sb", 28, |f| {
+            f.label("sb_l", "Zero-alloc steady state", th.text_dim);
+            let _ = f.right_badge("sb_ok", "OK", th.green, th.green_bg, th.green_bdr, false);
+        });
 
         let anchor = Rect {
             x: 20,
@@ -344,24 +336,19 @@ fn draw_complex_scene(
             w: 80,
             h: 24,
         };
-        if f.popover_begin("pop", anchor, 140, 80, &mut st.pop_open) {
+        let _ = f.popover("pop", anchor, 140, 80, &mut st.pop_open, |f| {
             let _ = f.button("pop_btn", "Inside", BtnStyle::Normal);
-            f.popover_end();
-        }
-        if f.context_menu_begin("ctx", &mut st.ctx_open, &mut st.ctx_x, &mut st.ctx_y, 140) {
+        });
+        let _ = f.context_menu("ctx", &mut st.ctx_open, &mut st.ctx_x, &mut st.ctx_y, 140, |f| {
             let _ = f.context_menu_item("Copy", Some("Ctrl+C"), false);
             f.context_menu_sep();
             let _ = f.context_menu_item("Paste", Some("Ctrl+V"), false);
-            f.context_menu_end(&mut st.ctx_open);
-        }
+        });
         f.tooltip(anchor, "Tooltip text");
 
-        if st.modal_open {
-            f.modal_begin("mod", "Modal", 240, 120);
+        f.modal("mod", "Modal", 240, 120, st.modal_open, |f| {
             let _ = f.button("mod_ok", "OK", BtnStyle::Primary);
-            f.modal_end();
-        }
-        f.toast_draw();
+        });
     });
 }
 
@@ -374,7 +361,8 @@ fn zero_heap_allocations_in_steady_state_frames() {
     let mut st = SceneState::new();
     let mut issues: Vec<LintIssue> = Vec::with_capacity(64);
 
-    ui.toast_show("Hello steady state", 60_000, 1000);
+    ui.set_time(1000);
+    ui.toast("Hello steady state", 60_000);
     for warm in 0..4 {
         let t = 1000 + warm * 16;
         ui.mouse_move(100 + warm as i32 * 5, 100);

@@ -529,6 +529,7 @@ impl Ui {
             prev_clip: canvas.clip,
             cur_x: 0,
             cur_y: 0,
+            row_h: 0,
             gap: 0,
             pad: 0,
             dir: LayoutDir::VBox,
@@ -972,7 +973,7 @@ impl Ui {
         self.nodes.iter().find(|n| n.id.as_bytes() == id_bytes)
     }
 
-    pub fn toast_show(&mut self, msg: &str, duration_ms: i64, now_ms: i64) {
+    pub fn toast(&mut self, msg: &str, duration_ms: i64) {
         if msg.is_empty() {
             self.toast_msg.clear();
             self.toast_until_ms = 0;
@@ -980,7 +981,8 @@ impl Ui {
         }
         self.toast_msg.set(msg);
         self.toast_until_ms =
-            now_ms.saturating_add(if duration_ms > 0 { duration_ms } else { 3000 });
+            self.now_ms
+                .saturating_add(if duration_ms > 0 { duration_ms } else { 3000 });
         self.wants_redraw = true;
     }
 
@@ -1249,11 +1251,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             draw::text_clipped(c, r.x + pad_x, r.y + pad_y, r.w - pad_x * 2, txt, fg);
             c.clip = prev;
         });
-    }
-
-    pub fn toast(&mut self, msg: &str, duration_ms: i64) {
-        let now = self.ui.now_ms;
-        self.ui.toast_show(msg, duration_ms, now);
     }
 
     pub fn toast_draw(&mut self) {
@@ -1731,7 +1728,7 @@ mod tests {
         assert!(!a.active);
 
         ui.next_timer_ms = -1;
-        ui.toast_show("Saved", 500, 300);
+        ui.toast("Saved", 500);
         assert_eq!(ui.next_timer_ms(), 500);
         let mut fb = make_fb(300, 200);
         ui.frame(Canvas::new(&mut fb, 300, 200, 300, 1), 400, |_| {});
@@ -1843,10 +1840,10 @@ mod tests {
                 Canvas::new(&mut fb, 300, 200, 300, 1),
                 100 + t as i64,
                 |f| {
-                    f.vbox_begin("v", 0, 0, 4, 4);
-                    f.label("l1", "Row", 0);
-                    let _ = f.button("b1", "Click", BtnStyle::Normal);
-                    f.vbox_end();
+                    f.col("v", 0, 0, 4, 4, |f| {
+                        f.label("l1", "Row", 0);
+                        let _ = f.button("b1", "Click", BtnStyle::Normal);
+                    });
                 },
             );
         }

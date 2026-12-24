@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use kbit_core::types::{
     BtnStyle, Canvas, Image, ImgFmt, LintIssue, Node, Rect, ScrollState, SmallStr, TableCol,
-    TableSort, TableState, TextAreaOpts, TextStyle,
+    TableSort, TextAreaOpts, TextStyle,
 };
 use kbit_core::{Ui, UiFrame, draw, font, test_harness, toml, version_string};
 
@@ -188,7 +188,7 @@ struct ComplexUiState<'a> {
     pill: usize,
     tog: [bool; 4],
     chk: [bool; 4],
-    radio: i32,
+    radio: usize,
     slider_f: f32,
     slider_i: i32,
     stepper: i32,
@@ -275,267 +275,215 @@ fn draw_complex_ui(f: &mut UiFrame<'_, '_>, st: &mut ComplexUiState<'_>) {
     const OPTS: &[&str] = &["Fast", "Balanced", "Thorough"];
 
     let theme = f.theme;
-    let mut id_buf = SmallStr::<32>::new();
-    let mut lbl_buf = SmallStr::<48>::new();
-    let mut val_buf = SmallStr::<24>::new();
-
-    f.topbar_begin("topbar", 36);
-    f.label("title", "kbit benchmark scene", theme.text_pri);
-    f.tabs("tabs", TABS, &mut st.tab);
-    f.spacer_flex(180);
-    f.text_input(
-        "search",
-        &mut st.input_buf,
-        128,
-        Some("Search..."),
-        120,
-        None,
-    );
     let pop_anchor = Rect::new(1260, 4, 90, 28);
-    f.button("btn_pop", "Menu", BtnStyle::Primary);
-    f.topbar_end();
 
-    f.body_begin("body", 26, 8, 8);
-    f.split_begin("main_split", false, 0.32, 8);
+    f.topbar("topbar", 36, |f| {
+        f.label("title", "kbit benchmark scene", theme.text_pri);
+        f.tabs("tabs", TABS, &mut st.tab);
+        f.spacer_flex(180);
+        let _ = f.text_input("search", &mut st.input_buf, 128, Some("Search..."), 120);
+        f.button("btn_pop", "Menu", BtnStyle::Primary);
+    });
 
-    f.vbox_begin("left_col", 0, 0, 4, 6);
-    f.pills("pills", PILLS, &mut st.pill);
-    for (i, tog) in st.tog.iter_mut().enumerate() {
-        id_buf.clear();
-        lbl_buf.clear();
-        let _ = write!(id_buf, "tog_{i}");
-        let _ = write!(lbl_buf, "Toggle {i}");
-        f.toggle(id_buf.as_str(), lbl_buf.as_str(), tog);
-    }
-    for (i, chk) in st.chk.iter_mut().enumerate() {
-        id_buf.clear();
-        lbl_buf.clear();
-        let _ = write!(id_buf, "chk_{i}");
-        let _ = write!(lbl_buf, "Option {i}");
-        f.checkbox(id_buf.as_str(), lbl_buf.as_str(), chk);
-    }
-    f.row_begin("rad_row", 24, 8);
-    f.radio("rad_0", "A", &mut st.radio, 0);
-    f.radio("rad_1", "B", &mut st.radio, 1);
-    f.radio("rad_2", "C", &mut st.radio, 2);
-    f.row_end();
-    f.slider_f("sld_f", "Gain", &mut st.slider_f, 0.0, 1.0, 160);
-    f.slider_i("sld_i", "Limit", &mut st.slider_i, 0, 100, 160);
-    f.stepper_i("stp_i", "Threads", &mut st.stepper, 1, 16, 1);
-    f.select("sel_m", "Mode", OPTS, &mut st.sel_opt);
-    f.progress("prog", 0.68, 14, theme.prog_run, Some("68%"));
-    f.divider();
+    f.body("body", 26, 8, 8, |f| {
+        f.split(
+            "main_split",
+            false,
+            0.32,
+            8,
+            |f| {
+                let mut id_buf = SmallStr::<32>::new();
+                let mut lbl_buf = SmallStr::<48>::new();
+                f.col("left_col", 0, 0, 4, 6, |f| {
+                    f.pills("pills", PILLS, &mut st.pill);
+                    for (i, tog) in st.tog.iter_mut().enumerate() {
+                        id_buf.clear();
+                        lbl_buf.clear();
+                        let _ = write!(id_buf, "tog_{i}");
+                        let _ = write!(lbl_buf, "Toggle {i}");
+                        f.toggle(id_buf.as_str(), lbl_buf.as_str(), tog);
+                    }
+                    for (i, chk) in st.chk.iter_mut().enumerate() {
+                        id_buf.clear();
+                        lbl_buf.clear();
+                        let _ = write!(id_buf, "chk_{i}");
+                        let _ = write!(lbl_buf, "Option {i}");
+                        f.checkbox(id_buf.as_str(), lbl_buf.as_str(), chk);
+                    }
+                    f.row("rad_row", 24, 8, |f| {
+                        f.radio("rad_0", "A", &mut st.radio, 0);
+                        f.radio("rad_1", "B", &mut st.radio, 1);
+                        f.radio("rad_2", "C", &mut st.radio, 2);
+                    });
+                    f.slider_f("sld_f", "Gain", &mut st.slider_f, 0.0, 1.0, 160);
+                    f.slider_i("sld_i", "Limit", &mut st.slider_i, 0, 100, 160);
+                    f.stepper_i("stp_i", "Threads", &mut st.stepper, 1, 16, 1);
+                    f.select("sel_m", "Mode", OPTS, &mut st.sel_opt);
+                    f.progress("prog", 0.68, 14, theme.prog_run, Some("68%"));
+                    f.divider();
 
-    f.scroll_list_begin("list", &mut st.list_st, 80, 22, 0);
-    for i in st.list_st.visible_first..st.list_st.visible_last {
-        id_buf.clear();
-        lbl_buf.clear();
-        let _ = write!(id_buf, "li_{i}");
-        let _ = write!(lbl_buf, "List item #{i:03} - status ok");
-        let mut r = Rect::ZERO;
-        let mut clk = false;
-        let mut hov = false;
-        if f.scroll_list_item(
-            &mut st.list_st,
-            i,
-            id_buf.as_str(),
-            lbl_buf.as_str(),
-            Some(&mut r),
-            Some(&mut clk),
-            Some(&mut hov),
-        ) {
-            let lbl = lbl_buf.as_str();
-            f.with_canvas(|c| {
-                draw::text_clipped(c, r.x + 8, r.y + 3, r.w - 16, lbl, theme.text_pri);
-            });
-        }
-    }
-    f.scroll_list_end(&mut st.list_st);
-    f.vbox_end();
-
-    f.split_next();
-
-    f.vbox_begin("right_col", 0, 0, 4, 6);
-    f.row_begin("act_row", 26, 6);
-    for i in 0..8 {
-        id_buf.clear();
-        lbl_buf.clear();
-        let _ = write!(id_buf, "act_{i}");
-        let _ = write!(lbl_buf, "Action {i}");
-        f.button(
-            id_buf.as_str(),
-            lbl_buf.as_str(),
-            if i == 0 {
-                BtnStyle::Primary
-            } else {
-                BtnStyle::Normal
+                    f.scroll_list("list", &mut st.list_st, 80, 22, 0, |f, i, item| {
+                        lbl_buf.clear();
+                        let _ = write!(lbl_buf, "List item #{i:03} - status ok");
+                        f.list_item_text(&item, lbl_buf.as_str(), theme.text_pri);
+                    });
+                });
             },
-        );
-    }
-    f.row_end();
-    f.row_begin("chip_row", 24, 6);
-    for i in 0..10 {
-        id_buf.clear();
-        lbl_buf.clear();
-        let _ = write!(id_buf, "chp_{i}");
-        let _ = write!(lbl_buf, "tag-{i:02}");
-        f.chip(id_buf.as_str(), lbl_buf.as_str(), (i % 3) == 0, false, None);
-    }
-    f.row_end();
-    f.row_begin("kv_row_grp", 66, 8);
-    for c in 0..3 {
-        id_buf.clear();
-        let _ = write!(id_buf, "kvc_{c}");
-        f.vbox_begin(id_buf.as_str(), 280, 0, 2, 2);
-        for k in 0..3 {
-            id_buf.clear();
-            lbl_buf.clear();
-            val_buf.clear();
-            let _ = write!(id_buf, "kv_{c}_{k}");
-            let _ = write!(lbl_buf, "Metric {c}.{k}");
-            let ms = (c + 1) * (k + 2);
-            let _ = write!(val_buf, "{ms} ms");
-            f.kv_row(
-                id_buf.as_str(),
-                lbl_buf.as_str(),
-                val_buf.as_str(),
-                theme.text_pri,
-                true,
-            );
-        }
-        f.vbox_end();
-    }
-    f.row_end();
+            |f| {
+                let mut id_buf = SmallStr::<32>::new();
+                let mut lbl_buf = SmallStr::<48>::new();
+                let mut val_buf = SmallStr::<24>::new();
+                f.col("right_col", 0, 0, 4, 6, |f| {
+                    f.row("act_row", 26, 6, |f| {
+                        for i in 0..8 {
+                            id_buf.clear();
+                            lbl_buf.clear();
+                            let _ = write!(id_buf, "act_{i}");
+                            let _ = write!(lbl_buf, "Action {i}");
+                            f.button(
+                                id_buf.as_str(),
+                                lbl_buf.as_str(),
+                                if i == 0 {
+                                    BtnStyle::Primary
+                                } else {
+                                    BtnStyle::Normal
+                                },
+                            );
+                        }
+                    });
+                    f.row("chip_row", 24, 6, |f| {
+                        for i in 0..10 {
+                            id_buf.clear();
+                            lbl_buf.clear();
+                            let _ = write!(id_buf, "chp_{i}");
+                            let _ = write!(lbl_buf, "tag-{i:02}");
+                            let _ = f.chip(id_buf.as_str(), lbl_buf.as_str(), (i % 3) == 0, false);
+                        }
+                    });
+                    f.row("kv_row_grp", 66, 8, |f| {
+                        let mut col_id = SmallStr::<16>::new();
+                        for c in 0..3 {
+                            col_id.clear();
+                            let _ = write!(col_id, "kvc_{c}");
+                            f.col(col_id.as_str(), 280, 0, 2, 2, |f| {
+                                for k in 0..3 {
+                                    id_buf.clear();
+                                    lbl_buf.clear();
+                                    val_buf.clear();
+                                    let _ = write!(id_buf, "kv_{c}_{k}");
+                                    let _ = write!(lbl_buf, "Metric {c}.{k}");
+                                    let ms = (c + 1) * (k + 2);
+                                    let _ = write!(val_buf, "{ms} ms");
+                                    f.kv_row(
+                                        id_buf.as_str(),
+                                        lbl_buf.as_str(),
+                                        val_buf.as_str(),
+                                        theme.text_pri,
+                                        true,
+                                    );
+                                }
+                            });
+                        }
+                    });
 
-    let mut tbl = TableState::default();
-    if f.table_begin(
-        "tbl",
-        &mut tbl,
-        &mut st.cols,
-        &mut st.table_scroll,
-        40 * 22,
-        Some(&mut st.sort),
-        210,
-    ) {
-        let mut c0 = SmallStr::<16>::new();
-        let mut c1 = SmallStr::<32>::new();
-        let mut c3 = SmallStr::<16>::new();
-        for r in 0..14 {
-            let mut clk = false;
-            if f.table_row_begin(&mut tbl, r, 22, r == 2, Some(&mut clk)) {
-                c0.clear();
-                c1.clear();
-                c3.clear();
-                let _ = write!(c0, "#{r:03}");
-                let _ = write!(c1, "worker-node-{r:02}");
-                let c2 = if r % 3 == 0 { "OK" } else { "RUN" };
-                let _ = write!(c3, "{}.{}ms", 1 + (r % 5), r % 10);
+                    f.table(
+                        "tbl",
+                        &mut st.cols,
+                        &mut st.table_scroll,
+                        None,
+                        40 * 22,
+                        Some(&mut st.sort),
+                        210,
+                        |f, tb| {
+                            let mut c0 = SmallStr::<16>::new();
+                            let mut c1 = SmallStr::<32>::new();
+                            let mut c3 = SmallStr::<16>::new();
+                            for r in 0..14usize {
+                                f.table_row(tb, r, 22, r == 2, |f, row| {
+                                    c0.clear();
+                                    c1.clear();
+                                    c3.clear();
+                                    let _ = write!(c0, "#{r:03}");
+                                    let _ = write!(c1, "worker-node-{r:02}");
+                                    let c2 = if r % 3 == 0 { "OK" } else { "RUN" };
+                                    let _ = write!(c3, "{}.{}ms", 1 + (r % 5), r % 10);
 
-                let rc0 = f.table_cell(&tbl, 0);
-                let rc1 = f.table_cell(&tbl, 1);
-                let rc2 = f.table_cell(&tbl, 2);
-                let rc3 = f.table_cell(&tbl, 3);
-                f.with_canvas(|c| {
-                    draw::text_clipped(
-                        c,
-                        rc0.x + 6,
-                        rc0.y + 3,
-                        rc0.w - 12,
-                        c0.as_str(),
-                        theme.text_sec,
+                                    f.cell_text(row.cell(0), c0.as_str(), theme.text_sec);
+                                    f.cell_text(row.cell(1), c1.as_str(), theme.text_pri);
+                                    f.cell_text(row.cell(2), c2, theme.green);
+                                    f.cell_text(row.cell(3), c3.as_str(), theme.text_sec);
+                                });
+                            }
+                        },
                     );
-                    draw::text_clipped(
-                        c,
-                        rc1.x + 6,
-                        rc1.y + 3,
-                        rc1.w - 12,
-                        c1.as_str(),
-                        theme.text_pri,
-                    );
-                    draw::text_clipped(c, rc2.x + 6, rc2.y + 3, rc2.w - 12, c2, theme.green);
-                    draw::text_clipped(
-                        c,
-                        rc3.x + 6,
-                        rc3.y + 3,
-                        rc3.w - 12,
-                        c3.as_str(),
-                        theme.text_sec,
+
+                    f.text_view("tv_doc", st.tv_doc, 180, &mut st.tv_scroll);
+                    let ta_opts = TextAreaOpts {
+                        placeholder: Some("Notes..."),
+                        word_wrap: true,
+                        ..TextAreaOpts::default()
+                    };
+                    f.text_area(
+                        "ta_doc",
+                        &mut st.ta_buf,
+                        st.ta_cap,
+                        180,
+                        &mut st.ta_scroll,
+                        &ta_opts,
                     );
                 });
-                f.table_row_end(&mut tbl);
-            }
-        }
-        f.table_end(&mut tbl, &mut st.table_scroll, None);
-    }
+            },
+        );
+    });
 
-    f.text_view("tv_doc", st.tv_doc, 180, &mut st.tv_scroll);
-    let ta_opts = TextAreaOpts {
-        placeholder: Some("Notes..."),
-        word_wrap: true,
-        ..TextAreaOpts::default()
-    };
-    f.text_area(
-        "ta_doc",
-        &mut st.ta_buf,
-        st.ta_cap,
-        180,
-        &mut st.ta_scroll,
-        &ta_opts,
-    );
-    f.vbox_end();
+    f.statusbar("status", 26, |f| {
+        f.badge(
+            "b_ok",
+            "READY",
+            theme.green,
+            theme.green_bg,
+            theme.green_bdr,
+            false,
+        );
+        f.label("st_msg", "1440x900 headless benchmark", theme.text_sec);
+    });
 
-    f.split_end();
-    f.body_end();
-
-    f.statusbar_begin("status", 26);
-    f.badge(
-        "b_ok",
-        "READY",
-        theme.green,
-        theme.green_bg,
-        theme.green_bdr,
-        false,
-    );
-    f.label("st_msg", "1440x900 headless benchmark", theme.text_sec);
-    f.statusbar_end();
-
-    if f.popover_begin("pop_menu", pop_anchor, 180, 120, &mut st.pop_open) {
+    let _ = f.popover("pop_menu", pop_anchor, 180, 120, &mut st.pop_open, |f| {
         f.button("pop_b1", "Refresh", BtnStyle::Normal);
         f.button("pop_b2", "Export", BtnStyle::Normal);
         f.button("pop_b3", "Reset", BtnStyle::Danger);
-        f.popover_end();
-    }
+    });
 }
 
 fn draw_dense_buttons(f: &mut UiFrame<'_, '_>, count: i32) {
-    f.vbox_begin("root_dense", 0, 0, 4, 2);
-    let per_row = 10;
-    let rows = (count + per_row - 1) / per_row;
-    let mut idx = 0;
-    let mut rid = SmallStr::<24>::new();
-    let mut bid = SmallStr::<24>::new();
-    let mut lbl = SmallStr::<24>::new();
-    for r in 0..rows {
-        if idx >= count {
-            break;
-        }
-        rid.clear();
-        let _ = write!(rid, "r_{r}");
-        f.row_begin(rid.as_str(), 24, 4);
-        for _c in 0..per_row {
+    f.col("root_dense", 0, 0, 4, 2, |f| {
+        let per_row = 10;
+        let rows = (count + per_row - 1) / per_row;
+        let mut idx = 0;
+        let mut rid = SmallStr::<24>::new();
+        let mut bid = SmallStr::<24>::new();
+        let mut lbl = SmallStr::<24>::new();
+        for r in 0..rows {
             if idx >= count {
                 break;
             }
-            bid.clear();
-            lbl.clear();
-            let _ = write!(bid, "btn_{idx:03}");
-            let _ = write!(lbl, "B{idx:03}");
-            f.button(bid.as_str(), lbl.as_str(), BtnStyle::Normal);
-            idx += 1;
+            rid.clear();
+            let _ = write!(rid, "r_{r}");
+            f.row(rid.as_str(), 24, 4, |f| {
+                for _c in 0..per_row {
+                    if idx >= count {
+                        break;
+                    }
+                    bid.clear();
+                    lbl.clear();
+                    let _ = write!(bid, "btn_{idx:03}");
+                    let _ = write!(lbl, "B{idx:03}");
+                    f.button(bid.as_str(), lbl.as_str(), BtnStyle::Normal);
+                    idx += 1;
+                }
+            });
         }
-        f.row_end();
-    }
-    f.vbox_end();
+    });
 }
 
 macro_rules! run_bench {
@@ -579,21 +527,21 @@ fn run_rss_probe(mode: &str) {
         let canvas = Canvas::new(&mut fb, w, h, w, 1);
         let mut f = ui.begin(canvas, 1000 + frame * 16);
         let theme = f.theme;
-        f.topbar_begin("top", 32);
-        f.label("title", "rss probe", theme.text_pri);
-        f.topbar_end();
-        f.body_begin("body", 24, 8, 6);
-        for i in 0..16 {
-            id.clear();
-            lbl.clear();
-            let _ = write!(id, "b_{i}");
-            let _ = write!(lbl, "Btn {i}");
-            f.button(id.as_str(), lbl.as_str(), BtnStyle::Normal);
-        }
-        f.body_end();
-        f.statusbar_begin("st", 24);
-        f.label("st_l", "ok", theme.text_sec);
-        f.statusbar_end();
+        f.topbar("top", 32, |f| {
+            f.label("title", "rss probe", theme.text_pri);
+        });
+        f.body("body", 24, 8, 6, |f| {
+            for i in 0..16 {
+                id.clear();
+                lbl.clear();
+                let _ = write!(id, "b_{i}");
+                let _ = write!(lbl, "Btn {i}");
+                f.button(id.as_str(), lbl.as_str(), BtnStyle::Normal);
+            }
+        });
+        f.statusbar("st", 24, |f| {
+            f.label("st_l", "ok", theme.text_sec);
+        });
         f.end();
         sink ^= ui.nodes.len() as u64;
     }
@@ -990,9 +938,9 @@ fn main() {
         let mut tv_scr = 0i32;
         let us = run_bench!(5, 100, {
             let mut f = ui.begin(Canvas::new(&mut empty_px, UW, UH, UW, 1), 1000);
-            f.vbox_begin("tv_root", 0, 0, 8, 8);
-            f.text_view("tv16", doc16.as_str(), 400, &mut tv_scr);
-            f.vbox_end();
+            f.col("tv_root", 0, 0, 8, 8, |f| {
+                f.text_view("tv16", doc16.as_str(), 400, &mut tv_scr);
+            });
             f.end();
         });
         let metric = format!("{:7.0} fps", 1e6 / us);
@@ -1005,9 +953,9 @@ fn main() {
         };
         let us = run_bench!(5, 80, {
             let mut f = ui.begin(Canvas::new(&mut empty_px, UW, UH, UW, 1), 1000);
-            f.vbox_begin("ta_root", 0, 0, 8, 8);
-            f.text_area("ta16", &mut ta16, ta16_cap, 400, &mut ta_scr, &ta_opts);
-            f.vbox_end();
+            f.col("ta_root", 0, 0, 8, 8, |f| {
+                f.text_area("ta16", &mut ta16, ta16_cap, 400, &mut ta_scr, &ta_opts);
+            });
             f.end();
         });
         let metric = format!("{:7.0} fps", 1e6 / us);

@@ -5,12 +5,11 @@ use kbit_core::test_harness::{
 };
 use kbit_core::toml;
 use kbit_core::types::{
-    Anim, BTN_LEFT, BtnStyle, Canvas, Cursor, Ease, FONT_H, FONT_W,
-    FontBackend, Grid, Image, ImgFmt, KEY_BACKSPACE, KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE,
-    KEY_HOME, KEY_KP_ENTER, KEY_LEFT, KEY_PAGE_DOWN, KEY_PAGE_UP, KEY_RETURN, KEY_RIGHT, KEY_TAB,
-    KEY_UP, LintIssue, LintKind, MOD_CTRL, MOD_SHIFT, MemoryClipboard, Rect, ScrollAreaState,
-    ScrollState, TableCol, TableSort, TableState, TextAreaOpts, TextInputOpts, TextStyle,
-    UI_MAX_NODES, UI_OVERLAY_STACK_MAX, WidgetKind,
+    Anim, BTN_LEFT, BtnStyle, Canvas, Cursor, Ease, FONT_H, FONT_W, FontBackend, Image, ImgFmt,
+    KEY_BACKSPACE, KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_KP_ENTER, KEY_LEFT,
+    KEY_PAGE_DOWN, KEY_PAGE_UP, KEY_RETURN, KEY_RIGHT, KEY_TAB, KEY_UP, LintIssue, LintKind,
+    MOD_CTRL, MOD_SHIFT, MemoryClipboard, Rect, ScrollAreaState, ScrollState, TableCol, TableSort,
+    TextAreaOpts, TextInputOpts, TextStyle, UI_MAX_NODES, UI_OVERLAY_STACK_MAX, WidgetKind,
 };
 use kbit_core::{Ui, UiFrame, VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, VERSION_STR, version_string};
 use std::cell::Cell;
@@ -216,7 +215,7 @@ fn parity_ui_widgets_and_png() {
     let mut pill = 0usize;
     let mut tog = false;
     let mut chk = false;
-    let mut rad = 0i32;
+    let mut rad = 0usize;
     let mut sf = 0.5f32;
     let mut si = 10i32;
     let mut clicks = 0i32;
@@ -226,27 +225,27 @@ fn parity_ui_widgets_and_png() {
                       pill: &mut usize,
                       tog: &mut bool,
                       chk: &mut bool,
-                      rad: &mut i32,
+                      rad: &mut usize,
                       sf: &mut f32,
                       si: &mut i32,
                       clicks: &mut i32| {
         let th = f.ui.theme;
-        f.vbox_begin("root", 640, 480, 12, 8);
-        let _ = f.tabs("tabs", &["One", "Two", "Three"], tab);
-        let _ = f.pills("pills", &["A", "B"], pill);
-        if f.button("btn_ok", "Apply", BtnStyle::Primary) {
-            *clicks += 1;
-        }
-        let _ = f.toggle("tog", "Dark Mode", tog);
-        let _ = f.checkbox("chk", "Auto-save", chk);
-        f.row_begin("rad_row", 24, 12);
-        let _ = f.radio("rad0", "Low", rad, 0);
-        let _ = f.radio("rad1", "High", rad, 1);
-        f.row_end();
-        let _ = f.slider_f("sf", "Gain", sf, 0.0, 1.0, 160);
-        let _ = f.slider_i("si", "Count", si, 0, 100, 160);
-        f.progress("prog", *sf, 10, th.prog_run, Some("50%"));
-        f.vbox_end();
+        f.col("root", 640, 480, 12, 8, |f| {
+            let _ = f.tabs("tabs", &["One", "Two", "Three"], tab);
+            let _ = f.pills("pills", &["A", "B"], pill);
+            if f.button("btn_ok", "Apply", BtnStyle::Primary) {
+                *clicks += 1;
+            }
+            let _ = f.toggle("tog", "Dark Mode", tog);
+            let _ = f.checkbox("chk", "Auto-save", chk);
+            f.row("rad_row", 24, 12, |f| {
+                let _ = f.radio("rad0", "Low", rad, 0);
+                let _ = f.radio("rad1", "High", rad, 1);
+            });
+            let _ = f.slider_f("sf", "Gain", sf, 0.0, 1.0, 160);
+            let _ = f.slider_i("si", "Count", si, 0, 100, 160);
+            f.progress("prog", *sf, 10, th.prog_run, Some("50%"));
+        });
     };
 
     h.frame(|f| {
@@ -306,14 +305,14 @@ fn parity_ui_widgets_and_png() {
 fn parity_layout_linter_catches_bugs() {
     let mut h = TestHarness::new(200, 120, 1).unwrap();
     h.frame(|f| {
-        f.vbox_begin("root", 200, 120, 4, 4);
-        let _ = f.register_custom("oob_n", "OOB", Rect::new(180, 10, 40, 20), true);
-        let _ = f.register_custom("ov_a", "A", Rect::new(10, 40, 50, 20), true);
-        let _ = f.register_custom("ov_b", "B", Rect::new(30, 45, 50, 20), true);
-        let _ = f.register_custom("zero_n", "Z", Rect::new(10, 80, 0, 20), true);
-        let _ = f.register_custom("dup_n", "D1", Rect::new(10, 90, 20, 10), true);
-        let _ = f.register_custom("dup_n", "D2", Rect::new(40, 90, 20, 10), true);
-        f.vbox_end();
+        f.col("root", 200, 120, 4, 4, |f| {
+            let _ = f.register_custom("oob_n", "OOB", Rect::new(180, 10, 40, 20), true);
+            let _ = f.register_custom("ov_a", "A", Rect::new(10, 40, 50, 20), true);
+            let _ = f.register_custom("ov_b", "B", Rect::new(30, 45, 50, 20), true);
+            let _ = f.register_custom("zero_n", "Z", Rect::new(10, 80, 0, 20), true);
+            let _ = f.register_custom("dup_n", "D1", Rect::new(10, 90, 20, 10), true);
+            let _ = f.register_custom("dup_n", "D2", Rect::new(40, 90, 20, 10), true);
+        });
     });
     let issues = h.lint(32);
     assert!(issues.iter().any(|i| i.kind == LintKind::Oob));
@@ -330,13 +329,12 @@ fn parity_text_input_editing_and_clipboard() {
     let mut submitted = false;
 
     let draw_ti = |f: &mut UiFrame<'_, '_>, buf: &mut String, submitted: &mut bool| {
-        f.vbox_begin("root", 400, 120, 12, 8);
-        let mut sub = false;
-        let _ = f.text_input("ti", buf, 64, Some("Type..."), 240, Some(&mut sub));
-        if sub {
-            *submitted = true;
-        }
-        f.vbox_end();
+        f.col("root", 400, 120, 12, 8, |f| {
+            let out = f.text_input("ti", buf, 64, Some("Type..."), 240);
+            if out.submitted {
+                *submitted = true;
+            }
+        });
     };
 
     h.frame(|f| draw_ti(f, &mut buf, &mut submitted));
@@ -371,21 +369,17 @@ fn parity_scroll_list_overflow_and_tab_focus() {
         ..ScrollState::default()
     };
 
-    let draw_list = |f: &mut UiFrame<'_, '_>, st: &mut ScrollState, count: i32| {
-        f.vbox_begin("root", 400, 260, 8, 6);
-        let _ = f.button("b_top", "Top", BtnStyle::Normal);
-        f.scroll_list_begin("sl", st, count, 24, 140);
-        for i in st.visible_first..st.visible_last {
-            let id = format!("it_{i}");
-            let _ = f.scroll_list_item(st, i, &id, "Item", None, None, None);
-        }
-        f.scroll_list_end(st);
-        let _ = f.button("b_bot", "Bottom", BtnStyle::Normal);
-        f.vbox_end();
+    let draw_list = |f: &mut UiFrame<'_, '_>, st: &mut ScrollState, count: usize| {
+        f.col("root", 400, 260, 8, 6, |f| {
+            let _ = f.button("b_top", "Top", BtnStyle::Normal);
+            f.scroll_list("sl", st, count, 24, 140, |f, _idx, item| {
+                f.list_item_text(&item, "Item", 0);
+            });
+            let _ = f.button("b_bot", "Bottom", BtnStyle::Normal);
+        });
     };
 
     h.frame(|f| draw_list(f, &mut st, 100_000_000));
-    assert!(st.visible_first >= 0);
     assert!(st.visible_last >= st.visible_first);
 
     h.ui.set_focus("b_top");
@@ -421,26 +415,23 @@ fn parity_ergonomics_modal_and_hidpi_resize() {
                       modal_clicks: &mut i32,
                       sel_idx: &mut usize| {
         let th = f.ui.theme;
-        f.topbar_begin("tb", 36);
-        f.label("title", "App", th.text_pri);
-        f.spacer_flex(120);
-        let _ = f.badge("bdg", "OK", th.green, th.green_bg, th.green_bdr, false);
-        f.topbar_end();
-        f.body_begin("body", 0, 12, 8);
-        f.label_centered("ctr", "Centered", th.text_sec);
-        if f.button("bg_btn", "Background", BtnStyle::Normal) {
-            *bg_clicks += 1;
-        }
-        let _ = f.select("sel", "Mode", &["Alpha", "Beta"], sel_idx);
-        let _ = f.kv_row("kv", "Key", "Val", th.text_pri, false);
-        f.body_end();
-        if modal {
-            f.modal_begin("mdl", "Confirm", 240, 140);
+        f.topbar("tb", 36, |f| {
+            f.label("title", "App", th.text_pri);
+            let _ = f.right_badge("bdg", "OK", th.green, th.green_bg, th.green_bdr, false);
+        });
+        f.body("body", 0, 12, 8, |f| {
+            f.label_centered("ctr", "Centered", th.text_sec);
+            if f.button("bg_btn", "Background", BtnStyle::Normal) {
+                *bg_clicks += 1;
+            }
+            let _ = f.select("sel", "Mode", &["Alpha", "Beta"], sel_idx);
+            let _ = f.kv_row("kv", "Key", "Val", th.text_pri, false);
+        });
+        f.modal("mdl", "Confirm", 240, 140, modal, |f| {
             if f.button("mdl_ok", "Confirm", BtnStyle::Primary) {
                 *modal_clicks += 1;
             }
-            f.modal_end();
-        }
+        });
     };
 
     h.frame(|f| draw_scene(f, modal, &mut bg_clicks, &mut modal_clicks, &mut sel_idx));
@@ -561,25 +552,25 @@ fn parity_text_input_ex_label_and_view() {
                       pw_buf: &mut String,
                       tv_scroll: &mut i32| {
         let th = f.ui.theme;
-        f.vbox_begin("root", 500, 320, 12, 8);
-        let opts = TextInputOpts {
-            locked_suffix: Some(".txt"),
-            ..TextInputOpts::default()
-        };
-        let _ = f.text_input_ex("ti_ex", buf, 64, 180, &opts, None);
-        let pw_opts = TextInputOpts {
-            password: true,
-            ..TextInputOpts::default()
-        };
-        let _ = f.text_input_ex("ti_pw", pw_buf, 64, 180, &pw_opts, None);
-        let _ = f.label_selectable("lbl_sel", "Selectable text here", th.text_pri);
-        let _ = f.text_view(
-            "tv",
-            "Line one\nLine two\nLine three\nLine four\nLine five\nLine six\nLine seven",
-            72,
-            tv_scroll,
-        );
-        f.vbox_end();
+        f.col("root", 500, 320, 12, 8, |f| {
+            let opts = TextInputOpts {
+                locked_suffix: Some(".txt"),
+                ..TextInputOpts::default()
+            };
+            let _ = f.text_input_opts("ti_ex", buf, 64, 180, &opts);
+            let pw_opts = TextInputOpts {
+                password: true,
+                ..TextInputOpts::default()
+            };
+            let _ = f.text_input_opts("ti_pw", pw_buf, 64, 180, &pw_opts);
+            let _ = f.label_selectable("lbl_sel", "Selectable text here", th.text_pri);
+            let _ = f.text_view(
+                "tv",
+                "Line one\nLine two\nLine three\nLine four\nLine five\nLine six\nLine seven",
+                72,
+                tv_scroll,
+            );
+        });
     };
 
     h.frame(|f| draw_scene(f, &mut buf, &mut pw_buf, &mut tv_scroll));
@@ -655,7 +646,7 @@ fn parity_scroll_table_split_grid_canvas() {
             sortable: true,
         },
     ];
-    let mut sel_row = 0i32;
+    let mut sel_row = 0usize;
     let mut cv_rclick = false;
     let mut cv_dbl = false;
     let mut cv_hscroll = 0.0f64;
@@ -665,56 +656,55 @@ fn parity_scroll_table_split_grid_canvas() {
                       tbl_scroll: &mut i32,
                       sort: &mut TableSort,
                       cols: &mut [TableCol<'_>; 2],
-                      sel_row: &mut i32,
+                      sel_row: &mut usize,
                       cv_rclick: &mut bool,
                       cv_dbl: &mut bool,
                       cv_hscroll: &mut f64| {
         let th = f.ui.theme;
-        f.vbox_begin("root", 640, 420, 8, 6);
-        let _ = f.split_begin_drag("sp", false, ratio, 0.2, 0.8, 6);
-        let mut ts = TableState::default();
-        if f.table_begin("tbl", &mut ts, cols, tbl_scroll, 240, Some(sort), 180) {
-            for r in 0..10 {
-                let mut clicked = false;
-                if f.table_row_begin(&mut ts, r, 24, r == *sel_row, Some(&mut clicked)) {
-                    let c0 = f.table_cell(&ts, 0);
-                    f.with_canvas(|c| {
-                        draw::text_clipped(c, c0.x + 4, c0.y + 4, c0.w - 8, "Row", th.text_pri);
+        f.col("root", 640, 420, 8, 6, |f| {
+            let _ = f.split_drag(
+                "sp",
+                false,
+                ratio,
+                0.2,
+                0.8,
+                6,
+                |f| {
+                    f.table("tbl", cols, tbl_scroll, None, 240, Some(sort), 180, |f, tb| {
+                        for r in 0..10usize {
+                            if f.table_row(tb, r, 24, r == *sel_row, |f, row| {
+                                f.cell_text(row.cell(0), "Row", th.text_pri);
+                            }) {
+                                *sel_row = r;
+                            }
+                        }
                     });
-                    f.table_row_end(&mut ts);
-                }
-                if clicked {
-                    *sel_row = r;
-                }
-            }
-            f.table_end(&mut ts, tbl_scroll, None);
-        }
-        f.split_next();
-        f.vbox_begin("rhs", 0, 0, 0, 6);
-        let mut g = Grid::default();
-        f.grid_begin("grid", &mut g, 3, 4, 24);
-        let g0 = f.grid_cell(&mut g, 2);
-        let g1 = f.grid_cell(&mut g, 1);
-        assert!(g0.w > g1.w);
-        f.grid_end(&mut g);
-        if let Some(cs) = f.canvas_begin("cv", 200, 120) {
-            if cs.right_clicked {
-                *cv_rclick = true;
-            }
-            if cs.double_clicked {
-                *cv_dbl = true;
-            }
-            if cs.scroll_x != 0.0 {
-                *cv_hscroll = cs.scroll_x;
-            }
-            f.with_canvas(|c| {
-                draw::rect(c, cs.rect, 0x22_33_44);
-            });
-            f.canvas_end();
-        }
-        f.vbox_end();
-        f.split_end();
-        f.vbox_end();
+                },
+                |f| {
+                    f.col("rhs", 0, 0, 0, 6, |f| {
+                        f.grid("grid", 3, 4, 24, |_f, g| {
+                            let g0 = g.cell(2);
+                            let g1 = g.cell(1);
+                            assert!(g0.w > g1.w);
+                        });
+                        f.canvas("cv", 200, 120, |f, cs| {
+                            if cs.right_clicked {
+                                *cv_rclick = true;
+                            }
+                            if cs.double_clicked {
+                                *cv_dbl = true;
+                            }
+                            if cs.scroll_x != 0.0 {
+                                *cv_hscroll = cs.scroll_x;
+                            }
+                            f.with_canvas(|c| {
+                                draw::rect(c, cs.rect, 0x22_33_44);
+                            });
+                        });
+                    });
+                },
+            );
+        });
     };
 
     h.frame(|f| {
@@ -839,31 +829,29 @@ fn parity_widgets_and_overlays() {
                       dd_idx: &mut usize,
                       bg_hits: &mut i32| {
         let th = f.ui.theme;
-        f.vbox_begin("root", 560, 360, 12, 8);
-        let _ = f.stepper_i("stp", "Count", step, 0, 10, 1);
-        let mut rm = false;
-        if f.chip("chp", "Tag", *chip_sel, true, Some(&mut rm)) {
-            *chip_sel = !*chip_sel;
-        }
-        if rm {
-            *chip_rm = true;
-        }
-        if f.accordion_begin("acc", "More", acc_open) {
-            f.label("acc_in", "Inside", th.text_pri);
-            f.accordion_end();
-        }
-        if f.button("bg_b", "Bg", BtnStyle::Normal) {
-            *bg_hits += 1;
-        }
-        let _ = f.dropdown("dd", "Choice", &["A", "B", "C"], dd_idx, dd_open);
-        f.vbox_end();
+        f.col("root", 560, 360, 12, 8, |f| {
+            let _ = f.stepper_i("stp", "Count", step, 0, 10, 1);
+            let chp = f.chip("chp", "Tag", *chip_sel, true);
+            if chp.clicked {
+                *chip_sel = !*chip_sel;
+            }
+            if chp.removed {
+                *chip_rm = true;
+            }
+            let _ = f.accordion("acc", "More", acc_open, |f| {
+                f.label("acc_in", "Inside", th.text_pri);
+            });
+            if f.button("bg_b", "Bg", BtnStyle::Normal) {
+                *bg_hits += 1;
+            }
+            let _ = f.dropdown("dd", "Choice", &["A", "B", "C"], dd_idx, dd_open);
+        });
 
         let anchor = Rect::new(200, 40, 80, 24);
-        if f.popover_begin("pop", anchor, 140, 72, pop_open) {
+        let _ = f.popover("pop", anchor, 140, 72, pop_open, |f| {
             let _ = f.button("pop_b", "Act", BtnStyle::Primary);
-            f.popover_end();
-        }
-        if f.context_menu_begin("ctx", ctx_open, ctx_x, ctx_y, 140) {
+        });
+        let _ = f.context_menu("ctx", ctx_open, ctx_x, ctx_y, 140, |f| {
             if f.context_menu_item("First", None, false) {
                 *ctx_picked = 0;
             }
@@ -874,8 +862,7 @@ fn parity_widgets_and_overlays() {
             if f.context_menu_item("Second", None, false) {
                 *ctx_picked = 2;
             }
-            f.context_menu_end(ctx_open);
-        }
+        });
         f.tooltip(Rect::new(400, 10, 80, 24), "Tip");
     };
 
@@ -995,10 +982,10 @@ fn parity_input_dirty_leave_multiclick_shortcut() {
     let mut h = TestHarness::new(400, 200, 1).unwrap();
     let mut ti = String::from("abc");
     let draw_s = |f: &mut UiFrame<'_, '_>, ti: &mut String| {
-        f.vbox_begin("root", 400, 200, 12, 8);
-        let _ = f.button("b1", "One", BtnStyle::Normal);
-        let _ = f.text_input("ti", ti, 64, None, 160, None);
-        f.vbox_end();
+        f.col("root", 400, 200, 12, 8, |f| {
+            let _ = f.button("b1", "One", BtnStyle::Normal);
+            let _ = f.text_input("ti", ti, 64, None, 160);
+        });
     };
     h.frame(|f| draw_s(f, &mut ti));
     assert!(h.ui.mouse_move(380, 180));
@@ -1044,10 +1031,10 @@ fn parity_overlay_z_order() {
     let mut buf = String::from("underneath");
 
     let draw_s = |f: &mut UiFrame<'_, '_>, dd_open: &mut bool, dd_idx: &mut usize, buf: &mut String| {
-        f.vbox_begin("root", 400, 260, 12, 8);
-        let _ = f.dropdown("dd", "Pick", &["Alpha", "Beta", "Gamma"], dd_idx, dd_open);
-        let _ = f.text_input("ti", buf, 64, None, 376, None);
-        f.vbox_end();
+        f.col("root", 400, 260, 12, 8, |f| {
+            let _ = f.dropdown("dd", "Pick", &["Alpha", "Beta", "Gamma"], dd_idx, dd_open);
+            let _ = f.text_input("ti", buf, 64, None, 376);
+        });
     };
     h.frame(|f| draw_s(f, &mut dd_open, &mut dd_idx, &mut buf));
     let pop_r = h.find("dd_menu").unwrap().rect;
@@ -1171,12 +1158,12 @@ fn parity_draw_image_and_scaled() {
 fn parity_overflow_and_lint() {
     let mut h = TestHarness::new(400, 400, 1).unwrap();
     h.frame(|f| {
-        f.vbox_begin("root", 400, 400, 0, 0);
-        for i in 0..(UI_MAX_NODES + 4) {
-            let id = format!("n{i}");
-            let _ = f.register_custom(&id, "", Rect::new((i as i32) % 300, 0, 1, 1), false);
-        }
-        f.vbox_end();
+        f.col("root", 400, 400, 0, 0, |f| {
+            for i in 0..(UI_MAX_NODES + 4) {
+                let id = format!("n{i}");
+                let _ = f.register_custom(&id, "", Rect::new((i as i32) % 300, 0, 1, 1), false);
+            }
+        });
     });
     assert!(h.ui.overflowed());
     assert_eq!(h.ui.overflow_count(), 5);
@@ -1225,19 +1212,18 @@ fn parity_deferred_popover_and_nested_dropdown() {
                   dd_open: &mut bool,
                   dd_idx: &mut usize,
                   pop_clicks: &mut i32| {
-        f.vbox_begin("root", 500, 320, 8, 6);
-        let anchor = Rect::new(40, 20, 80, 24);
-        if f.popover_begin("pop", anchor, 200, 120, pop_open) {
-            if f.button("pop_btn", "Inside", BtnStyle::Normal) {
-                *pop_clicks += 1;
-            }
-            let _ = f.dropdown("nest_dd", "Pick", &["X", "Y", "Z"], dd_idx, dd_open);
-            f.popover_end();
-        }
-        f.with_canvas(|c| {
-            draw::rect(c, Rect::new(40, 48, 200, 120), 0xFF_00_FF);
+        f.col("root", 500, 320, 8, 6, |f| {
+            let anchor = Rect::new(40, 20, 80, 24);
+            let _ = f.popover("pop", anchor, 200, 120, pop_open, |f| {
+                if f.button("pop_btn", "Inside", BtnStyle::Normal) {
+                    *pop_clicks += 1;
+                }
+                let _ = f.dropdown("nest_dd", "Pick", &["X", "Y", "Z"], dd_idx, dd_open);
+            });
+            f.with_canvas(|c| {
+                draw::rect(c, Rect::new(40, 48, 200, 120), 0xFF_00_FF);
+            });
         });
-        f.vbox_end();
     };
 
     h.frame(|f| draw_s(f, &mut pop_open, &mut dd_open, &mut dd_idx, &mut pop_clicks));
@@ -1276,24 +1262,24 @@ fn parity_dnd_and_file_drop() {
                   right_drop: &mut bool,
                   got_payload: &mut Vec<u8>,
                   dropped_file: &mut String| {
-        f.vbox_begin("root", 400, 240, 8, 8);
-        let src_r = Rect::new(10, 10, 80, 32);
-        let bad_r = Rect::new(120, 10, 80, 32);
-        let ok_r = Rect::new(240, 10, 80, 32);
-        let _ = f.dnd_source("src", src_r, "item", b"payload42", "Drag");
-        let o_bad = f.dnd_target("bad", bad_r, "other");
-        if o_bad.dropped {
-            *wrong_drop = true;
-        }
-        let o_ok = f.dnd_target("ok", ok_r, "item");
-        if o_ok.dropped {
-            *right_drop = true;
-            got_payload.clear();
-            got_payload.extend_from_slice(f.ui.dnd_payload());
-        }
-        let drop_zone = Rect::new(10, 100, 200, 80);
-        let _ = f.take_drop(drop_zone, dropped_file);
-        f.vbox_end();
+        f.col("root", 400, 240, 8, 8, |f| {
+            let src_r = Rect::new(10, 10, 80, 32);
+            let bad_r = Rect::new(120, 10, 80, 32);
+            let ok_r = Rect::new(240, 10, 80, 32);
+            let _ = f.dnd_source("src", src_r, "item", b"payload42", "Drag");
+            let o_bad = f.dnd_target("bad", bad_r, "other");
+            if o_bad.dropped {
+                *wrong_drop = true;
+            }
+            let o_ok = f.dnd_target("ok", ok_r, "item");
+            if o_ok.dropped {
+                *right_drop = true;
+                got_payload.clear();
+                got_payload.extend_from_slice(f.ui.dnd_payload());
+            }
+            let drop_zone = Rect::new(10, 100, 200, 80);
+            let _ = f.take_drop(drop_zone, dropped_file);
+        });
     };
 
     h.frame(|f| {
@@ -1375,10 +1361,10 @@ fn parity_ime_preedit_and_commit() {
                   single: &mut String,
                   multi: &mut String,
                   ta_scroll: &mut i32| {
-        f.vbox_begin("root", 400, 220, 8, 8);
-        let _ = f.text_input("si", single, 64, None, 200, None);
-        let _ = f.text_area("ta", multi, 128, 80, ta_scroll, &TextAreaOpts::default());
-        f.vbox_end();
+        f.col("root", 400, 220, 8, 8, |f| {
+            let _ = f.text_input("si", single, 64, None, 200);
+            let _ = f.text_area("ta", multi, 128, 80, ta_scroll, &TextAreaOpts::default());
+        });
     };
 
     h.frame(|f| draw_s(f, &mut single, &mut multi, &mut ta_scroll));
@@ -1404,10 +1390,10 @@ fn parity_undo_redo_and_persistent_slots() {
     let mut b = String::from("other");
 
     let draw_s = |f: &mut UiFrame<'_, '_>, a: &mut String, b: &mut String| {
-        f.vbox_begin("root", 400, 200, 8, 8);
-        let _ = f.text_input("a", a, 64, None, 200, None);
-        let _ = f.text_input("b", b, 64, None, 200, None);
-        f.vbox_end();
+        f.col("root", 400, 200, 8, 8, |f| {
+            let _ = f.text_input("a", a, 64, None, 200);
+            let _ = f.text_input("b", b, 64, None, 200);
+        });
     };
 
     h.frame(|f| draw_s(f, &mut a, &mut b));
@@ -1441,9 +1427,9 @@ fn parity_text_area_multiline() {
     let mut scroll = 0i32;
 
     let draw_s = |f: &mut UiFrame<'_, '_>, buf: &mut String, scroll: &mut i32| {
-        f.vbox_begin("root", 400, 220, 8, 8);
-        let _ = f.text_area("ta", buf, 256, 72, scroll, &TextAreaOpts::default());
-        f.vbox_end();
+        f.col("root", 400, 220, 8, 8, |f| {
+            let _ = f.text_area("ta", buf, 256, 72, scroll, &TextAreaOpts::default());
+        });
     };
 
     h.frame(|f| draw_s(f, &mut buf, &mut scroll));
@@ -1469,7 +1455,7 @@ fn parity_scroll_area_and_table_nav_hscroll() {
     let mut sa = ScrollAreaState::default();
     let mut tbl_scroll = 0i32;
     let mut tbl_scroll_x = 0i32;
-    let mut sel_row = 0i32;
+    let mut sel_row = 0usize;
     let mut activated = false;
     let mut cols = [
         TableCol {
@@ -1493,34 +1479,27 @@ fn parity_scroll_area_and_table_nav_hscroll() {
                   cols: &mut [TableCol<'_>; 2],
                   tbl_scroll: &mut i32,
                   tbl_scroll_x: &mut i32,
-                  sel_row: &mut i32,
+                  sel_row: &mut usize,
                   activated: &mut bool| {
         let th = f.ui.theme;
-        f.vbox_begin("root", 420, 320, 8, 8);
-        if f.scroll_area_begin("sa", sa, 240, 80, 400, 0) {
-            for i in 0..8 {
-                let id = format!("l{i}");
-                f.label(&id, "Wide content line inside scroll area", th.text_pri);
-            }
-        }
-        f.scroll_area_end(sa);
-
-        let mut ts = TableState::default();
-        UiFrame::table_set_scroll_x(&mut ts, *tbl_scroll_x);
-        if f.table_begin("tbl", &mut ts, cols, tbl_scroll, 480, None, 140) {
-            let mut act = false;
-            let _ = f.table_nav(&mut ts, 20, 24, sel_row, Some(&mut act));
-            if act {
-                *activated = true;
-            }
-            for r in 0..20 {
-                if f.table_row_begin(&mut ts, r, 24, r == *sel_row, None) {
-                    f.table_row_end(&mut ts);
+        f.col("root", 420, 320, 8, 8, |f| {
+            f.scroll_area("sa", sa, 240, 80, 400, 0, |f| {
+                for i in 0..8 {
+                    let id = format!("l{i}");
+                    f.label(&id, "Wide content line inside scroll area", th.text_pri);
                 }
-            }
-            f.table_end(&mut ts, tbl_scroll, Some(tbl_scroll_x));
-        }
-        f.vbox_end();
+            });
+
+            f.table("tbl", cols, tbl_scroll, Some(tbl_scroll_x), 480, None, 140, |f, tb| {
+                let nav = f.table_nav(tb, 20, 24, sel_row);
+                if nav.activated {
+                    *activated = true;
+                }
+                for r in 0..20usize {
+                    let _ = f.table_row(tb, r, 24, r == *sel_row, |_f, _row| {});
+                }
+            });
+        });
     };
 
     h.frame(|f| {
@@ -1673,33 +1652,29 @@ fn parity_historical_regressions_section_a() {
     let mut acc_open = true;
     let mut sa = ScrollAreaState::default();
     let modal = true;
-    h.ui.toast_show("Toast notice", 5000, 1000);
+    h.ui.set_time(1000);
+    h.ui.toast("Toast notice", 5000);
 
     let draw_s = |f: &mut UiFrame<'_, '_>,
                   acc_open: &mut bool,
                   sa: &mut ScrollAreaState,
                   modal: bool| {
         let th = f.ui.theme;
-        f.vbox_begin("root", 560, 380, 8, 8);
-        f.hbox_begin("hb", 400, 40, 4, 8);
-        let _ = f.button("hb_b", "Btn", BtnStyle::Normal);
-        f.hbox_end();
-        if f.accordion_begin("acc", "Open", acc_open) {
-            if f.scroll_area_begin("sa", sa, 240, 64, 0, 0) {
-                f.label("sa0", "Row 0", th.text_pri);
-                f.label("sa1", "Row 1", th.text_pri);
-            }
-            f.scroll_area_end(sa);
-            f.accordion_end();
-        }
-        f.vbox_end();
-        if modal {
-            f.modal_begin("mdl", "Dialog", 240, 120);
+        f.col("root", 560, 380, 8, 8, |f| {
+            f.hbox("hb", 400, 40, 4, 8, |f| {
+                let _ = f.button("hb_b", "Btn", BtnStyle::Normal);
+            });
+            let _ = f.accordion("acc", "Open", acc_open, |f| {
+                f.scroll_area("sa", sa, 240, 64, 0, 0, |f| {
+                    f.label("sa0", "Row 0", th.text_pri);
+                    f.label("sa1", "Row 1", th.text_pri);
+                });
+            });
+        });
+        f.modal("mdl", "Dialog", 240, 120, modal, |f| {
             let _ = f.button("m1", "One", BtnStyle::Primary);
             let _ = f.button("m2", "Two", BtnStyle::Normal);
-            f.modal_end();
-        }
-        f.toast_draw();
+        });
     };
 
     h.frame(|f| draw_s(f, &mut acc_open, &mut sa, modal));
@@ -1718,20 +1693,17 @@ fn parity_historical_regressions_section_a() {
 
     let mut pop_open = true;
     h.frame(|f| {
-        f.vbox_begin("root", 560, 380, 8, 8);
-        if f.popover_begin("pop", Rect::new(20, 20, 80, 24), 160, 100, &mut pop_open) {
-            if f.canvas_begin("pop_cv", 120, 60).is_some() {
-                f.canvas_end();
-            }
-            f.popover_end();
-        }
-        f.vbox_end();
+        f.col("root", 560, 380, 8, 8, |f| {
+            let _ = f.popover("pop", Rect::new(20, 20, 80, 24), 160, 100, &mut pop_open, |f| {
+                f.canvas("pop_cv", 120, 60, |_f, _cs| {});
+            });
+        });
     });
     assert_eq!(h.find("pop_cv").unwrap().layer, 1);
 
     let mut tog = false;
     let mut chk = false;
-    let mut rad = 0i32;
+    let mut rad = 0usize;
     let mut btn_hits = 0i32;
     let mut sel_idx = 0usize;
     let mut dd_idx = 0usize;
@@ -1741,29 +1713,27 @@ fn parity_historical_regressions_section_a() {
     let draw_kp = |f: &mut UiFrame<'_, '_>,
                    tog: &mut bool,
                    chk: &mut bool,
-                   rad: &mut i32,
+                   rad: &mut usize,
                    btn_hits: &mut i32,
                    sel_idx: &mut usize,
                    dd_idx: &mut usize,
                    dd_open: &mut bool,
                    acc2: &mut bool,
                    chp_hits: &mut i32| {
-        f.vbox_begin("root", 560, 380, 8, 4);
-        if f.button("kp_btn", "B", BtnStyle::Normal) {
-            *btn_hits += 1;
-        }
-        let _ = f.toggle("kp_tog", "T", tog);
-        let _ = f.checkbox("kp_chk", "C", chk);
-        let _ = f.radio("kp_rad", "R", rad, 1);
-        let _ = f.select("kp_sel", "S", &["A", "B"], sel_idx);
-        let _ = f.dropdown("kp_dd", "D", &["X", "Y"], dd_idx, dd_open);
-        if f.accordion_begin("kp_acc", "A", acc2) {
-            f.accordion_end();
-        }
-        if f.chip("kp_chp", "Ch", false, false, None) {
-            *chp_hits += 1;
-        }
-        f.vbox_end();
+        f.col("root", 560, 380, 8, 4, |f| {
+            if f.button("kp_btn", "B", BtnStyle::Normal) {
+                *btn_hits += 1;
+            }
+            let _ = f.toggle("kp_tog", "T", tog);
+            let _ = f.checkbox("kp_chk", "C", chk);
+            let _ = f.radio("kp_rad", "R", rad, 1);
+            let _ = f.select("kp_sel", "S", &["A", "B"], sel_idx);
+            let _ = f.dropdown("kp_dd", "D", &["X", "Y"], dd_idx, dd_open);
+            let _ = f.accordion("kp_acc", "A", acc2, |_f| {});
+            if f.chip("kp_chp", "Ch", false, false).clicked {
+                *chp_hits += 1;
+            }
+        });
     };
     h.frame(|f| {
         draw_kp(
@@ -1815,40 +1785,40 @@ fn parity_historical_regressions_section_a() {
 
 #[test]
 fn parity_counterexamples_ui_overlay_input() {
+    fn nest_pops(f: &mut UiFrame<'_, '_>, opens: &mut [bool], i: usize) -> usize {
+        let Some((first, rest)) = opens.split_first_mut() else {
+            return 0;
+        };
+        let id = format!("p{i}");
+        let mut d = 0usize;
+        if f.popover(&id, Rect::new(10 + (i as i32) * 12, 10, 60, 20), 120, 80, first, |f| {
+            d = 1 + nest_pops(f, rest, i + 1);
+        }) {
+            d
+        } else {
+            0
+        }
+    }
+
+    fn nest_cols(f: &mut UiFrame<'_, '_>, i: usize, max: usize) {
+        if i >= max {
+            return;
+        }
+        let id = format!("vb{i}");
+        f.col(&id, 400, 300, 2, 2, |f| nest_cols(f, i + 1, max));
+    }
+
     let mut h = TestHarness::new(500, 360, 1).unwrap();
     let mut opens = [true; 6];
     h.frame(|f| {
-        f.vbox_begin("root", 500, 360, 4, 4);
-        let mut depth = 0usize;
-        for (i, open) in opens.iter_mut().enumerate() {
-            let id = format!("p{i}");
-            if f.popover_begin(
-                &id,
-                Rect::new(10 + (i as i32) * 12, 10, 60, 20),
-                120,
-                80,
-                open,
-            ) {
-                depth += 1;
-            } else {
-                break;
-            }
-        }
-        assert!(depth <= UI_OVERLAY_STACK_MAX);
-        for _ in 0..depth {
-            f.popover_end();
-        }
-        f.vbox_end();
+        f.col("root", 500, 360, 4, 4, |f| {
+            let depth = nest_pops(f, &mut opens, 0);
+            assert!(depth <= UI_OVERLAY_STACK_MAX);
+        });
     });
 
     h.frame(|f| {
-        for i in 0..30 {
-            let id = format!("vb{i}");
-            f.vbox_begin(&id, 400, 300, 2, 2);
-        }
-        for _ in 0..30 {
-            f.vbox_end();
-        }
+        nest_cols(f, 0, 30);
     });
 
     h.ui.mouse_button_time(10, 10, BTN_LEFT, true, u32::MAX - 10);
@@ -1862,9 +1832,9 @@ fn parity_counterexamples_ui_overlay_input() {
     let mut ta = String::from("abc");
     let mut ta_scroll = 0i32;
     let draw_ta = |f: &mut UiFrame<'_, '_>, ta: &mut String, ta_scroll: &mut i32| {
-        f.vbox_begin("root", 500, 360, 8, 8);
-        let _ = f.text_area("ta", ta, 128, 80, ta_scroll, &TextAreaOpts::default());
-        f.vbox_end();
+        f.col("root", 500, 360, 8, 8, |f| {
+            let _ = f.text_area("ta", ta, 128, 80, ta_scroll, &TextAreaOpts::default());
+        });
     };
     h.frame(|f| draw_ta(f, &mut ta, &mut ta_scroll));
     h.ui.set_focus("ta");
@@ -1878,17 +1848,17 @@ fn parity_counterexamples_ui_overlay_input() {
     let mut dd_idx = 0usize;
     let mut dd_open = true;
     h.frame(|f| {
-        f.vbox_begin("root", 500, 360, 8, 8);
-        let _ = f.dropdown("dd80", "Many", &opts80, &mut dd_idx, &mut dd_open);
-        f.vbox_end();
+        f.col("root", 500, 360, 8, 8, |f| {
+            let _ = f.dropdown("dd80", "Many", &opts80, &mut dd_idx, &mut dd_open);
+        });
     });
     assert!(dd_open);
 
     let mut u_buf = String::new();
     let draw_u = |f: &mut UiFrame<'_, '_>, u_buf: &mut String| {
-        f.vbox_begin("root", 500, 360, 8, 8);
-        let _ = f.text_input("u_ti", u_buf, 64, None, 200, None);
-        f.vbox_end();
+        f.col("root", 500, 360, 8, 8, |f| {
+            let _ = f.text_input("u_ti", u_buf, 64, None, 200);
+        });
     };
     h.frame(|f| draw_u(f, &mut u_buf));
     assert!(h.click("u_ti", |f| draw_u(f, &mut u_buf)));
@@ -1907,9 +1877,9 @@ fn parity_counterexamples_utf8_and_font_backend() {
     let mut h = TestHarness::new(480, 200, 1).unwrap();
     let mut long_utf8 = "é".repeat(700);
     let draw_s = |f: &mut UiFrame<'_, '_>, s: &mut String| {
-        f.vbox_begin("root", 480, 200, 8, 8);
-        let _ = f.text_input("lu", s, 2048, None, 300, None);
-        f.vbox_end();
+        f.col("root", 480, 200, 8, 8, |f| {
+            let _ = f.text_input("lu", s, 2048, None, 300);
+        });
     };
     h.frame(|f| draw_s(f, &mut long_utf8));
     assert!(h.click("lu", |f| draw_s(f, &mut long_utf8)));
@@ -1931,12 +1901,12 @@ fn parity_counterexamples_utf8_and_font_backend() {
     assert!(!sl.contains('\r'));
 
     h.frame(|f| {
-        f.vbox_begin("root", 480, 200, 4, 4);
-        for i in 0..45 {
-            let id = format!("q\"{i}\\x");
-            let _ = f.register_custom(&id, "lbl\"\\q", Rect::new(470, 10, 40, 20), true);
-        }
-        f.vbox_end();
+        f.col("root", 480, 200, 4, 4, |f| {
+            for i in 0..45 {
+                let id = format!("q\"{i}\\x");
+                let _ = f.register_custom(&id, "lbl\"\\q", Rect::new(470, 10, 40, 20), true);
+            }
+        });
     });
     let issues = h.lint(64);
     assert!(issues.len() >= 40);
@@ -2099,14 +2069,14 @@ fn prop_ui_fuzz() {
                   chk: &mut bool,
                   sf: &mut f32,
                   buf: &mut String| {
-        f.vbox_begin("root", 640, 480, 12, 8);
-        let _ = f.tabs("tabs", &["One", "Two", "Three"], tab);
-        let _ = f.button("btn", "Go", BtnStyle::Primary);
-        let _ = f.toggle("tog", "Toggle", tog);
-        let _ = f.checkbox("chk", "Check", chk);
-        let _ = f.slider_f("sf", "Val", sf, 0.0, 1.0, 160);
-        let _ = f.text_input("ti", buf, 64, Some("Type"), 220, None);
-        f.vbox_end();
+        f.col("root", 640, 480, 12, 8, |f| {
+            let _ = f.tabs("tabs", &["One", "Two", "Three"], tab);
+            let _ = f.button("btn", "Go", BtnStyle::Primary);
+            let _ = f.toggle("tog", "Toggle", tog);
+            let _ = f.checkbox("chk", "Check", chk);
+            let _ = f.slider_f("sf", "Val", sf, 0.0, 1.0, 160);
+            let _ = f.text_input("ti", buf, 64, Some("Type"), 220);
+        });
     };
 
     for step in 0..600 {
@@ -2237,32 +2207,35 @@ fn prop_ui_v3_fuzz() {
                   tbl_scroll: &mut i32,
                   cols: &mut [TableCol<'_>; 2]| {
         let th = f.ui.theme;
-        f.vbox_begin("root", 640, 420, 8, 6);
-        let _ = f.split_begin_drag("sp", false, ratio, 0.2, 0.8, 6);
-        f.vbox_begin("l", 0, 0, 0, 4);
-        let _ = f.stepper_i("st", "N", step, 0, 20, 1);
-        if f.accordion_begin("ac", "Sec", acc) {
-            f.label("al", "In", th.text_pri);
-            f.accordion_end();
-        }
-        let _ = f.dropdown("dd", "Opt", &["X", "Y", "Z"], dd_idx, dd_open);
-        f.vbox_end();
-        f.split_next();
-        let mut ts = TableState::default();
-        if f.table_begin("tb", &mut ts, cols, tbl_scroll, 240, None, 200) {
-            for r in 0..8 {
-                if f.table_row_begin(&mut ts, r, 24, r == 0, None) {
-                    f.table_row_end(&mut ts);
-                }
-            }
-            f.table_end(&mut ts, tbl_scroll, None);
-        }
-        f.split_end();
-        f.vbox_end();
-        if f.popover_begin("pop", Rect::new(40, 40, 80, 24), 140, 72, pop_open) {
+        f.col("root", 640, 420, 8, 6, |f| {
+            let _ = f.split_drag(
+                "sp",
+                false,
+                ratio,
+                0.2,
+                0.8,
+                6,
+                |f| {
+                    f.col("l", 0, 0, 0, 4, |f| {
+                        let _ = f.stepper_i("st", "N", step, 0, 20, 1);
+                        let _ = f.accordion("ac", "Sec", acc, |f| {
+                            f.label("al", "In", th.text_pri);
+                        });
+                        let _ = f.dropdown("dd", "Opt", &["X", "Y", "Z"], dd_idx, dd_open);
+                    });
+                },
+                |f| {
+                    f.table("tb", cols, tbl_scroll, None, 240, None, 200, |f, tb| {
+                        for r in 0..8usize {
+                            let _ = f.table_row(tb, r, 24, r == 0, |_f, _row| {});
+                        }
+                    });
+                },
+            );
+        });
+        let _ = f.popover("pop", Rect::new(40, 40, 80, 24), 140, 72, pop_open, |f| {
             let _ = f.button("pb", "OK", BtnStyle::Normal);
-            f.popover_end();
-        }
+        });
     };
 
     for _ in 0..500 {
@@ -2370,22 +2343,20 @@ fn prop_ui_v4_fuzz() {
                   ta_scroll: &mut i32,
                   pop: &mut bool| {
         let th = f.ui.theme;
-        f.vbox_begin("root", 560, 380, 8, 6);
-        let _ = f.text_area("ta", ta, 256, 80, ta_scroll, &TextAreaOpts::default());
-        if f.scroll_area_begin("sa", sa, 300, 100, 0, 0) {
-            for i in 0..6 {
-                let id = format!("s{i}");
-                f.label(&id, "Scroll item", th.text_pri);
-            }
-        }
-        f.scroll_area_end(sa);
-        let _ = f.dnd_source("ds", Rect::new(10, 260, 60, 24), "t", b"123", "D");
-        let _ = f.dnd_target("dt", Rect::new(90, 260, 60, 24), "t");
-        f.vbox_end();
-        if f.popover_begin("p", Rect::new(200, 20, 80, 24), 140, 72, pop) {
+        f.col("root", 560, 380, 8, 6, |f| {
+            let _ = f.text_area("ta", ta, 256, 80, ta_scroll, &TextAreaOpts::default());
+            f.scroll_area("sa", sa, 300, 100, 0, 0, |f| {
+                for i in 0..6 {
+                    let id = format!("s{i}");
+                    f.label(&id, "Scroll item", th.text_pri);
+                }
+            });
+            let _ = f.dnd_source("ds", Rect::new(10, 260, 60, 24), "t", b"123", "D");
+            let _ = f.dnd_target("dt", Rect::new(90, 260, 60, 24), "t");
+        });
+        let _ = f.popover("p", Rect::new(200, 20, 80, 24), 140, 72, pop, |f| {
             let _ = f.button("pb", "P", BtnStyle::Normal);
-            f.popover_end();
-        }
+        });
     };
 
     for _ in 0..500 {
@@ -2423,32 +2394,29 @@ fn prop_ui_v4_fuzz() {
 fn prop_scroll_list_extremes() {
     let mut rng = Rng64::new(0x5EED_1234_CAFE_BABE ^ 0xAAAA);
     let mut h = TestHarness::new(400, 240, 1).unwrap();
-    let counts = [-5, 0, 1, 2, 10, 1000, 1_000_000, 100_000_000, i32::MAX / 2];
+    let counts: [usize; 9] = [0, 1, 2, 10, 1000, 1_000_000, 100_000_000, (i32::MAX / 2) as usize, usize::MAX];
     for _ in 0..120 {
         let count = counts[rng.u32_mod(counts.len() as u32) as usize];
         let ih = rng.range(-2, 48);
         let hp = rng.range(-4, 200);
         let mut st = ScrollState {
             scroll_px: rng.range(-100, 100_000),
-            selected_idx: rng.range(-5, 100),
+            selected_idx: rng.u32_mod(200) as usize,
             ..ScrollState::default()
         };
         h.frame(|f| {
-            f.vbox_begin("root", 400, 240, 4, 4);
-            f.scroll_list_begin("sl", &mut st, count, ih, hp);
-            let mut drawn = 0;
-            for i in st.visible_first..st.visible_last {
-                let id = format!("i{i}");
-                let _ = f.scroll_list_item(&mut st, i, &id, "X", None, None, None);
-                drawn += 1;
-                assert!(drawn <= 256);
-            }
-            f.scroll_list_end(&mut st);
-            f.vbox_end();
+            f.col("root", 400, 240, 4, 4, |f| {
+                let mut drawn = 0usize;
+                f.scroll_list("sl", &mut st, count, ih, hp, |f, _idx, item| {
+                    f.list_item_text(&item, "X", 0);
+                    drawn += 1;
+                    assert!(drawn <= 256);
+                });
+            });
         });
         assert!(st.scroll_px >= 0);
-        assert!(st.visible_first >= 0);
         assert!(st.visible_last >= st.visible_first);
+        assert!(st.visible_last <= count);
     }
 }
 
@@ -2457,25 +2425,25 @@ fn prop_scroll_area_stack_clip() {
     let mut cases = 0usize;
     for &scale in &[1i32, 2i32] {
         let mut h = TestHarness::new(320 * scale, 240 * scale, scale).unwrap();
-        let mut w_px = -10;
-        while w_px <= 40 {
-            let mut h_px = -10;
-            while h_px <= 40 {
+        let mut w_log = -10;
+        while w_log <= 40 {
+            let mut h_log = -10;
+            while h_log <= 40 {
                 let mut sa = ScrollAreaState::default();
                 h.frame(|f| {
-                    f.vbox_begin("root", 320 * scale, 240 * scale, 4, 4);
-                    let before_clip = f.canvas_meta().clip;
-                    let _ = f.scroll_area_begin("sa", &mut sa, w_px, h_px, 100, 100);
-                    f.label("in", "x", f.ui.theme.text_pri);
-                    f.scroll_area_end(&mut sa);
-                    let after_clip = f.canvas_meta().clip;
-                    assert_eq!(before_clip, after_clip);
-                    f.vbox_end();
+                    f.col("root", 320, 240, 4, 4, |f| {
+                        let before_clip = f.canvas_meta().clip;
+                        f.scroll_area("sa", &mut sa, w_log, h_log, 100, 100, |f| {
+                            f.label("in", "x", f.ui.theme.text_pri);
+                        });
+                        let after_clip = f.canvas_meta().clip;
+                        assert_eq!(before_clip, after_clip);
+                    });
                 });
                 cases += 1;
-                h_px += 2;
+                h_log += 2;
             }
-            w_px += 2;
+            w_log += 2;
         }
     }
     assert_eq!(cases, 1352);
@@ -2516,17 +2484,23 @@ fn prop_stride_and_overflow_safety() {
     ];
     h.ui.scroll_xy(f64::NAN, f64::INFINITY);
     h.frame(|f| {
-        f.vbox_begin("root", 320, 240, 4, 4);
-        let _ = f.slider_f("sf", "S", &mut sf, 0.0, 1.0, 100);
-        let _ = f.split_begin_drag("sp", false, &mut ratio, 0.2, 0.8, 4);
-        let mut ts = TableState::default();
-        if f.table_begin("tb", &mut ts, &mut cols, &mut tbl_scroll, i32::MAX, None, 100) {
-            f.table_end(&mut ts, &mut tbl_scroll, None);
-        }
-        f.split_next();
-        let _ = f.register_custom("ext", "E", Rect::new(i32::MAX - 4, i32::MIN + 4, i32::MAX, 20), true);
-        f.split_end();
-        f.vbox_end();
+        f.col("root", 320, 240, 4, 4, |f| {
+            let _ = f.slider_f("sf", "S", &mut sf, 0.0, 1.0, 100);
+            let _ = f.split_drag(
+                "sp",
+                false,
+                &mut ratio,
+                0.2,
+                0.8,
+                4,
+                |f| {
+                    f.table("tb", &mut cols, &mut tbl_scroll, None, i32::MAX, None, 100, |_f, _tb| {});
+                },
+                |f| {
+                    let _ = f.register_custom("ext", "E", Rect::new(i32::MAX - 4, i32::MIN + 4, i32::MAX, 20), true);
+                },
+            );
+        });
     });
     let mut issues: Vec<LintIssue> = Vec::new();
     let _ = lint_with_viewport(&h.ui, 320, 240, &mut issues, 32);
@@ -2543,10 +2517,10 @@ fn prop_utf8_text_invariants() {
     let chunks = ["a", " ", "é", "→", "你", "a\nb", "✓"];
 
     let draw_s = |f: &mut UiFrame<'_, '_>, sl: &mut String, ml: &mut String, ml_scroll: &mut i32| {
-        f.vbox_begin("root", 480, 260, 8, 8);
-        let _ = f.text_input("sl", sl, 96, None, 260, None);
-        let _ = f.text_area("ml", ml, 160, 96, ml_scroll, &TextAreaOpts::default());
-        f.vbox_end();
+        f.col("root", 480, 260, 8, 8, |f| {
+            let _ = f.text_input("sl", sl, 96, None, 260);
+            let _ = f.text_area("ml", ml, 160, 96, ml_scroll, &TextAreaOpts::default());
+        });
     };
 
     h.frame(|f| draw_s(f, &mut sl, &mut ml, &mut ml_scroll));

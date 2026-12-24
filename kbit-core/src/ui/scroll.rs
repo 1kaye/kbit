@@ -1,9 +1,11 @@
 use crate::draw;
 use crate::types::{
     BTN_LEFT, Cursor, FONT_H, IdStr, KEY_DOWN, KEY_END, KEY_HOME, KEY_PAGE_DOWN, KEY_PAGE_UP,
-    KEY_SPACE, KEY_UP, LayoutDir, Node, Rect, ScrollAreaState, ScrollState, TABLE_MAX_COLS,
-    TableCol, TableSort, TableState, UI_MAX_STACK, WidgetKind, is_enter_key,
+    KEY_SPACE, KEY_UP, LayoutDir, ListItem, Node, Rect, ScrollAreaState, ScrollState,
+    TABLE_MAX_COLS, TableCol, TableNavOutcome, TableRow, TableSort, TableState, UI_MAX_STACK,
+    WidgetKind, is_enter_key,
 };
+use crate::ui::core::push_u64;
 use crate::ui::{SbLayout, UiFrame};
 
 #[inline(always)]
@@ -68,9 +70,9 @@ fn node_id_at(nodes: &[Node], idx: i32) -> IdStr {
 }
 
 #[inline]
-fn scroll_sel_into_view(sel: i32, ih: i32, vh: i32, max_s: i64, sp: &mut i64) {
-    let top = (sel as i64) * (ih as i64);
-    let bot = top + (ih as i64);
+fn scroll_sel_into_view(sel: usize, ih: i32, vh: i32, max_s: i64, sp: &mut i64) {
+    let top = (sel.min(i64::MAX as usize) as i64).saturating_mul(ih as i64);
+    let bot = top.saturating_add(ih as i64);
     if top < *sp {
         *sp = top;
     }
@@ -560,19 +562,19 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
 
     pub(crate) fn list_nav(
         &mut self,
-        count: i32,
-        page: i32,
-        sel_io: &mut i32,
+        count: usize,
+        page: usize,
+        sel_io: &mut usize,
         out_activated: Option<&mut bool>,
     ) -> bool {
         if let Some(out) = out_activated {
             *out = false;
-            if count <= 0 || !self.ui.has_key || self.ui.key_consumed {
+            if count == 0 || !self.ui.has_key || self.ui.key_consumed {
                 return false;
             }
             return self.list_nav_impl(count, page, sel_io, Some(out));
         }
-        if count <= 0 || !self.ui.has_key || self.ui.key_consumed {
+        if count == 0 || !self.ui.has_key || self.ui.key_consumed {
             return false;
         }
         self.list_nav_impl(count, page, sel_io, None)
@@ -580,60 +582,37 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
 
     fn list_nav_impl(
         &mut self,
-        count: i32,
-        page: i32,
-        sel_io: &mut i32,
+        count: usize,
+        page: usize,
+        sel_io: &mut usize,
         out_activated: Option<&mut bool>,
     ) -> bool {
         let page = page.max(1);
-        let mut sel = *sel_io;
+        let max_idx = count - 1;
+        let mut sel = (*sel_io).min(max_idx);
         let mut moved = false;
         let mut act = false;
         let sym = self.ui.key_sym;
         if sym == KEY_DOWN {
-            sel = if sel < 0 {
-                0
-            } else if sel < count - 1 {
-                sel + 1
-            } else {
-                count - 1
-            };
+            sel = sel.saturating_add(1).min(max_idx);
             moved = true;
         } else if sym == KEY_UP {
-            sel = if sel < 0 {
-                count - 1
-            } else if sel > 0 {
-                sel - 1
-            } else {
-                0
-            };
+            sel = sel.saturating_sub(1);
             moved = true;
         } else if sym == KEY_HOME {
             sel = 0;
             moved = true;
         } else if sym == KEY_END {
-            sel = count - 1;
+            sel = max_idx;
             moved = true;
         } else if sym == KEY_PAGE_DOWN {
-            sel = if sel < 0 {
-                0
-            } else if sel <= count - 1 - page {
-                sel + page
-            } else {
-                count - 1
-            };
+            sel = sel.saturating_add(page).min(max_idx);
             moved = true;
         } else if sym == KEY_PAGE_UP {
-            sel = if sel < 0 {
-                0
-            } else if sel > page {
-                sel - page
-            } else {
-                0
-            };
+            sel = sel.saturating_sub(page);
             moved = true;
         } else if out_activated.is_some() && (is_enter_key(sym) || sym == KEY_SPACE) {
-            act = sel >= 0 && sel < count;
+            act = *sel_io < count;
             self.ui.has_key = false;
             self.ui.key_consumed = true;
             self.ui.wants_redraw = true;
@@ -643,7 +622,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             return false;
         }
         if moved {
-            *sel_io = sel.clamp(0, count - 1);
+            *sel_io = sel;
             self.ui.has_key = false;
             self.ui.key_consumed = true;
             self.ui.wants_redraw = true;
@@ -725,24 +704,26 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         }
     }
 
-    pub fn scroll_list_begin(
+    fn scroll_list_begin_internal(
         &mut self,
         id: &str,
         st: &mut ScrollState,
-        item_count: i32,
-        item_h_log: i32,
-        h_px: i32,
+        item_count: usize,
+        item_h: i32,
+        h: i32,
     ) {
         let layer = self.layer();
-        let ih = self.sc_px(if item_h_log > 0 { item_h_log } else { 28 });
-        let r = self.alloc_rect(0, h_px);
-        st.item_count = item_count.max(0);
+        let ih = self.sc_px(if item_h > 0 { item_h } else { 28 });
+        let h_px = if h > 0 { self.sc_px(h) } else { 0 };
+        let r = self.alloc_rect_px(0, h_px);
+        let count_i64 = item_count.min(i64::MAX as usize) as i64;
+        st.item_count = item_count;
         st.item_h = ih;
         st.view_h = r.h;
         st.list_rect = r;
 
-        let tot = if st.item_count > 0 && ih > 0 {
-            (st.item_count as i64) * (ih as i64)
+        let tot = if count_i64 > 0 && ih > 0 {
+            count_i64.saturating_mul(ih as i64)
         } else {
             0
         };
@@ -780,21 +761,26 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             self.ui.set_focus_id(nid.as_str());
             focused = true;
         }
-        let page = if ih > 0 { r.h / ih } else { 1 };
+        let page = if ih > 0 && r.h > 0 {
+            (r.h / ih).max(1) as usize
+        } else {
+            1
+        };
         if focused
             && st.item_count > 0
             && self.list_nav(st.item_count, page, &mut st.selected_idx, None)
-            && st.selected_idx >= 0
         {
             scroll_sel_into_view(st.selected_idx, ih, r.h, sp_cap, &mut sp64);
         }
 
         st.scroll_px = i64_to_int_pos(clamp_i64(sp64, 0, sp_cap));
-        if st.selected_idx >= st.item_count {
+        if st.item_count == 0 {
+            st.selected_idx = 0;
+        } else if st.selected_idx >= st.item_count {
             st.selected_idx = st.item_count - 1;
         }
         let vf = if ih > 0 {
-            clamp_i64((st.scroll_px as i64) / (ih as i64), 0, st.item_count as i64)
+            clamp_i64((st.scroll_px as i64) / (ih as i64), 0, count_i64)
         } else {
             0
         };
@@ -802,13 +788,13 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             clamp_i64(
                 ((st.scroll_px as i64) + (r.h as i64) + (ih as i64) - 1) / (ih as i64),
                 vf,
-                st.item_count as i64,
+                count_i64,
             )
         } else {
             0
         };
-        st.visible_first = vf as i32;
-        st.visible_last = vl as i32;
+        st.visible_first = vf as usize;
+        st.visible_last = vl as usize;
         if let Some(i) = idx {
             self.ui.nodes[i].hovered = hov || sb_hov;
             self.ui.nodes[i].focused = focused;
@@ -819,7 +805,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
     pub fn scroll_section(&mut self, title: &str) {
         let sc = self.scale();
         let px = self.sc_px(8);
-        let r = self.alloc_rect(0, FONT_H * sc + self.sc_px(8));
+        let r = self.alloc_rect_px(0, FONT_H * sc + self.sc_px(8));
         let text_sec = self.ui.theme.text_sec;
         let hairline = self.ui.theme.hairline;
         let ty = r.y + self.sc_px(4);
@@ -833,60 +819,28 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let _ = self.add_node("", title, WidgetKind::Label, r, false);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn scroll_list_item(
+    fn scroll_list_emit_item(
         &mut self,
         st: &mut ScrollState,
-        idx: i32,
+        idx: usize,
         id: &str,
         label: &str,
-        out_rect: Option<&mut Rect>,
-        out_clicked: Option<&mut bool>,
-        out_hovered: Option<&mut bool>,
-    ) -> bool {
-        if let Some(c) = out_clicked {
-            *c = false;
-            if idx < st.visible_first || idx >= st.visible_last {
-                if let Some(h) = out_hovered {
-                    *h = false;
-                }
-                return false;
-            }
-            return self.scroll_list_item_impl(st, idx, id, label, out_rect, Some(c), out_hovered);
-        }
-        if let Some(h) = out_hovered {
-            *h = false;
-            if idx < st.visible_first || idx >= st.visible_last {
-                return false;
-            }
-            return self.scroll_list_item_impl(st, idx, id, label, out_rect, None, Some(h));
-        }
+    ) -> Option<ListItem> {
         if idx < st.visible_first || idx >= st.visible_last {
-            return false;
+            return None;
         }
-        self.scroll_list_item_impl(st, idx, id, label, out_rect, None, None)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn scroll_list_item_impl(
-        &mut self,
-        st: &mut ScrollState,
-        idx: i32,
-        id: &str,
-        label: &str,
-        out_rect: Option<&mut Rect>,
-        out_clicked: Option<&mut bool>,
-        out_hovered: Option<&mut bool>,
-    ) -> bool {
         let sc = self.scale();
-        let tot = (st.item_count as i64) * (st.item_h as i64);
+        let count_i64 = st.item_count.min(i64::MAX as usize) as i64;
+        let tot = count_i64.saturating_mul(st.item_h as i64);
         let sb_w = if tot > st.view_h as i64 && st.view_h > 0 {
             self.sc_px(8)
         } else {
             0
         };
         let y = clamp_i64(
-            (st.list_rect.y as i64) + (idx as i64) * (st.item_h as i64) - (st.scroll_px as i64),
+            (st.list_rect.y as i64)
+                .saturating_add((idx.min(i64::MAX as usize) as i64).saturating_mul(st.item_h as i64))
+                .saturating_sub(st.scroll_px as i64),
             (i32::MIN / 2) as i64,
             (i32::MAX / 2) as i64,
         ) as i32;
@@ -938,20 +892,19 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             self.ui.nodes[ni].active = sel;
             self.ui.nodes[ni].parent_idx = st.list_node_idx;
         }
-        if let Some(out) = out_rect {
-            *out = r;
-        }
-        if let Some(out) = out_clicked {
-            *out = clicked;
-        }
-        if let Some(out) = out_hovered {
-            *out = hov;
-        }
-        true
+        Some(ListItem {
+            idx,
+            rect: r,
+            clicked,
+            hovered: hov,
+            selected: sel,
+            node_idx: nidx.map_or(-1, |i| i as i32),
+        })
     }
 
-    pub fn scroll_list_end(&mut self, st: &mut ScrollState) {
-        let tot = (st.item_count as i64) * (st.item_h as i64);
+    fn scroll_list_end_internal(&mut self, st: &mut ScrollState) {
+        let count_i64 = st.item_count.min(i64::MAX as usize) as i64;
+        let tot = count_i64.saturating_mul(st.item_h as i64);
         if tot > st.view_h as i64 && st.view_h > 0 {
             let sbl = sb_rects(st.list_rect, self.scale(), true, false);
             let lnid = node_id_at(&self.ui.nodes, st.list_node_idx);
@@ -970,18 +923,75 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         self.unclip(st.prev_clip);
     }
 
-    pub fn scroll_area_begin(
+    #[inline]
+    pub fn scroll_list(
+        &mut self,
+        id: &str,
+        st: &mut ScrollState,
+        count: usize,
+        item_h: i32,
+        h: i32,
+        mut draw_item: impl FnMut(&mut Self, usize, ListItem),
+    ) {
+        self.scroll_list_begin_internal(id, st, count, item_h, h);
+        let base = if !id.is_empty() { id } else { "li" };
+        let mut n = base.len().min(42);
+        while n > 0 && !base.is_char_boundary(n) {
+            n -= 1;
+        }
+        let prefix = &base[..n];
+        let mut iid = IdStr::new();
+        for idx in st.visible_first..st.visible_last {
+            iid.clear();
+            iid.push_str(prefix);
+            iid.push_str("_");
+            push_u64(&mut iid, idx as u64);
+            if let Some(item) = self.scroll_list_emit_item(st, idx, iid.as_str(), "") {
+                draw_item(self, idx, item);
+            }
+        }
+        self.scroll_list_end_internal(st);
+    }
+
+    #[inline]
+    pub fn list_item_text(&mut self, item: &ListItem, text: &str, color: u32) {
+        if item.node_idx >= 0 && (item.node_idx as usize) < self.ui.nodes.len() {
+            self.ui.nodes[item.node_idx as usize].label.set(text);
+        }
+        let pad = self.sc_px(8);
+        let r = Rect::new(
+            item.rect.x.saturating_add(pad),
+            item.rect.y,
+            item.rect.w.saturating_sub(pad.saturating_mul(2)).max(0),
+            item.rect.h,
+        );
+        self.cell_text(r, text, color);
+    }
+
+    fn scroll_area_begin_internal(
         &mut self,
         id: &str,
         st: &mut ScrollAreaState,
-        w_px: i32,
-        h_px: i32,
+        w: i32,
+        h: i32,
         content_w: i32,
         content_h: i32,
     ) -> bool {
         let sc = self.scale();
         let layer = self.layer();
-        let r = self.alloc_rect(w_px, h_px);
+        let w_px = if w > 0 { self.sc_px(w) } else { 0 };
+        let h_px = if h > 0 { self.sc_px(h) } else { 0 };
+        let cw_px = if content_w > 0 {
+            self.sc_px(content_w)
+        } else {
+            0
+        };
+        let ch_px = if content_h > 0 {
+            self.sc_px(content_h)
+        } else {
+            0
+        };
+        let r = self.alloc_rect_px(w_px, h_px);
         st.rect = r;
         st.prev_clip = self.canvas_meta().clip;
         st.start_node = -1;
@@ -993,16 +1003,12 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             return false;
         }
 
-        let eff_w = content_w.max(0);
-        let eff_h = if content_h > 0 {
-            content_h
-        } else {
-            st.content_h.max(0)
-        };
+        let eff_w = cw_px.max(0);
+        let eff_h = if ch_px > 0 { ch_px } else { st.content_h.max(0) };
         st.content_w = eff_w;
-        if content_h > 0 {
-            st.content_h = content_h;
-            st.max_y = content_h;
+        if ch_px > 0 {
+            st.content_h = ch_px;
+            st.max_y = ch_px;
         } else {
             st.max_y = -1;
         }
@@ -1098,7 +1104,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         true
     }
 
-    pub fn scroll_area_end(&mut self, st: &mut ScrollAreaState) {
+    fn scroll_area_end_internal(&mut self, st: &mut ScrollAreaState) {
         if !st.pushed {
             return;
         }
@@ -1157,7 +1163,25 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn table_begin(
+    #[inline]
+    pub fn scroll_area(
+        &mut self,
+        id: &str,
+        st: &mut ScrollAreaState,
+        w: i32,
+        h: i32,
+        content_w: i32,
+        content_h: i32,
+        body: impl FnOnce(&mut Self),
+    ) {
+        if self.scroll_area_begin_internal(id, st, w, h, content_w, content_h) {
+            body(self);
+            self.scroll_area_end_internal(st);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn table_begin_internal(
         &mut self,
         id: &str,
         st: &mut TableState,
@@ -1165,7 +1189,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         scroll_px: &mut i32,
         content_h: i32,
         mut sort_io: Option<&mut TableSort>,
-        h_px: i32,
+        h: i32,
     ) -> bool {
         let init_sx = st.scroll_x.max(0);
         *st = TableState {
@@ -1175,7 +1199,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             scroll_x: init_sx,
             ..TableState::default()
         };
-        let r = self.alloc_rect(0, h_px);
+        let h_px = if h > 0 { self.sc_px(h) } else { 0 };
+        let r = self.alloc_rect_px(0, h_px);
         st.rect = r;
         if cols.is_empty() || r.w <= 0 || r.h <= 0 {
             return false;
@@ -1184,7 +1209,11 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let sc = self.scale();
         let layer = self.layer();
         st.ncols = cols.len().min(TABLE_MAX_COLS);
-        st.content_h = content_h.max(0);
+        st.content_h = if content_h > 0 {
+            self.sc_px(content_h)
+        } else {
+            0
+        };
         st.header_h = FONT_H * sc + self.sc_px(8);
         if st.header_h > r.h {
             st.header_h = r.h;
@@ -1427,44 +1456,26 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         true
     }
 
-    pub fn table_row_begin(
+    fn table_row_begin_internal(
         &mut self,
         st: &mut TableState,
-        row_idx: i32,
-        row_h_log: i32,
+        row_idx: usize,
+        row_h: i32,
         selected: bool,
-        clicked_out: Option<&mut bool>,
-    ) -> bool {
-        if let Some(out) = clicked_out {
-            *out = false;
-            return self.table_row_begin_impl(st, row_idx, row_h_log, selected, Some(out));
-        }
-        self.table_row_begin_impl(st, row_idx, row_h_log, selected, None)
-    }
-
-    fn table_row_begin_impl(
-        &mut self,
-        st: &mut TableState,
-        row_idx: i32,
-        row_h_log: i32,
-        selected: bool,
-        clicked_out: Option<&mut bool>,
-    ) -> bool {
+    ) -> Option<TableRow> {
         if st.ncols == 0 {
-            return false;
+            return None;
         }
         let sc = self.scale();
-        let rh = self.sc_px(if row_h_log > 0 { row_h_log } else { 24 });
+        let rh = self.sc_px(if row_h > 0 { row_h } else { 24 });
         let m = table_layout_metrics(st, sc, None);
         if m.body_h <= 0 {
-            return false;
+            return None;
         }
 
-        let y64 = if row_idx >= 0 {
-            (m.body_y as i64) + (row_idx as i64) * (rh as i64) - (st.scroll_px as i64)
-        } else {
-            st.row_y as i64
-        };
+        let y64 = (m.body_y as i64)
+            .saturating_add((row_idx.min(i64::MAX as usize) as i64).saturating_mul(rh as i64))
+            .saturating_sub(st.scroll_px as i64);
         let r = Rect::new(
             st.rect.x,
             clamp_i64(y64, (i32::MIN / 2) as i64, (i32::MAX / 2) as i64) as i32,
@@ -1472,12 +1483,9 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             rh,
         );
         st.row_rect = r;
-        st.cur_row = row_idx;
+        st.cur_row = row_idx.min(i32::MAX as usize) as i32;
         if r.y.saturating_add(r.h) <= m.body_y || r.y >= m.body_y.saturating_add(m.body_h) {
-            if row_idx < 0 {
-                st.row_y = st.row_y.saturating_add(rh);
-            }
-            return false;
+            return None;
         }
 
         let nid = node_id_at(&self.ui.nodes, st.node_idx);
@@ -1486,9 +1494,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let hov = !st.resizing && !sb_d && self.hit_visible_layer(r, self.layer());
         let mut clicked = false;
         if hov {
-            if clicked_out.is_some() {
-                self.ui.cursor = Cursor::Pointer;
-            }
+            self.ui.cursor = Cursor::Pointer;
             if self.ui.mouse_pressed(BTN_LEFT) {
                 clicked = true;
                 if !nid.is_empty() {
@@ -1509,15 +1515,41 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                 draw::vline(c, r.x, r.y, r.h, accent, sc * 2);
             } else if hov {
                 draw::rect(c, r, row_hover);
-            } else if row_idx >= 0 && (row_idx & 1) != 0 {
+            } else if (row_idx & 1) != 0 {
                 draw::rect(c, r, sub_bg);
             }
             draw::hline(c, r.x, r.y + r.h - sc, r.w, row_sep, sc);
         });
-        if let Some(out) = clicked_out {
-            *out = clicked;
-        }
-        true
+        Some(TableRow {
+            idx: row_idx,
+            rect: r,
+            clicked,
+            hovered: hov,
+            selected,
+            ncols: st.ncols,
+            col_x: st.col_x,
+            col_w: st.col_w,
+            scroll_x: st.scroll_x,
+            pad_x: self.sc_px(6),
+        })
+    }
+
+    #[inline]
+    pub fn table_row(
+        &mut self,
+        tb: &mut TableState,
+        row_idx: usize,
+        row_h: i32,
+        selected: bool,
+        draw_row: impl FnOnce(&mut Self, TableRow),
+    ) -> bool {
+        let Some(row) = self.table_row_begin_internal(tb, row_idx, row_h, selected) else {
+            return false;
+        };
+        let clicked = row.clicked;
+        draw_row(self, row);
+        tb.row_y = tb.row_y.saturating_add(tb.row_rect.h);
+        clicked
     }
 
     pub fn table_cell(&self, st: &TableState, col_idx: usize) -> Rect {
@@ -1534,11 +1566,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         Rect::new(x, st.row_rect.y, w.max(0), st.row_rect.h)
     }
 
-    pub fn table_row_end(&mut self, st: &mut TableState) {
-        st.row_y = st.row_y.saturating_add(st.row_rect.h);
-    }
-
-    pub fn table_end(
+    fn table_end_internal(
         &mut self,
         st: &mut TableState,
         scroll_px: &mut i32,
@@ -1577,73 +1605,79 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    pub fn table(
+        &mut self,
+        id: &str,
+        cols: &mut [TableCol<'_>],
+        scroll: &mut i32,
+        scroll_x: Option<&mut i32>,
+        content_h: i32,
+        sort_io: Option<&mut TableSort>,
+        h: i32,
+        body: impl FnOnce(&mut Self, &mut TableState),
+    ) -> bool {
+        let mut st = TableState {
+            scroll_x: scroll_x.as_deref().copied().unwrap_or(0).max(0),
+            ..TableState::default()
+        };
+        if self.table_begin_internal(id, &mut st, cols, scroll, content_h, sort_io, h) {
+            body(self, &mut st);
+            self.table_end_internal(&mut st, scroll, scroll_x);
+        }
+        st.sort_changed
+    }
+
     pub fn table_nav(
         &mut self,
         st: &mut TableState,
-        row_count: i32,
-        row_h_px: i32,
-        sel_row_io: &mut i32,
-        out_activated: Option<&mut bool>,
-    ) -> bool {
+        row_count: usize,
+        row_h: i32,
+        sel_row: &mut usize,
+    ) -> TableNavOutcome {
         let mut act = false;
-        if row_count <= 0
+        if row_count == 0
             || (self.ui.prev_modal_active && self.ui.modal_depth == 0)
             || !self.ui.has_key
             || self.ui.key_consumed
         {
-            if let Some(out) = out_activated {
-                *out = false;
-            }
-            return false;
+            return TableNavOutcome::default();
         }
         let nid = node_id_at(&self.ui.nodes, st.node_idx);
         if nid.is_empty()
             || (!self.ui.is_focused(nid.as_str())
                 && (!self.ui.focus_id.is_empty() || !self.ui.table_focus_id.eq_str(nid.as_str())))
         {
-            if let Some(out) = out_activated {
-                *out = false;
-            }
-            return false;
+            return TableNavOutcome::default();
         }
 
-        let rh = if row_h_px > 0 {
-            row_h_px
-        } else {
-            self.sc_px(24)
-        };
-        let prev_sel = *sel_row_io;
+        let rh = self.sc_px(if row_h > 0 { row_h } else { 24 });
+        let prev_sel = *sel_row;
         let m = table_layout_metrics(st, self.scale(), None);
         let page = if rh > 0 && m.body_h > 0 {
-            m.body_h / rh
+            (m.body_h / rh).max(1) as usize
         } else {
             1
         };
-        if !self.list_nav(row_count, page, sel_row_io, Some(&mut act)) {
-            if let Some(out) = out_activated {
-                *out = false;
-            }
-            return false;
+        if !self.list_nav(row_count, page, sel_row, Some(&mut act)) {
+            return TableNavOutcome::default();
         }
-        if !act && m.body_h > 0 && *sel_row_io >= 0 {
-            let tot = (row_count as i64) * (rh as i64);
+        if !act && m.body_h > 0 {
+            let tot = (row_count.min(i64::MAX as usize) as i64).saturating_mul(rh as i64);
             let max_s = if tot > m.body_h as i64 {
                 tot - m.body_h as i64
             } else {
                 0
             };
             let mut sp = st.scroll_px as i64;
-            scroll_sel_into_view(*sel_row_io, rh, m.body_h, max_s, &mut sp);
+            scroll_sel_into_view(*sel_row, rh, m.body_h, max_s, &mut sp);
             st.scroll_px = i64_to_int_pos(sp);
         }
-        if let Some(out) = out_activated {
-            *out = act;
+        TableNavOutcome {
+            changed: *sel_row != prev_sel,
+            activated: act,
         }
-        (*sel_row_io != prev_sel) || act
-    }
-
-    pub fn table_set_scroll_x(st: &mut TableState, scroll_x: i32) {
-        st.scroll_x = scroll_x;
     }
 }
 
@@ -1676,20 +1710,20 @@ mod tests {
     fn list_nav_clamps_and_activates() {
         let mut ui = Ui::new();
         let mut px = vec![0u32; 64 * 64];
-        let mut sel = -1;
+        let mut sel = 0usize;
         let mut act = false;
         let mut f = ui.begin(Canvas::new(&mut px, 64, 64, 64, 1), 10);
         f.ui.has_key = true;
         f.ui.key_sym = KEY_DOWN;
         assert!(f.list_nav(5, 2, &mut sel, Some(&mut act)));
-        assert_eq!(sel, 0);
+        assert_eq!(sel, 1);
         assert!(!act);
 
         f.ui.has_key = true;
         f.ui.key_consumed = false;
         f.ui.key_sym = b'x' as u32;
         assert!(!f.list_nav(5, 2, &mut sel, Some(&mut act)));
-        assert_eq!(sel, 0);
+        assert_eq!(sel, 1);
 
         f.ui.has_key = true;
         f.ui.key_consumed = false;
@@ -1801,9 +1835,12 @@ mod tests {
         let mut f = ui.begin(Canvas::new(&mut px, 64, 64, 64, 1), 0);
         let depth_before = f.ui.stack.len();
         let clip_before = f.canvas_meta().clip;
-        assert!(!f.scroll_area_begin("sa", &mut sa, 4, 4, 100, 100));
+        let mut ran = false;
+        f.scroll_area("sa", &mut sa, 4, 4, 100, 100, |_f| {
+            ran = true;
+        });
+        assert!(!ran);
         assert!(!sa.pushed);
-        f.scroll_area_end(&mut sa);
         assert_eq!(f.ui.stack.len(), depth_before);
         assert_eq!(f.canvas_meta().clip, clip_before);
     }
@@ -1830,18 +1867,17 @@ mod tests {
                 sortable: false,
             },
         ];
-        let mut st = TableState::default();
         let mut scroll_px = 0;
 
         let mut row0_rect = Rect::ZERO;
         ui.frame(Canvas::new(&mut px, 240, 160, 240, 1), 10, |f| {
-            assert!(f.table_begin("tbl", &mut st, &mut cols, &mut scroll_px, 120, None, 120));
-            let mut clk = false;
-            assert!(f.table_row_begin(&mut st, 0, 24, false, Some(&mut clk)));
-            row0_rect = st.row_rect;
-            assert!(!clk);
-            f.table_row_end(&mut st);
-            f.table_end(&mut st, &mut scroll_px, None);
+            f.table("tbl", &mut cols, &mut scroll_px, None, 120, None, 120, |f, tb| {
+                let clk = f.table_row(tb, 0, 24, false, |_f, row| {
+                    row0_rect = row.rect;
+                    assert!(!row.clicked);
+                });
+                assert!(!clk);
+            });
         });
         let cx = row0_rect.x + 20;
         let cy = row0_rect.y + row0_rect.h / 2;
@@ -1850,10 +1886,9 @@ mod tests {
             ui.mouse_button(cx, cy, btn, true);
             let mut clk = false;
             ui.frame(Canvas::new(&mut px, 240, 160, 240, 1), 20, |f| {
-                assert!(f.table_begin("tbl", &mut st, &mut cols, &mut scroll_px, 120, None, 120));
-                assert!(f.table_row_begin(&mut st, 0, 24, false, Some(&mut clk)));
-                f.table_row_end(&mut st);
-                f.table_end(&mut st, &mut scroll_px, None);
+                f.table("tbl", &mut cols, &mut scroll_px, None, 120, None, 120, |f, tb| {
+                    clk = f.table_row(tb, 0, 24, false, |_f, _row| {});
+                });
             });
             assert!(!clk, "non-left button {btn} must not fire table row click");
             ui.mouse_button(cx, cy, btn, false);
@@ -1862,10 +1897,11 @@ mod tests {
         ui.mouse_button(cx, cy, BTN_LEFT, true);
         let mut clk = false;
         ui.frame(Canvas::new(&mut px, 240, 160, 240, 1), 30, |f| {
-            assert!(f.table_begin("tbl", &mut st, &mut cols, &mut scroll_px, 120, None, 120));
-            assert!(f.table_row_begin(&mut st, 0, 24, false, Some(&mut clk)));
-            f.table_row_end(&mut st);
-            f.table_end(&mut st, &mut scroll_px, None);
+            f.table("tbl", &mut cols, &mut scroll_px, None, 120, None, 120, |f, tb| {
+                clk = f.table_row(tb, 0, 24, false, |_f, row| {
+                    assert!(row.clicked);
+                });
+            });
         });
         assert!(clk, "BTN_LEFT must fire table row click");
     }
@@ -1877,7 +1913,7 @@ mod tests {
 
         let mut ui = Ui::new();
         let mut px = vec![0u32; 240 * 160];
-        let mut sel = i32::MAX;
+        let mut sel = usize::MAX;
         {
             let mut f = ui.begin(Canvas::new(&mut px, 240, 160, 240, 1), 10);
             f.ui.has_key = true;
@@ -1902,7 +1938,6 @@ mod tests {
                 sortable: false,
             },
         ];
-        let mut st = TableState::default();
         let mut scroll_px = 0;
         ui.resize_id.set("tbl#c0");
         ui.resize_start_val = 80.0;
@@ -1910,8 +1945,7 @@ mod tests {
         ui.mouse_down_mask = btn_bit(BTN_LEFT);
         ui.mouse_x = i32::MIN;
         ui.frame(Canvas::new(&mut px, 240, 160, 240, 1), 20, |f| {
-            assert!(f.table_begin("tbl", &mut st, &mut cols, &mut scroll_px, 120, None, 120));
-            f.table_end(&mut st, &mut scroll_px, None);
+            f.table("tbl", &mut cols, &mut scroll_px, None, 120, None, 120, |_f, _tb| {});
         });
         assert!(cols[0].width.is_finite() && cols[0].width >= 24.0);
     }

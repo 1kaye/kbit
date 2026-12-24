@@ -1,9 +1,9 @@
 use crate::draw;
 use crate::font;
 use crate::types::{
-    BtnStyle, CsdAction, Cursor, FONT_H, FONT_W, IdStr, KEY_BACKSPACE, KEY_DELETE, KEY_DOWN,
-    KEY_END, KEY_HOME, KEY_LEFT, KEY_RIGHT, KEY_SPACE, KEY_UP, LayoutDir, Rect, UI_MAX_STACK,
-    ValueStr, WidgetKind, is_enter_key,
+    BtnStyle, ChipOutcome, CsdAction, Cursor, FONT_H, FONT_W, IdStr, Image, KEY_BACKSPACE,
+    KEY_DELETE, KEY_DOWN, KEY_END, KEY_HOME, KEY_LEFT, KEY_RIGHT, KEY_SPACE, KEY_UP, LayoutDir,
+    Rect, UI_MAX_STACK, ValueStr, WidgetKind, is_enter_key,
 };
 use crate::ui::UiFrame;
 use crate::ui::core::{fmt_f32_2, fmt_i32, fmt_id_trunc_suffix, push_i32, push_u64};
@@ -13,15 +13,15 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let sc = self.scale();
         let tw = font::text_width(text, sc);
         let th = FONT_H * sc;
-        let (is_vbox, aw) = match self.ui.stack.last() {
-            Some(lay) => (
-                lay.dir == LayoutDir::VBox,
-                (lay.bounds.x + lay.bounds.w - lay.pad) - lay.cur_x,
-            ),
-            None => (false, tw),
+        let rw = match self.ui.stack.last() {
+            Some(lay) => match lay.dir {
+                LayoutDir::VBox => (lay.bounds.x + lay.bounds.w - lay.pad) - lay.cur_x,
+                LayoutDir::HBox => tw.min((lay.bounds.x + lay.bounds.w - lay.pad) - lay.cur_x),
+                LayoutDir::Wrap => tw.min((lay.bounds.w - lay.pad * 2).max(0)),
+            },
+            None => tw,
         };
-        let rw = if is_vbox { aw } else { tw.min(aw) };
-        let r = self.alloc_rect(rw.max(0), th);
+        let r = self.alloc_rect_px(rw.max(0), th);
         let dx = if centered && tw < r.w {
             r.x + (r.w - tw) / 2
         } else {
@@ -61,7 +61,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let px = self.sc_px(7);
         let py = self.sc_px(2);
         let tw = font::text_width(text, sc);
-        let r = self.alloc_rect(tw + px * 2, FONT_H * sc + py * 2);
+        let r = self.alloc_rect_px(tw + px * 2, FONT_H * sc + py * 2);
         let a = self.interact(id, text, WidgetKind::Badge, r, clickable, true, true);
         let t = self.ui.theme;
         let bg_c = if a.hovered {
@@ -95,7 +95,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let px = self.sc_px(10);
         let py = self.sc_px(4);
         let tw = font::text_width(label, sc);
-        let r = self.alloc_rect(tw + px * 2, FONT_H * sc + py * 2);
+        let r = self.alloc_rect_px(tw + px * 2, FONT_H * sc + py * 2);
         let dis = style == BtnStyle::Disabled;
         let a = self.interact(id, label, WidgetKind::Button, r, !dis, true, true);
 
@@ -146,14 +146,14 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         kind: WidgetKind,
         cw_log: i32,
         on_io: Option<&mut bool>,
-        radio_io: Option<&mut i32>,
-        radio_opt: i32,
+        radio_io: Option<&mut usize>,
+        radio_opt: usize,
     ) -> bool {
         let sc = self.scale();
         let cw = self.sc_px(cw_log);
         let gap = self.sc_px(8);
         let tw = font::text_width(label, sc);
-        let r = self.alloc_rect(
+        let r = self.alloc_rect_px(
             cw + if tw > 0 { gap + tw } else { 0 },
             FONT_H * sc + self.sc_px(4),
         );
@@ -278,7 +278,9 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             let nd = &mut self.ui.nodes[idx];
             nd.active = on;
             if kind == WidgetKind::Radio {
-                nd.value = fmt_i32(radio_opt);
+                let mut v = ValueStr::new();
+                push_u64(&mut v, radio_opt as u64);
+                nd.value = v;
             } else {
                 nd.value.set(if on { "true" } else { "false" });
             }
@@ -294,7 +296,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         self.choice_control(id, label, WidgetKind::Checkbox, 14, Some(val), None, 0)
     }
 
-    pub fn radio(&mut self, id: &str, label: &str, val: &mut i32, option_val: i32) -> bool {
+    pub fn radio(&mut self, id: &str, label: &str, val: &mut usize, option_val: usize) -> bool {
         self.choice_control(
             id,
             label,
@@ -480,17 +482,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         changed
     }
 
-    pub fn chip(
-        &mut self,
-        id: &str,
-        label: &str,
-        selected: bool,
-        removable: bool,
-        mut removed_out: Option<&mut bool>,
-    ) -> bool {
-        if let Some(r) = removed_out.as_deref_mut() {
-            *r = false;
-        }
+    pub fn chip(&mut self, id: &str, label: &str, selected: bool, removable: bool) -> ChipOutcome {
         let sc = self.scale();
         let px = self.sc_px(9);
         let py = self.sc_px(3);
@@ -501,7 +493,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         } else {
             0
         };
-        let r = self.alloc_rect(px * 2 + tw + cg + cw, FONT_H * sc + py * 2);
+        let r = self.alloc_rect_px(px * 2 + tw + cg + cw, FONT_H * sc + py * 2);
         let rc = if removable {
             let xw = (px + cw).min(r.w);
             Rect::new(r.x + r.w - xw, r.y, xw, r.h)
@@ -515,14 +507,13 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let hc = removable && self.hit_visible(rc);
         let mut foc = self.ui.is_focused(nid.as_str());
         let mut clicked = false;
+        let mut removed = false;
 
         if hov {
             self.ui.cursor = Cursor::Pointer;
             if self.ui.mouse_pressed {
                 if hc {
-                    if let Some(rm) = removed_out.as_deref_mut() {
-                        *rm = true;
-                    }
+                    removed = true;
                 } else {
                     clicked = true;
                     self.ui.set_focus_id(nid.as_str());
@@ -538,9 +529,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             } else if removable
                 && (self.ui.key_sym == KEY_DELETE || self.ui.key_sym == KEY_BACKSPACE)
             {
-                if let Some(rm) = removed_out {
-                    *rm = true;
-                }
+                removed = true;
                 self.ui.has_key = false;
                 self.ui.key_consumed = true;
             }
@@ -605,13 +594,13 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             nd.clipped_label = mlw > 0 && tw > mlw;
             nd.value.set(if selected { "selected" } else { "" });
         }
-        clicked
+        ChipOutcome { clicked, removed }
     }
 
-    pub fn accordion_begin(&mut self, id: &str, title: &str, open: &mut bool) -> bool {
+    fn accordion_begin_internal(&mut self, id: &str, title: &str, open: &mut bool) -> bool {
         let sc = self.scale();
         let px = self.sc_px(10);
-        let hdr = self.alloc_rect(0, FONT_H * sc + self.sc_px(10));
+        let hdr = self.alloc_rect_px(0, FONT_H * sc + self.sc_px(10));
         let a = self.interact(id, title, WidgetKind::Accordion, hdr, true, true, true);
         if a.activated {
             *open = !*open;
@@ -691,7 +680,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         )
     }
 
-    pub fn accordion_end(&mut self) {
+    fn accordion_end_internal(&mut self) {
         if self.ui.stack_overflow_depth > 0 || self.ui.stack.len() <= 1 {
             return;
         }
@@ -733,6 +722,22 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         }
     }
 
+    #[inline]
+    pub fn accordion(
+        &mut self,
+        id: &str,
+        title: &str,
+        open: &mut bool,
+        body: impl FnOnce(&mut Self),
+    ) -> bool {
+        if !self.accordion_begin_internal(id, title, open) {
+            return false;
+        }
+        body(self);
+        self.accordion_end_internal();
+        true
+    }
+
     fn draw_choice_strip(
         &mut self,
         id: &str,
@@ -755,7 +760,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                 total_w += gap;
             }
         }
-        let strip = self.alloc_rect(total_w, h);
+        let strip = self.alloc_rect_px(total_w, h);
         let base = if !id.is_empty() {
             id
         } else if is_tabs {
@@ -973,7 +978,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
     ) -> bool {
         let sc = self.scale();
         let px = self.sc_px(8);
-        let r = self.alloc_rect(0, FONT_H * sc + self.sc_px(8));
+        let r = self.alloc_rect_px(0, FONT_H * sc + self.sc_px(8));
         let a = self.interact(id, key, WidgetKind::KvRow, r, clickable, true, true);
         let t = self.ui.theme;
         let ty = r.y + (r.h - FONT_H * sc) / 2;
@@ -1039,7 +1044,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         } else {
             0
         };
-        let r = self.alloc_rect(
+        let r = self.alloc_rect_px(
             self.sc_px(if width_log > 0 { width_log } else { 180 }),
             lbl_h + trk_h,
         );
@@ -1215,19 +1220,19 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         &mut self,
         id: &str,
         frac: f32,
-        height_log: i32,
+        h: i32,
         fill_rgb: u32,
         label: Option<&str>,
     ) {
         let sc = self.scale();
-        let bh = self.sc_px(if height_log > 0 { height_log } else { 6 });
+        let bh = self.sc_px(if h > 0 { h } else { 6 });
         let lbl = label.unwrap_or("");
         let lh = if !lbl.is_empty() {
             FONT_H * sc + self.sc_px(3)
         } else {
             0
         };
-        let r = self.alloc_rect(0, lh + bh);
+        let r = self.alloc_rect_px(0, lh + bh);
         let bar = Rect::new(r.x, r.y + lh, r.w, bh);
         let t = self.ui.theme;
         let fill = if fill_rgb != 0 { fill_rgb } else { t.prog_run };
@@ -1251,9 +1256,33 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         }
     }
 
+    pub fn image(
+        &mut self,
+        id: &str,
+        img: &Image<'_>,
+        w: i32,
+        h: i32,
+        bilinear: bool,
+        alpha: u8,
+    ) {
+        let w_px = if w > 0 { self.sc_px(w) } else { 0 };
+        let h_px = if h > 0 { self.sc_px(h) } else { 0 };
+        let r = self.alloc_rect_px(w_px, h_px);
+        if r.w > 0 && r.h > 0 && img.is_valid() {
+            self.with_canvas(|c| {
+                if r.w == img.w && r.h == img.h {
+                    draw::image(c, r.x, r.y, img, alpha);
+                } else {
+                    draw::image_scaled(c, r, img, bilinear, alpha);
+                }
+            });
+        }
+        let _ = self.add_node(id, "", WidgetKind::Custom, r, false);
+    }
+
     pub fn csd_titlebar(&mut self, title: &str, maximized: bool) -> CsdAction {
         let sc = self.scale();
-        let bar = self.alloc_rect(0, self.sc_px(28));
+        let bar = self.alloc_rect_px(0, self.sc_px(28));
         let bw = self.sc_px(28);
         let bh = bar.h - sc;
         let ty = bar.y + (bh - FONT_H * sc) / 2;
@@ -1326,7 +1355,7 @@ mod tests {
         let mut fb = vec![0u32; 480 * 800];
         let mut tog = false;
         let mut chk = false;
-        let mut rad = 0i32;
+        let mut rad = 0usize;
         let mut tab = 0usize;
         let mut sel = 0usize;
         let mut sf = 0.5f32;
@@ -1335,28 +1364,26 @@ mod tests {
         let mut acc_open = false;
 
         ui.frame(Canvas::new(&mut fb, 480, 800, 480, 1), 0, |f| {
-            f.vbox_begin("root", 0, 0, 8, 6);
-            f.label("lbl", "Hello", 0);
-            f.label_centered("lblc", "Center", 0);
-            let _ = f.badge("bdg", "NEW", 0, 0, 0, true);
-            let _ = f.button("btn", "Save", BtnStyle::Primary);
-            let _ = f.toggle("tog", "Dark", &mut tog);
-            let _ = f.checkbox("chk", "Agree", &mut chk);
-            let _ = f.radio("rad1", "Opt 1", &mut rad, 1);
-            let _ = f.tabs("tabs", &["One", "Two", "Three"], &mut tab);
-            let _ = f.select("sel", "Mode", &["Fast", "Safe"], &mut sel);
-            let _ = f.kv_row("kv", "CPU", "42%", 0, true);
-            let _ = f.slider_f("sf", "Gain", &mut sf, 0.0, 1.0, 160);
-            let _ = f.slider_i("si", "Count", &mut si, 0, 10, 160);
-            f.progress("prog", 0.5, 6, 0, Some("Loading"));
-            let _ = f.stepper_i("stp", "Qty", &mut step_v, 0, 100, 5);
-            let mut rem = false;
-            let _ = f.chip("chp", "Tag", true, true, Some(&mut rem));
-            if f.accordion_begin("acc", "Details", &mut acc_open) {
-                f.label("acc_inner", "Inside", 0);
-                f.accordion_end();
-            }
-            f.vbox_end();
+            f.col("root", 0, 0, 8, 6, |f| {
+                f.label("lbl", "Hello", 0);
+                f.label_centered("lblc", "Center", 0);
+                let _ = f.badge("bdg", "NEW", 0, 0, 0, true);
+                let _ = f.button("btn", "Save", BtnStyle::Primary);
+                let _ = f.toggle("tog", "Dark", &mut tog);
+                let _ = f.checkbox("chk", "Agree", &mut chk);
+                let _ = f.radio("rad1", "Opt 1", &mut rad, 1);
+                let _ = f.tabs("tabs", &["One", "Two", "Three"], &mut tab);
+                let _ = f.select("sel", "Mode", &["Fast", "Safe"], &mut sel);
+                let _ = f.kv_row("kv", "CPU", "42%", 0, true);
+                let _ = f.slider_f("sf", "Gain", &mut sf, 0.0, 1.0, 160);
+                let _ = f.slider_i("si", "Count", &mut si, 0, 10, 160);
+                f.progress("prog", 0.5, 6, 0, Some("Loading"));
+                let _ = f.stepper_i("stp", "Qty", &mut step_v, 0, 100, 5);
+                let _ = f.chip("chp", "Tag", true, true);
+                let _ = f.accordion("acc", "Details", &mut acc_open, |f| {
+                    f.label("acc_inner", "Inside", 0);
+                });
+            });
         });
 
         assert_eq!(ui.find_node("prog").unwrap().value.as_str(), "50%");
@@ -1370,44 +1397,44 @@ mod tests {
         ui.mouse_button_time(inc_x, inc_y, BTN_LEFT, true, 100);
         let mut changed = false;
         ui.frame(Canvas::new(&mut fb, 480, 800, 480, 1), 100, |f| {
-            f.vbox_begin("root", 0, 0, 8, 6);
-            f.label("lbl", "Hello", 0);
-            f.label_centered("lblc", "Center", 0);
-            let _ = f.badge("bdg", "NEW", 0, 0, 0, true);
-            let _ = f.button("btn", "Save", BtnStyle::Primary);
-            let _ = f.toggle("tog", "Dark", &mut tog);
-            let _ = f.checkbox("chk", "Agree", &mut chk);
-            let _ = f.radio("rad1", "Opt 1", &mut rad, 1);
-            let _ = f.tabs("tabs", &["One", "Two", "Three"], &mut tab);
-            let _ = f.select("sel", "Mode", &["Fast", "Safe"], &mut sel);
-            let _ = f.kv_row("kv", "CPU", "42%", 0, true);
-            let _ = f.slider_f("sf", "Gain", &mut sf, 0.0, 1.0, 160);
-            let _ = f.slider_i("si", "Count", &mut si, 0, 10, 160);
-            f.progress("prog", 0.5, 6, 0, Some("Loading"));
-            changed = f.stepper_i("stp", "Qty", &mut step_v, 0, 100, 5);
-            f.vbox_end();
+            f.col("root", 0, 0, 8, 6, |f| {
+                f.label("lbl", "Hello", 0);
+                f.label_centered("lblc", "Center", 0);
+                let _ = f.badge("bdg", "NEW", 0, 0, 0, true);
+                let _ = f.button("btn", "Save", BtnStyle::Primary);
+                let _ = f.toggle("tog", "Dark", &mut tog);
+                let _ = f.checkbox("chk", "Agree", &mut chk);
+                let _ = f.radio("rad1", "Opt 1", &mut rad, 1);
+                let _ = f.tabs("tabs", &["One", "Two", "Three"], &mut tab);
+                let _ = f.select("sel", "Mode", &["Fast", "Safe"], &mut sel);
+                let _ = f.kv_row("kv", "CPU", "42%", 0, true);
+                let _ = f.slider_f("sf", "Gain", &mut sf, 0.0, 1.0, 160);
+                let _ = f.slider_i("si", "Count", &mut si, 0, 10, 160);
+                f.progress("prog", 0.5, 6, 0, Some("Loading"));
+                changed = f.stepper_i("stp", "Qty", &mut step_v, 0, 100, 5);
+            });
         });
         assert!(changed);
         assert_eq!(step_v, 15);
         assert_eq!(ui.next_timer_ms(), 400);
 
         ui.frame(Canvas::new(&mut fb, 480, 800, 480, 1), 500, |f| {
-            f.vbox_begin("root", 0, 0, 8, 6);
-            f.label("lbl", "Hello", 0);
-            f.label_centered("lblc", "Center", 0);
-            let _ = f.badge("bdg", "NEW", 0, 0, 0, true);
-            let _ = f.button("btn", "Save", BtnStyle::Primary);
-            let _ = f.toggle("tog", "Dark", &mut tog);
-            let _ = f.checkbox("chk", "Agree", &mut chk);
-            let _ = f.radio("rad1", "Opt 1", &mut rad, 1);
-            let _ = f.tabs("tabs", &["One", "Two", "Three"], &mut tab);
-            let _ = f.select("sel", "Mode", &["Fast", "Safe"], &mut sel);
-            let _ = f.kv_row("kv", "CPU", "42%", 0, true);
-            let _ = f.slider_f("sf", "Gain", &mut sf, 0.0, 1.0, 160);
-            let _ = f.slider_i("si", "Count", &mut si, 0, 10, 160);
-            f.progress("prog", 0.5, 6, 0, Some("Loading"));
-            changed = f.stepper_i("stp", "Qty", &mut step_v, 0, 100, 5);
-            f.vbox_end();
+            f.col("root", 0, 0, 8, 6, |f| {
+                f.label("lbl", "Hello", 0);
+                f.label_centered("lblc", "Center", 0);
+                let _ = f.badge("bdg", "NEW", 0, 0, 0, true);
+                let _ = f.button("btn", "Save", BtnStyle::Primary);
+                let _ = f.toggle("tog", "Dark", &mut tog);
+                let _ = f.checkbox("chk", "Agree", &mut chk);
+                let _ = f.radio("rad1", "Opt 1", &mut rad, 1);
+                let _ = f.tabs("tabs", &["One", "Two", "Three"], &mut tab);
+                let _ = f.select("sel", "Mode", &["Fast", "Safe"], &mut sel);
+                let _ = f.kv_row("kv", "CPU", "42%", 0, true);
+                let _ = f.slider_f("sf", "Gain", &mut sf, 0.0, 1.0, 160);
+                let _ = f.slider_i("si", "Count", &mut si, 0, 10, 160);
+                f.progress("prog", 0.5, 6, 0, Some("Loading"));
+                changed = f.stepper_i("stp", "Qty", &mut step_v, 0, 100, 5);
+            });
         });
         assert!(changed);
         assert_eq!(step_v, 20);
@@ -1417,10 +1444,9 @@ mod tests {
         ui.set_focus("acc");
         ui.key(KEY_RETURN, 0, "");
         ui.frame(Canvas::new(&mut fb, 480, 800, 480, 1), 520, |f| {
-            if f.accordion_begin("acc", "Details", &mut acc_open) {
+            let _ = f.accordion("acc", "Details", &mut acc_open, |f| {
                 f.label("acc_inner", "Inside", 0);
-                f.accordion_end();
-            }
+            });
         });
         assert!(acc_open);
         assert!(ui.find_node("acc_inner").is_some());
@@ -1442,11 +1468,12 @@ mod tests {
 
         ui.set_focus("chp");
         ui.key(KEY_DELETE, 0, "");
-        let mut rem = false;
+        let mut chp_out = ChipOutcome::default();
         ui.frame(Canvas::new(&mut fb, 480, 800, 480, 1), 550, |f| {
-            assert!(!f.chip("chp", "Tag", true, true, Some(&mut rem)));
+            chp_out = f.chip("chp", "Tag", true, true);
         });
-        assert!(rem);
+        assert!(!chp_out.clicked);
+        assert!(chp_out.removed);
 
         ui.set_focus("si");
         ui.key(KEY_RIGHT, 0, "");
@@ -1455,6 +1482,14 @@ mod tests {
         });
         assert_eq!(si, 6);
         assert_eq!(ui.find_node("si").unwrap().value.as_str(), "6");
+
+        let img_px = [0xFFAA_BBCCu32; 16];
+        let img = Image::new(&img_px, 4, 4, 4, crate::types::ImgFmt::Xrgb8888);
+        ui.frame(Canvas::new(&mut fb, 480, 800, 480, 2), 570, |f| {
+            f.image("img", &img, 20, 10, true, 255);
+        });
+        assert_eq!(ui.find_node("img").unwrap().rect, Rect::new(0, 0, 40, 20));
+        assert_eq!(fb[0], 0xFFAA_BBCC);
     }
 
     #[test]
@@ -1485,17 +1520,17 @@ mod tests {
         let mut fb = vec![0u32; 400 * 200];
         let mut val_f = 0.5f32;
         ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 0, |f| {
-            f.vbox_begin("root", 0, 0, 16, 8);
-            let _ = f.slider_f("sf", "Gain", &mut val_f, 0.0, 1.0, 160);
-            f.vbox_end();
+            f.col("root", 0, 0, 16, 8, |f| {
+                let _ = f.slider_f("sf", "Gain", &mut val_f, 0.0, 1.0, 160);
+            });
         });
         ui.active_id.set("sf");
         ui.mouse_down = true;
         ui.mouse_x = i32::MIN;
         ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 10, |f| {
-            f.vbox_begin("root", 0, 0, 16, 8);
-            let _ = f.slider_f("sf", "Gain", &mut val_f, 0.0, 1.0, 160);
-            f.vbox_end();
+            f.col("root", 0, 0, 16, 8, |f| {
+                let _ = f.slider_f("sf", "Gain", &mut val_f, 0.0, 1.0, 160);
+            });
         });
         assert_eq!(val_f, 0.0);
 

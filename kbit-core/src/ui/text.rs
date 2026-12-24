@@ -1,7 +1,7 @@
 use crate::draw;
 use crate::font;
 use crate::types::{
-    BTN_MIDDLE, Canvas, Cursor, FONT_H, FONT_W, FontBackend, IdStr, KEY_BACKSPACE,
+    BTN_MIDDLE, Canvas, Cursor, FONT_H, FONT_W, FontBackend, IdStr, InputOutcome, KEY_BACKSPACE,
     KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_LEFT, KEY_PAGE_DOWN, KEY_PAGE_UP,
     KEY_RIGHT, KEY_UP, LayoutDir, MOD_ALT, MOD_CTRL, MOD_SHIFT, Rect, TextAreaOpts, TextInputOpts,
     TextStyle, UI_ID_MAX, WidgetKind, fnv1a, is_enter_key,
@@ -2371,13 +2371,13 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
     pub fn label_selectable(&mut self, id: &str, text: &str, color: u32) -> bool {
         let sc = self.scale();
         let layer = self.layer();
-        let in_hbox = self.ui.cur_layout().is_some_and(|l| l.dir == LayoutDir::HBox);
-        let w = if in_hbox {
+        let in_horiz = self.ui.cur_layout().is_some_and(|l| l.dir != LayoutDir::VBox);
+        let w = if in_horiz {
             font::text_width_bytes(text.as_bytes(), sc).max(sc * 4)
         } else {
             0
         };
-        let r = self.alloc_rect(w, FONT_H * sc);
+        let r = self.alloc_rect_px(w, FONT_H * sc);
         let idx = self.add_node(id, text, WidgetKind::Label, r, true);
         let nid = idx.map_or(IdStr::new(), |i| self.ui.nodes[i].id);
         let hov = self.hit_visible_layer(r, layer);
@@ -2465,11 +2465,12 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         chg
     }
 
-    pub fn text_view(&mut self, id: &str, text: &str, h_px: i32, scroll_px: &mut i32) -> bool {
+    pub fn text_view(&mut self, id: &str, text: &str, h: i32, scroll_px: &mut i32) -> bool {
         let sc = self.scale();
         let layer = self.layer();
         let lh = FONT_H * sc + self.sc_px(2);
-        let r = self.alloc_rect(0, h_px);
+        let h_px = if h > 0 { self.sc_px(h) } else { 0 };
+        let r = self.alloc_rect_px(0, h_px);
         let idx = self.add_node(id, "", WidgetKind::TextView, r, true);
         let nid = idx.map_or(IdStr::new(), |i| self.ui.nodes[i].id);
         let nid_str = if idx.is_some() && !id.is_empty() && id.len() <= UI_ID_MAX {
@@ -2627,7 +2628,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         id: &str,
         buf: &mut String,
         max_bytes: usize,
-        h_px: i32,
+        h: i32,
         scroll_px: &mut i32,
         opts: &TextAreaOpts<'_>,
     ) -> bool {
@@ -2648,7 +2649,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let py = self.sc_px(6);
         let lh = FONT_H * sc + self.sc_px(2);
 
-        let r = self.alloc_rect(0, h_px);
+        let h_px = if h > 0 { self.sc_px(h) } else { 0 };
+        let r = self.alloc_rect_px(0, h_px);
         let idx = self.add_node(id, ph.unwrap_or(""), WidgetKind::TextArea, r, true);
         let nid = idx.map_or(IdStr::new(), |i| self.ui.nodes[i].id);
         let nid_str = if idx.is_some() && !id.is_empty() && id.len() <= UI_ID_MAX {
@@ -2930,36 +2932,32 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         edited
     }
 
+    #[inline]
     pub fn text_input(
         &mut self,
         id: &str,
         buf: &mut String,
         max_bytes: usize,
         placeholder: Option<&str>,
-        width_log: i32,
-        out_submitted: Option<&mut bool>,
-    ) -> bool {
+        w: i32,
+    ) -> InputOutcome {
         let opts = TextInputOpts {
             placeholder,
             ..TextInputOpts::default()
         };
-        self.text_input_ex(id, buf, max_bytes, width_log, &opts, out_submitted)
+        self.text_input_opts(id, buf, max_bytes, w, &opts)
     }
 
-    pub fn text_input_ex(
+    pub fn text_input_opts(
         &mut self,
         id: &str,
         buf: &mut String,
         max_bytes: usize,
-        width_log: i32,
+        w: i32,
         opts: &TextInputOpts<'_>,
-        mut out_submitted: Option<&mut bool>,
-    ) -> bool {
-        if let Some(os) = out_submitted.as_deref_mut() {
-            *os = false;
-        }
+    ) -> InputOutcome {
         if max_bytes == 0 {
-            return false;
+            return InputOutcome::default();
         }
         if buf.len() > max_bytes {
             let cut = utf8_snap_boundary(buf.as_str(), max_bytes.min(i32::MAX as usize) as i32);
@@ -2978,8 +2976,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let layer = self.layer();
         let px = self.sc_px(8);
         let py = self.sc_px(4);
-        let req_w = if width_log > 0 { self.sc_px(width_log) } else { 0 };
-        let r = self.alloc_rect(req_w, FONT_H * sc + py * 2);
+        let req_w = if w > 0 { self.sc_px(w) } else { 0 };
+        let r = self.alloc_rect_px(req_w, FONT_H * sc + py * 2);
         let idx = self.add_node(id, ph.unwrap_or(""), WidgetKind::TextInput, r, true);
         let nid = idx.map_or(IdStr::new(), |i| self.ui.nodes[i].id);
         let hov = self.hit_visible_layer(r, layer);
@@ -3010,6 +3008,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             slot.map_or(0, |si| self.ui.text_rt.slots[si].scroll_x)
         };
         let mut edited = false;
+        let mut submitted = false;
         let is_drag;
         {
             let mut tbuf = TextBuf::Editable(buf, max_bytes);
@@ -3072,7 +3071,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                     &mut foc,
                     slot,
                     None,
-                    out_submitted,
+                    Some(&mut submitted),
                     Some(&mut edited),
                     None,
                     None,
@@ -3233,7 +3232,10 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                 self.ui.nodes[i].value.set(buf.as_str());
             }
         }
-        edited
+        InputOutcome {
+            changed: edited,
+            submitted,
+        }
     }
 }
 

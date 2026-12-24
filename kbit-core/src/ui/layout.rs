@@ -1,61 +1,80 @@
 use crate::draw;
 use crate::font;
 use crate::types::{
-    BTN_LEFT, BTN_RIGHT, CanvasState, Cursor, FONT_H, Grid, IdStr, Layout, LayoutDir, Rect,
-    UI_MAX_STACK, WidgetKind,
+    BTN_LEFT, BTN_RIGHT, BtnStyle, CanvasState, Cursor, FONT_H, Grid, IdStr, Layout, LayoutDir,
+    Rect, UI_MAX_STACK, WidgetKind,
 };
 use crate::ui::UiFrame;
 use crate::ui::core::fmt_id_trunc_suffix;
 
 impl<'ui, 'fb> UiFrame<'ui, 'fb> {
-    pub fn vbox_begin(&mut self, id: &str, w: i32, h: i32, pad: i32, gap: i32) {
-        self.push_box(id, (w, h), (pad, gap), LayoutDir::VBox, None, None);
-    }
-
-    pub fn vbox_end(&mut self) {
+    #[inline]
+    pub fn col(
+        &mut self,
+        id: &str,
+        w: i32,
+        h: i32,
+        pad: i32,
+        gap: i32,
+        body: impl FnOnce(&mut Self),
+    ) {
+        let w_px = if w > 0 { self.sc_px(w) } else { 0 };
+        let h_px = if h > 0 { self.sc_px(h) } else { 0 };
+        self.push_box_px(id, (w_px, h_px), (pad, gap), LayoutDir::VBox, None, None);
+        body(self);
         self.pop_layout();
     }
 
-    pub fn hbox_begin(&mut self, id: &str, w: i32, h: i32, pad: i32, gap: i32) {
-        self.push_box(id, (w, h), (pad, gap), LayoutDir::HBox, None, None);
-    }
-
-    pub fn hbox_end(&mut self) {
+    #[inline]
+    pub fn hbox(
+        &mut self,
+        id: &str,
+        w: i32,
+        h: i32,
+        pad: i32,
+        gap: i32,
+        body: impl FnOnce(&mut Self),
+    ) {
+        let w_px = if w > 0 { self.sc_px(w) } else { 0 };
+        let h_px = if h > 0 { self.sc_px(h) } else { 0 };
+        self.push_box_px(id, (w_px, h_px), (pad, gap), LayoutDir::HBox, None, None);
+        body(self);
         self.pop_layout();
     }
 
-    pub fn topbar_begin(&mut self, id: &str, h_log: i32) {
-        let h = self.sc_px(if h_log > 0 { h_log } else { 32 });
+    #[inline]
+    pub fn topbar(&mut self, id: &str, h: i32, body: impl FnOnce(&mut Self)) {
+        let h_px = self.sc_px(if h > 0 { h } else { 32 });
         let bar_bg = self.ui.theme.bar_bg;
-        self.push_box(id, (0, h), (8, 8), LayoutDir::HBox, Some(bar_bg), None);
-        if self.ui.stack_overflow_depth > 0 {
-            return;
+        self.push_box_px(id, (0, h_px), (8, 8), LayoutDir::HBox, Some(bar_bg), None);
+        if self.ui.stack_overflow_depth == 0 {
+            let sc = self.scale();
+            let indent = self.sc_px(12);
+            let hairline = self.ui.theme.hairline;
+            if let Some(lay) = self.ui.stack.last_mut() {
+                lay.cur_x = lay.bounds.x.saturating_add(indent);
+                let b = lay.bounds;
+                self.with_canvas(|c| {
+                    draw::hline(c, b.x, b.y + b.h - sc, b.w, hairline, sc);
+                });
+            }
         }
-        let sc = self.scale();
-        let indent = self.sc_px(12);
-        let hairline = self.ui.theme.hairline;
-        if let Some(lay) = self.ui.stack.last_mut() {
-            lay.cur_x = lay.bounds.x.saturating_add(indent);
-            let b = lay.bounds;
-            self.with_canvas(|c| {
-                draw::hline(c, b.x, b.y + b.h - sc, b.w, hairline, sc);
-            });
-        }
-    }
-
-    pub fn topbar_end(&mut self) {
+        body(self);
         self.pop_layout();
     }
 
-    pub fn statusbar_begin(&mut self, id: &str, h_log: i32) {
+    #[inline]
+    pub fn statusbar(&mut self, id: &str, h: i32, body: impl FnOnce(&mut Self)) {
         if self.ui.stack.len() >= UI_MAX_STACK {
             self.ui.stack_overflow_depth += 1;
+            body(self);
+            self.pop_layout();
             return;
         }
         let meta = self.canvas_meta();
         let sc = meta.scale.max(1);
-        let h = self.sc_px(if h_log > 0 { h_log } else { 24 });
-        let r = Rect::new(0, meta.h - h, meta.w, h);
+        let h_px = self.sc_px(if h > 0 { h } else { 24 });
+        let r = Rect::new(0, meta.h - h_px, meta.w, h_px);
         let bar_bg = self.ui.theme.bar_bg;
         let hairline = self.ui.theme.hairline;
         self.with_canvas(|c| {
@@ -73,57 +92,86 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                 lay.cur_x = r.x.saturating_add(indent);
             }
         }
-    }
-
-    pub fn statusbar_end(&mut self) {
+        body(self);
         self.pop_layout();
     }
 
-    pub fn body_begin(&mut self, id: &str, reserve_bottom_log: i32, pad_log: i32, gap_log: i32) {
+    #[inline]
+    pub fn body(
+        &mut self,
+        id: &str,
+        reserve_bottom: i32,
+        pad: i32,
+        gap: i32,
+        content: impl FnOnce(&mut Self),
+    ) {
         let Some(&lay) = self.ui.stack.last() else {
             return;
         };
-        let res = self.sc_px(reserve_bottom_log.max(0));
+        let res = self.sc_px(reserve_bottom.max(0));
         let ah = ((lay.bounds.y as i64) + (lay.bounds.h as i64)
             - (lay.pad as i64)
             - (lay.cur_y as i64)
             - (res as i64))
             .clamp(1, (i32::MAX / 2) as i64) as i32;
-        self.push_box(id, (0, ah), (pad_log, gap_log), LayoutDir::VBox, None, None);
-    }
-
-    pub fn body_end(&mut self) {
+        self.push_box_px(id, (0, ah), (pad, gap), LayoutDir::VBox, None, None);
+        content(self);
         self.pop_layout();
     }
 
-    pub fn row_begin(&mut self, id: &str, h_log: i32, gap_log: i32) {
-        let h = self.sc_px(if h_log > 0 { h_log } else { 28 });
-        self.push_box(id, (0, h), (0, gap_log), LayoutDir::HBox, None, None);
+    #[inline]
+    pub fn row(&mut self, id: &str, h: i32, gap: i32, body: impl FnOnce(&mut Self)) {
+        let h_px = self.sc_px(if h > 0 { h } else { 28 });
+        self.push_box_px(id, (0, h_px), (0, gap), LayoutDir::HBox, None, None);
+        body(self);
+        self.pop_layout();
     }
 
-    pub fn row_end(&mut self) {
-        self.pop_layout();
+    #[inline]
+    pub fn panel(
+        &mut self,
+        id: &str,
+        w: i32,
+        h: i32,
+        pad: i32,
+        gap: i32,
+        body: impl FnOnce(&mut Self),
+    ) {
+        let bg = self.ui.theme.panel_bg;
+        let bdr = self.ui.theme.hairline;
+        self.panel_styled(id, w, h, pad, gap, bg, bdr, body);
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn panel_begin(&mut self, id: &str, w: i32, h: i32, pad: i32, gap: i32, bg: u32, bdr: u32) {
+    #[inline]
+    pub fn panel_styled(
+        &mut self,
+        id: &str,
+        w: i32,
+        h: i32,
+        pad: i32,
+        gap: i32,
+        bg: u32,
+        bdr: u32,
+        body: impl FnOnce(&mut Self),
+    ) {
+        let w_px = if w > 0 { self.sc_px(w) } else { 0 };
+        let h_px = if h > 0 { self.sc_px(h) } else { 0 };
         let bg_c = if bg != 0 { bg } else { self.ui.theme.panel_bg };
         let bdr_c = if bdr != 0 {
             bdr
         } else {
             self.ui.theme.hairline
         };
-        self.push_box(
+        self.push_box_px(
             id,
-            (w, h),
+            (w_px, h_px),
             (pad, gap),
             LayoutDir::VBox,
             Some(bg_c),
             Some(bdr_c),
         );
-    }
-
-    pub fn panel_end(&mut self) {
+        body(self);
         self.pop_layout();
     }
 
@@ -156,7 +204,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
 
         let sc = self.scale();
         let g = self.sc_px(gap.max(0));
-        let r = self.alloc_rect(0, 0);
+        let r = self.alloc_rect_px(0, 0);
         let nidx_opt = self.add_node(id, "", WidgetKind::Container, r, false);
         let nidx = nidx_opt.map_or(-1, |i| i as i32);
         let raw = (if vertical { r.h } else { r.w }) - g;
@@ -294,23 +342,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         changed
     }
 
-    pub fn split_begin(&mut self, id: &str, vertical: bool, mut ratio: f32, gap: i32) {
-        let _ = self.split_begin_impl(id, vertical, &mut ratio, false, (0.05, 0.95), gap);
-    }
-
-    pub fn split_begin_drag(
-        &mut self,
-        id: &str,
-        vertical: bool,
-        ratio: &mut f32,
-        min_frac: f32,
-        max_frac: f32,
-        gap: i32,
-    ) -> bool {
-        self.split_begin_impl(id, vertical, ratio, true, (min_frac, max_frac), gap)
-    }
-
-    pub fn split_next(&mut self) {
+    fn split_next_internal(&mut self) {
         if self.ui.stack_overflow_depth > 0 {
             return;
         }
@@ -335,17 +367,59 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         }
     }
 
-    pub fn split_end(&mut self) {
+    #[inline]
+    pub fn split(
+        &mut self,
+        id: &str,
+        vertical: bool,
+        mut ratio: f32,
+        gap: i32,
+        first: impl FnOnce(&mut Self),
+        second: impl FnOnce(&mut Self),
+    ) {
+        let _ = self.split_begin_impl(id, vertical, &mut ratio, false, (0.05, 0.95), gap);
+        first(self);
+        self.split_next_internal();
+        second(self);
         self.pop_layout();
     }
 
-    pub fn grid_begin(&mut self, id: &str, g: &mut Grid, cols: i32, gap_log: i32, row_h_log: i32) {
-        *g = Grid {
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    pub fn split_drag(
+        &mut self,
+        id: &str,
+        vertical: bool,
+        ratio: &mut f32,
+        min: f32,
+        max: f32,
+        gap: i32,
+        first: impl FnOnce(&mut Self),
+        second: impl FnOnce(&mut Self),
+    ) -> bool {
+        let changed = self.split_begin_impl(id, vertical, ratio, true, (min, max), gap);
+        first(self);
+        self.split_next_internal();
+        second(self);
+        self.pop_layout();
+        changed
+    }
+
+    #[inline]
+    pub fn grid(
+        &mut self,
+        id: &str,
+        cols: i32,
+        gap: i32,
+        row_h: i32,
+        body: impl FnOnce(&mut Self, &mut Grid),
+    ) {
+        let mut g = Grid {
             bounds: Rect::ZERO,
             prev_clip: Rect::ZERO,
             cols: if cols > 0 { cols } else { 1 },
-            gap: self.sc_px(gap_log.max(0)),
-            row_h: self.sc_px(if row_h_log > 0 { row_h_log } else { 28 }),
+            gap: self.sc_px(gap.max(0)),
+            row_h: self.sc_px(if row_h > 0 { row_h } else { 28 }),
             cur_col: 0,
             cur_row: 0,
         };
@@ -361,46 +435,9 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         g.bounds = Rect::new(lay.cur_x, lay.cur_y, aw, ah);
         g.prev_clip = self.clip(g.bounds);
         let _ = self.add_node(id, "", WidgetKind::Container, g.bounds, false);
-    }
 
-    pub fn grid_cell(&mut self, g: &mut Grid, mut colspan: i32) -> Rect {
-        if g.cols <= 0 {
-            return Rect::ZERO;
-        }
-        if colspan < 1 {
-            colspan = 1;
-        }
-        if colspan > g.cols {
-            colspan = g.cols;
-        }
-        if g.cur_col + colspan > g.cols {
-            g.cur_col = 0;
-            g.cur_row += 1;
-        }
-        let uw = ((g.bounds.w as i64) - (g.gap as i64) * ((g.cols - 1) as i64)).max(0);
-        let ec = g.cur_col + colspan;
-        let x0 = (g.bounds.x as i64)
-            + (uw * (g.cur_col as i64)) / (g.cols as i64)
-            + (g.gap as i64) * (g.cur_col as i64);
-        let x1 = (g.bounds.x as i64)
-            + (uw * (ec as i64)) / (g.cols as i64)
-            + (g.gap as i64) * ((ec - 1) as i64);
-        let y = (g.bounds.y as i64) + (g.cur_row as i64) * ((g.row_h as i64) + (g.gap as i64));
-        let cell = Rect::new(
-            x0.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-            y.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-            (x1 - x0).clamp(0, i32::MAX as i64) as i32,
-            g.row_h,
-        );
-        g.cur_col = ec;
-        if g.cur_col >= g.cols {
-            g.cur_col = 0;
-            g.cur_row += 1;
-        }
-        cell
-    }
+        body(self, &mut g);
 
-    pub fn grid_end(&mut self, g: &mut Grid) {
         self.unclip(g.prev_clip);
         let rows = g.cur_row + if g.cur_col > 0 { 1 } else { 0 };
         let th = if rows > 0 {
@@ -421,11 +458,25 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         }
     }
 
-    pub fn canvas_begin(&mut self, id: &str, w: i32, h: i32) -> Option<CanvasState> {
+    #[inline]
+    pub fn grid_cell(&mut self, g: &mut Grid, colspan: i32) -> Rect {
+        g.cell(colspan)
+    }
+
+    #[inline]
+    pub fn canvas(
+        &mut self,
+        id: &str,
+        w: i32,
+        h: i32,
+        body: impl FnOnce(&mut Self, CanvasState),
+    ) {
         if self.ui.stack.len() >= UI_MAX_STACK {
-            return None;
+            return;
         }
-        let r = self.alloc_rect(w, h);
+        let w_px = if w > 0 { self.sc_px(w) } else { 0 };
+        let h_px = if h > 0 { self.sc_px(h) } else { 0 };
+        let r = self.alloc_rect_px(w_px, h_px);
         let nidx_opt = self.add_node(id, "", WidgetKind::Canvas, r, true);
         let nid = nidx_opt.map(|i| self.ui.nodes[i].id);
         let hov = self.hit_visible(r);
@@ -468,18 +519,156 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         };
         let nidx = nidx_opt.map_or(-1, |i| i as i32);
         if r.w > 0 && r.h > 0 && self.push_layout(r, 0, 0, LayoutDir::VBox, nidx) {
-            Some(state)
-        } else {
-            None
+            body(self, state);
+            self.pop_layout();
         }
     }
 
-    pub fn canvas_end(&mut self) {
-        self.pop_layout();
+    #[inline]
+    pub fn form_row(
+        &mut self,
+        id: &str,
+        label: &str,
+        label_w: i32,
+        ctrl: impl FnOnce(&mut Self),
+    ) {
+        if self.ui.stack.len() >= UI_MAX_STACK {
+            return;
+        }
+        let sc = self.scale();
+        let h_px = FONT_H * sc + self.sc_px(12);
+        let gap_px = self.sc_px(10);
+        let r = self.alloc_rect_px(0, h_px);
+        let nidx = self
+            .add_node(id, "", WidgetKind::Container, r, false)
+            .map_or(-1, |i| i as i32);
+        let lw = if label_w > 0 {
+            self.sc_px(label_w)
+        } else {
+            (r.w / 3).max(font::text_width(label, sc).min(r.w / 2))
+        }
+        .clamp(0, r.w);
+        if !label.is_empty() && lw > 0 {
+            let ty = r.y + (r.h - FONT_H * sc) / 2;
+            let fg = self.ui.theme.text_pri;
+            self.with_canvas(|c| {
+                draw::text_clipped(c, r.x, ty, lw, label, fg);
+            });
+        }
+        let ctrl_x = r
+            .x
+            .saturating_add(lw)
+            .saturating_add(if lw > 0 { gap_px } else { 0 });
+        let ctrl_w = r.x.saturating_add(r.w).saturating_sub(ctrl_x).max(0);
+        let ctrl_r = Rect::new(ctrl_x, r.y, ctrl_w, r.h);
+        if self.push_layout(ctrl_r, 0, self.sc_px(8), LayoutDir::HBox, nidx) {
+            ctrl(self);
+            self.pop_layout();
+        }
     }
 
-    pub fn spacer(&mut self, size_log: i32) {
-        let px = self.sc_px(if size_log > 0 { size_log } else { 8 });
+    #[inline]
+    pub fn wrap_row(&mut self, id: &str, gap: i32, body: impl FnOnce(&mut Self)) {
+        if self.ui.stack.len() >= UI_MAX_STACK {
+            return;
+        }
+        let avail = self.available_rect();
+        let gap_px = self.sc_px(gap.max(0));
+        let nidx_opt = self.add_node(id, "", WidgetKind::Container, avail, false);
+        let nidx = nidx_opt.map_or(-1, |i| i as i32);
+        if !self.push_layout(avail, 0, gap_px, LayoutDir::Wrap, nidx) {
+            return;
+        }
+        body(self);
+        let used_h = if let Some(lay) = self.ui.stack.last() {
+            if lay.row_h > 0 {
+                lay.cur_y
+                    .saturating_sub(lay.bounds.y)
+                    .saturating_add(lay.row_h)
+            } else if lay.cur_y > lay.bounds.y {
+                lay.cur_y
+                    .saturating_sub(lay.bounds.y)
+                    .saturating_sub(lay.gap)
+                    .max(0)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        self.pop_layout();
+        if used_h > 0
+            && let Some(ni) = nidx_opt
+        {
+            self.ui.nodes[ni].rect.h = used_h;
+        }
+        if let Some(p) = self.ui.stack.last_mut() {
+            match p.dir {
+                LayoutDir::VBox => {
+                    p.cur_y = p
+                        .cur_y
+                        .saturating_add(used_h)
+                        .saturating_add(if used_h > 0 { p.gap } else { 0 });
+                }
+                LayoutDir::HBox => {
+                    p.cur_x = p.cur_x.saturating_add(avail.w).saturating_add(p.gap);
+                }
+                LayoutDir::Wrap => {
+                    p.cur_x = p.bounds.x.saturating_add(p.pad);
+                    p.cur_y = p
+                        .cur_y
+                        .saturating_add(used_h)
+                        .saturating_add(if used_h > 0 { p.gap } else { 0 });
+                    p.row_h = 0;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn right(&mut self, tail_w: i32, body: impl FnOnce(&mut Self)) {
+        self.spacer_flex(tail_w);
+        body(self);
+    }
+
+    #[inline]
+    pub fn right_button(&mut self, id: &str, label: &str, style: BtnStyle) -> bool {
+        let w = self.measure_button_w(label);
+        self.spacer_flex(w);
+        self.button(id, label, style)
+    }
+
+    #[inline]
+    pub fn right_badge(
+        &mut self,
+        id: &str,
+        text: &str,
+        fg: u32,
+        bg: u32,
+        bdr: u32,
+        clickable: bool,
+    ) -> bool {
+        let w = self.measure_badge_w(text);
+        self.spacer_flex(w);
+        self.badge(id, text, fg, bg, bdr, clickable)
+    }
+
+    #[inline]
+    pub fn cell_text(&mut self, r: Rect, text: &str, color: u32) {
+        let sc = self.scale();
+        let fg = if color != 0 {
+            color
+        } else {
+            self.ui.theme.text_pri
+        };
+        let ty = r.y + (r.h - FONT_H * sc) / 2;
+        self.with_canvas(|c| {
+            draw::text_clipped(c, r.x, ty, r.w, text, fg);
+        });
+    }
+
+    pub fn spacer(&mut self, size: i32) {
+        let px = self.sc_px(if size > 0 { size } else { 8 });
         if let Some(lay) = self.ui.stack.last_mut() {
             if lay.dir == LayoutDir::VBox {
                 lay.cur_y = lay.cur_y.saturating_add(px);
@@ -489,8 +678,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         }
     }
 
-    pub fn spacer_flex(&mut self, reserve_tail_px: i32) {
-        let rt = reserve_tail_px.max(0);
+    pub fn spacer_flex(&mut self, reserve_tail: i32) {
+        let rt = self.sc_px(reserve_tail.max(0));
         if let Some(lay) = self.ui.stack.last_mut() {
             if lay.dir == LayoutDir::HBox {
                 let tx = (lay.bounds.x + lay.bounds.w - lay.pad) - rt;
@@ -511,17 +700,17 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             return;
         };
         let t = self.scale();
-        let r = if dir == LayoutDir::VBox {
-            self.alloc_rect(0, t)
+        let r = if dir == LayoutDir::HBox {
+            self.alloc_rect_px(t, 0)
         } else {
-            self.alloc_rect(t, 0)
+            self.alloc_rect_px(0, t)
         };
         let hairline = self.ui.theme.hairline;
         self.with_canvas(|c| {
-            if dir == LayoutDir::VBox {
-                draw::hline(c, r.x, r.y, r.w, hairline, t);
-            } else {
+            if dir == LayoutDir::HBox {
                 draw::vline(c, r.x, r.y, r.h, hairline, t);
+            } else {
+                draw::hline(c, r.x, r.y, r.w, hairline, t);
             }
         });
         let _ = self.add_node("", "", WidgetKind::Divider, r, false);
@@ -529,12 +718,12 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
 
     pub fn measure_button_w(&self, label: &str) -> i32 {
         let sc = self.scale();
-        font::text_width(label, sc) + sc * 20
+        (font::text_width(label, sc) + sc - 1) / sc + 20
     }
 
     pub fn measure_badge_w(&self, text: &str) -> i32 {
         let sc = self.scale();
-        font::text_width(text, sc) + sc * 14
+        (font::text_width(text, sc) + sc - 1) / sc + 14
     }
 
     pub fn available_rect(&self) -> Rect {
@@ -551,14 +740,21 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
     }
 
     pub fn remaining_w(&self) -> i32 {
-        self.available_rect().w
+        self.available_rect().w / self.scale()
     }
 
     pub fn remaining_h(&self) -> i32 {
-        self.available_rect().h
+        self.available_rect().h / self.scale()
     }
 
+    #[inline]
     pub fn alloc_rect(&mut self, w: i32, h: i32) -> Rect {
+        let w_px = if w > 0 { self.sc_px(w) } else { 0 };
+        let h_px = if h > 0 { self.sc_px(h) } else { 0 };
+        self.alloc_rect_px(w_px, h_px)
+    }
+
+    pub(crate) fn alloc_rect_px(&mut self, w: i32, h: i32) -> Rect {
         let Some(lay) = self.ui.stack.last_mut() else {
             return Rect::ZERO;
         };
@@ -568,25 +764,53 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let ah =
             ((lay.bounds.y as i64) + (lay.bounds.h as i64) - (lay.pad as i64) - (lay.cur_y as i64))
                 .clamp(0, (i32::MAX / 2) as i64) as i32;
-        let rw = if w <= 0 { aw } else { w };
-        let rh = if h <= 0 { ah } else { h };
-        let mut r = Rect::new(lay.cur_x, lay.cur_y, rw, rh);
-        if lay.dir == LayoutDir::VBox {
-            lay.cur_y = lay.cur_y.saturating_add(rh).saturating_add(lay.gap);
-        } else {
-            let ih = lay.bounds.h.saturating_sub(lay.pad.saturating_mul(2));
-            if ih > rh {
-                r.y = lay
-                    .bounds
-                    .y
-                    .saturating_add(lay.pad)
-                    .saturating_add((ih - rh) / 2);
-            } else if lay.bounds.h > rh {
-                r.y = lay.bounds.y.saturating_add((lay.bounds.h - rh) / 2);
+        match lay.dir {
+            LayoutDir::VBox => {
+                let rw = if w <= 0 { aw } else { w };
+                let rh = if h <= 0 { ah } else { h };
+                let r = Rect::new(lay.cur_x, lay.cur_y, rw, rh);
+                lay.cur_y = lay.cur_y.saturating_add(rh).saturating_add(lay.gap);
+                r
             }
-            lay.cur_x = lay.cur_x.saturating_add(rw).saturating_add(lay.gap);
+            LayoutDir::HBox => {
+                let rw = if w <= 0 { aw } else { w };
+                let rh = if h <= 0 { ah } else { h };
+                let mut r = Rect::new(lay.cur_x, lay.cur_y, rw, rh);
+                let ih = lay.bounds.h.saturating_sub(lay.pad.saturating_mul(2));
+                if ih > rh {
+                    r.y = lay
+                        .bounds
+                        .y
+                        .saturating_add(lay.pad)
+                        .saturating_add((ih - rh) / 2);
+                } else if lay.bounds.h > rh {
+                    r.y = lay.bounds.y.saturating_add((lay.bounds.h - rh) / 2);
+                }
+                lay.cur_x = lay.cur_x.saturating_add(rw).saturating_add(lay.gap);
+                r
+            }
+            LayoutDir::Wrap => {
+                let line_x0 = lay.bounds.x.saturating_add(lay.pad);
+                let line_x1 = (lay.bounds.x as i64) + (lay.bounds.w as i64) - (lay.pad as i64);
+                let full_w = (line_x1 - (line_x0 as i64)).clamp(0, (i32::MAX / 2) as i64) as i32;
+                let rw = if w <= 0 { full_w } else { w.min(full_w) };
+                let rh = if h <= 0 { ah } else { h };
+                if lay.cur_x > line_x0 && (lay.cur_x as i64) + (rw as i64) > line_x1 {
+                    lay.cur_x = line_x0;
+                    lay.cur_y = lay
+                        .cur_y
+                        .saturating_add(lay.row_h)
+                        .saturating_add(lay.gap);
+                    lay.row_h = 0;
+                }
+                let r = Rect::new(lay.cur_x, lay.cur_y, rw, rh);
+                lay.cur_x = lay.cur_x.saturating_add(rw).saturating_add(lay.gap);
+                if rh > lay.row_h {
+                    lay.row_h = rh;
+                }
+                r
+            }
         }
-        r
     }
 
     pub fn register_custom(
@@ -620,6 +844,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             prev_clip,
             cur_x: r.x.saturating_add(pad),
             cur_y: r.y.saturating_add(pad),
+            row_h: 0,
             gap,
             pad,
             dir,
@@ -661,7 +886,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             .stack
             .last()
             .is_some_and(|l| l.dir == LayoutDir::VBox);
-        let r = self.alloc_rect(if is_vbox { 0 } else { lbl_w + gap + ctrl_w }, ctrl_h);
+        let r = self.alloc_rect_px(if is_vbox { 0 } else { lbl_w + gap + ctrl_w }, ctrl_h);
         let cw = ctrl_w.min(r.w);
         let mut ctrl = if is_vbox {
             Rect::new(r.x + r.w - cw, r.y, cw, r.h)
@@ -683,7 +908,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         (r, ctrl)
     }
 
-    fn push_box(
+    fn push_box_px(
         &mut self,
         id: &str,
         (w, h): (i32, i32),
@@ -696,7 +921,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             self.ui.stack_overflow_depth += 1;
             return;
         }
-        let r = self.alloc_rect(w, h);
+        let r = self.alloc_rect_px(w, h);
         let sc = self.scale();
         if bg.is_some() || bdr.is_some() {
             self.with_canvas(|c| {
@@ -723,25 +948,27 @@ mod tests {
     use crate::types::Canvas;
     use crate::ui::Ui;
 
+    fn nest_cols(f: &mut UiFrame<'_, '_>, depth: usize) {
+        if depth == 0 {
+            assert!(f.ui.stack.len() <= UI_MAX_STACK);
+            assert!(f.ui.stack_overflow_depth > 0);
+            return;
+        }
+        f.col("", 0, 0, 0, 0, |f| nest_cols(f, depth - 1));
+    }
+
     #[test]
     fn stack_overflow_guard_preserves_parent_clip() {
         let mut ui = Ui::new();
         let mut fb = vec![0u32; 400 * 300];
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 0, |f| {
-            f.vbox_begin("outer", 200, 150, 4, 4);
-            let outer_clip = f.canvas_meta().clip;
-            assert_eq!(outer_clip, Rect::new(0, 0, 200, 150));
-            for _ in 0..40 {
-                f.vbox_begin("", 0, 0, 0, 0);
-            }
-            assert!(f.ui.stack.len() <= UI_MAX_STACK);
-            assert!(f.ui.stack_overflow_depth > 0);
-            for _ in 0..40 {
-                f.vbox_end();
-            }
-            assert_eq!(f.ui.stack_overflow_depth, 0);
-            assert_eq!(f.canvas_meta().clip, outer_clip);
-            f.vbox_end();
+            f.col("outer", 200, 150, 4, 4, |f| {
+                let outer_clip = f.canvas_meta().clip;
+                assert_eq!(outer_clip, Rect::new(0, 0, 200, 150));
+                nest_cols(f, 40);
+                assert_eq!(f.ui.stack_overflow_depth, 0);
+                assert_eq!(f.canvas_meta().clip, outer_clip);
+            });
             assert_eq!(f.canvas_meta().clip, Rect::new(0, 0, 400, 300));
         });
     }
@@ -752,30 +979,37 @@ mod tests {
         let mut fb = vec![0u32; 400 * 300];
         let mut ratio = 0.25f32;
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 0, |f| {
-            f.topbar_begin("tb", 30);
-            f.spacer_flex(50);
-            f.topbar_end();
+            f.topbar("tb", 30, |f| {
+                f.spacer_flex(50);
+            });
 
-            f.body_begin("body", 24, 0, 0);
-            f.split_begin_drag("sp", false, &mut ratio, 0.1, 0.9, 4);
-            let left = f.alloc_rect(0, 0);
-            assert_eq!(left.w, 99);
-            f.split_next();
-            let mut g = Grid::default();
-            f.grid_begin("grid", &mut g, 2, 4, 20);
-            let c0 = f.grid_cell(&mut g, 1);
-            let c1 = f.grid_cell(&mut g, 1);
-            let c2 = f.grid_cell(&mut g, 2);
-            f.grid_end(&mut g);
-            assert_eq!(c0.y, c1.y);
-            assert!(c1.x > c0.x);
-            assert!(c2.y > c0.y);
-            assert_eq!(c2.w, c0.w + c1.w + 4);
-            f.split_end();
-            f.body_end();
+            f.body("body", 24, 0, 0, |f| {
+                f.split_drag(
+                    "sp",
+                    false,
+                    &mut ratio,
+                    0.1,
+                    0.9,
+                    4,
+                    |f| {
+                        let left = f.alloc_rect(0, 0);
+                        assert_eq!(left.w, 99);
+                    },
+                    |f| {
+                        f.grid("grid", 2, 4, 20, |_f, g| {
+                            let c0 = g.cell(1);
+                            let c1 = g.cell(1);
+                            let c2 = g.cell(2);
+                            assert_eq!(c0.y, c1.y);
+                            assert!(c1.x > c0.x);
+                            assert!(c2.y > c0.y);
+                            assert_eq!(c2.w, c0.w + c1.w + 4);
+                        });
+                    },
+                );
+            });
 
-            f.statusbar_begin("sb", 24);
-            f.statusbar_end();
+            f.statusbar("sb", 24, |_f| {});
         });
         assert!(ui.find_node("tb").is_some());
         assert!(ui.find_node("sp_split").is_some());
@@ -784,10 +1018,9 @@ mod tests {
         ui.mouse_button_time(100, 100, BTN_LEFT, true, 10);
         let mut got_canvas = None;
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 10, |f| {
-            if let Some(cs) = f.canvas_begin("cv", 200, 200) {
+            f.canvas("cv", 200, 200, |_f, cs| {
                 got_canvas = Some(cs);
-                f.canvas_end();
-            }
+            });
         });
         let cs = got_canvas.unwrap();
         assert!(cs.clicked);
@@ -797,32 +1030,24 @@ mod tests {
         ui.mouse_button_time(100, 100, BTN_LEFT, false, 20);
         let mut split_r = 0.25f32;
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 30, |f| {
-            f.split_begin_drag("sp2", false, &mut split_r, 0.1, 0.9, 4);
-            f.split_next();
-            f.split_end();
+            f.split_drag("sp2", false, &mut split_r, 0.1, 0.9, 4, |_| {}, |_| {});
         });
         let hr = ui.find_node("sp2_split").unwrap().rect;
         let hx = hr.x + hr.w / 2;
         let hy = hr.y + hr.h / 2;
         ui.mouse_button_time(hx, hy, BTN_LEFT, true, 40);
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 40, |f| {
-            let _ = f.split_begin_drag("sp2", false, &mut split_r, 0.1, 0.9, 4);
-            f.split_next();
-            f.split_end();
+            let _ = f.split_drag("sp2", false, &mut split_r, 0.1, 0.9, 4, |_| {}, |_| {});
         });
         ui.mouse_move(hx + 100, hy);
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 50, |f| {
-            assert!(f.split_begin_drag("sp2", false, &mut split_r, 0.1, 0.9, 4));
-            f.split_next();
-            f.split_end();
+            assert!(f.split_drag("sp2", false, &mut split_r, 0.1, 0.9, 4, |_| {}, |_| {}));
         });
         assert!(split_r > 0.45 && split_r < 0.55);
 
         ui.mouse_button_time(hx + 100, hy, BTN_LEFT, false, 60);
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 60, |f| {
-            let _ = f.split_begin_drag("sp2", false, &mut split_r, 0.1, 0.9, 4);
-            f.split_next();
-            f.split_end();
+            let _ = f.split_drag("sp2", false, &mut split_r, 0.1, 0.9, 4, |_| {}, |_| {});
         });
         let hr2 = ui.find_node("sp2_split").unwrap().rect;
         split_r = 0.3;
@@ -831,9 +1056,7 @@ mod tests {
         ui.mouse_button_time(hr2.x + 1, hr2.y + 1, BTN_LEFT, true, 120);
         assert_eq!(ui.click_count(), 2);
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 120, |f| {
-            let _ = f.split_begin_drag("sp2", false, &mut split_r, 0.1, 0.9, 4);
-            f.split_next();
-            f.split_end();
+            let _ = f.split_drag("sp2", false, &mut split_r, 0.1, 0.9, 4, |_| {}, |_| {});
         });
         let hr3 = ui.find_node("sp2_split").unwrap().rect;
         ui.mouse_button_time(hr3.x + 1, hr3.y + 1, BTN_LEFT, false, 130);
@@ -841,9 +1064,7 @@ mod tests {
         ui.mouse_button_time(hr3.x + 1, hr3.y + 1, BTN_LEFT, false, 150);
         ui.mouse_button_time(hr3.x + 1, hr3.y + 1, BTN_LEFT, true, 160);
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 160, |f| {
-            assert!(f.split_begin_drag("sp2", false, &mut split_r, 0.1, 0.9, 4));
-            f.split_next();
-            f.split_end();
+            assert!(f.split_drag("sp2", false, &mut split_r, 0.1, 0.9, 4, |_| {}, |_| {}));
         });
         assert!((split_r - 0.5).abs() < 1e-5);
     }
@@ -857,19 +1078,115 @@ mod tests {
             assert_eq!(f.remaining_w(), 400);
             assert_eq!(f.remaining_h(), 300);
 
-            f.vbox_begin("v", 200, 150, 10, 5);
-            assert_eq!(f.available_rect(), Rect::new(10, 10, 180, 130));
-            let _ = f.alloc_rect(50, 30);
-            assert_eq!(f.available_rect(), Rect::new(10, 45, 180, 95));
-            assert_eq!(f.remaining_w(), 180);
-            assert_eq!(f.remaining_h(), 95);
-            f.vbox_end();
+            f.col("v", 200, 150, 10, 5, |f| {
+                assert_eq!(f.available_rect(), Rect::new(10, 10, 180, 130));
+                let _ = f.alloc_rect(50, 30);
+                assert_eq!(f.available_rect(), Rect::new(10, 45, 180, 95));
+                assert_eq!(f.remaining_w(), 180);
+                assert_eq!(f.remaining_h(), 95);
+            });
 
-            f.hbox_begin("h", 200, 40, 5, 6);
-            let _ = f.alloc_rect(40, 20);
-            assert_eq!(f.remaining_w(), 144);
-            assert_eq!(f.remaining_h(), 30);
-            f.hbox_end();
+            f.hbox("h", 200, 40, 5, 6, |f| {
+                let _ = f.alloc_rect(40, 20);
+                assert_eq!(f.remaining_w(), 144);
+                assert_eq!(f.remaining_h(), 30);
+            });
         });
+    }
+
+    #[test]
+    fn hidpi_logical_pixels_and_ergonomic_helpers() {
+        use crate::test_harness::TestHarness;
+        use crate::types::{Image, ImgFmt, ScrollState, TableCol};
+
+        let img_px = [0xFF33_6699u32; 16];
+        let img = Image::new(&img_px, 4, 4, 4, ImgFmt::Xrgb8888);
+
+        for scale in [1, 2] {
+            let mut h = TestHarness::new(480 * scale, 460 * scale, scale).unwrap();
+            let mut name = String::from("alice");
+            let mut list_st = ScrollState::default();
+            let mut tbl_scroll = 0i32;
+            let mut tbl_scroll_x = 0i32;
+            let mut cols = [
+                TableCol {
+                    label: "Name",
+                    width: 120.0,
+                    min_width: 40.0,
+                    resizable: true,
+                    sortable: true,
+                },
+                TableCol {
+                    label: "Val",
+                    width: 0.0,
+                    min_width: 40.0,
+                    resizable: false,
+                    sortable: false,
+                },
+            ];
+
+            h.frame(|f| {
+                let th = f.theme;
+                f.topbar("tb", 32, |f| {
+                    f.label("title", "App", 0);
+                    let _ = f.right_button("save", "Save", BtnStyle::Primary);
+                });
+                f.body("body", 26, 10, 8, |f| {
+                    f.panel("pnl", 300, 170, 8, 6, |f| {
+                        f.form_row("fr", "Name", 80, |f| {
+                            let _ = f.text_input("ti", &mut name, 64, Some("Name"), 0);
+                        });
+                        f.wrap_row("tags", 6, |f| {
+                            for i in 0..8 {
+                                let id = crate::kfmt!("c{i}");
+                                let _ = f.chip(id.as_str(), "tag-item", i == 0, false);
+                            }
+                        });
+                        f.image("img", &img, 24, 16, true, 255);
+                    });
+                    f.scroll_section("Items");
+                    f.scroll_list("sl", &mut list_st, 6, 22, 66, |f, idx, item| {
+                        let lbl = crate::kfmt!("Item {idx}");
+                        f.list_item_text(&item, lbl.as_str(), th.text_pri);
+                    });
+                    f.table(
+                        "tbl",
+                        &mut cols,
+                        &mut tbl_scroll,
+                        Some(&mut tbl_scroll_x),
+                        96,
+                        None,
+                        72,
+                        |f, tb| {
+                            for r in 0..4usize {
+                                let _ = f.table_row(tb, r, 22, r == 0, |f, row| {
+                                    f.cell_text(row.cell(0), "Row", th.text_pri);
+                                    f.cell_text(row.cell(1), "OK", th.green);
+                                });
+                            }
+                        },
+                    );
+                });
+                f.statusbar("sb", 26, |f| {
+                    f.label("sb_l", "Ready", th.text_sec);
+                    let _ = f.right_badge("sb_b", "OK", th.green, th.green_bg, th.green_bdr, false);
+                });
+            });
+
+            h.assert_clean();
+            assert_eq!(h.find("tb").unwrap().rect, Rect::new(0, 0, 480 * scale, 32 * scale));
+            let save_r = h.find("save").unwrap().rect;
+            assert!(save_r.x + save_r.w <= 480 * scale - 8 * scale);
+            let pnl_r = h.find("pnl").unwrap().rect;
+            assert_eq!(pnl_r.w, 300 * scale);
+            assert_eq!(pnl_r.h, 170 * scale);
+            let c0 = h.find("c0").unwrap().rect;
+            let c7 = h.find("c7").unwrap().rect;
+            assert!(c7.y > c0.y);
+            assert!(c7.x + c7.w <= pnl_r.x + pnl_r.w);
+            let img_r = h.find("img").unwrap().rect;
+            assert_eq!(img_r.w, 24 * scale);
+            assert_eq!(img_r.h, 16 * scale);
+        }
     }
 }

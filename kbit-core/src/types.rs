@@ -862,6 +862,7 @@ pub enum LayoutDir {
     #[default]
     VBox = 0,
     HBox = 1,
+    Wrap = 2,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -871,6 +872,7 @@ pub struct Layout {
     pub prev_clip: Rect,
     pub cur_x: i32,
     pub cur_y: i32,
+    pub row_h: i32,
     pub gap: i32,
     pub pad: i32,
     pub dir: LayoutDir,
@@ -882,15 +884,76 @@ pub struct Layout {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ScrollState {
     pub scroll_px: i32,
-    pub selected_idx: i32,
-    pub item_count: i32,
+    pub selected_idx: usize,
+    pub item_count: usize,
     pub item_h: i32,
     pub view_h: i32,
-    pub visible_first: i32,
-    pub visible_last: i32,
+    pub visible_first: usize,
+    pub visible_last: usize,
     pub list_rect: Rect,
     pub prev_clip: Rect,
     pub list_node_idx: i32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChipOutcome {
+    pub clicked: bool,
+    pub removed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InputOutcome {
+    pub changed: bool,
+    pub submitted: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TableNavOutcome {
+    pub changed: bool,
+    pub activated: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DndTargetOutcome {
+    pub dropped: bool,
+    pub hovered: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ListItem {
+    pub idx: usize,
+    pub rect: Rect,
+    pub clicked: bool,
+    pub hovered: bool,
+    pub selected: bool,
+    pub(crate) node_idx: i32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TableRow {
+    pub idx: usize,
+    pub rect: Rect,
+    pub clicked: bool,
+    pub hovered: bool,
+    pub selected: bool,
+    pub(crate) ncols: usize,
+    pub(crate) col_x: [i32; TABLE_MAX_COLS],
+    pub(crate) col_w: [i32; TABLE_MAX_COLS],
+    pub(crate) scroll_x: i32,
+    pub(crate) pad_x: i32,
+}
+
+impl TableRow {
+    #[inline]
+    pub fn cell(&self, col: usize) -> Rect {
+        if col >= self.ncols || col >= TABLE_MAX_COLS {
+            return Rect::ZERO;
+        }
+        let w = self.col_w[col].saturating_sub(self.pad_x.saturating_mul(2));
+        let x = ((self.col_x[col] as i64) - (self.scroll_x as i64) + (self.pad_x as i64))
+            .clamp((i32::MIN / 2) as i64, (i32::MAX / 2) as i64) as i32;
+        Rect::new(x, self.rect.y, w.max(0), self.rect.h)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -937,6 +1000,47 @@ pub struct Grid {
     pub row_h: i32,
     pub cur_col: i32,
     pub cur_row: i32,
+}
+
+impl Grid {
+    #[inline]
+    pub fn cell(&mut self, mut colspan: i32) -> Rect {
+        if self.cols <= 0 {
+            return Rect::ZERO;
+        }
+        if colspan < 1 {
+            colspan = 1;
+        }
+        if colspan > self.cols {
+            colspan = self.cols;
+        }
+        if self.cur_col + colspan > self.cols {
+            self.cur_col = 0;
+            self.cur_row += 1;
+        }
+        let uw = ((self.bounds.w as i64) - (self.gap as i64) * ((self.cols - 1) as i64)).max(0);
+        let ec = self.cur_col + colspan;
+        let x0 = (self.bounds.x as i64)
+            + (uw * (self.cur_col as i64)) / (self.cols as i64)
+            + (self.gap as i64) * (self.cur_col as i64);
+        let x1 = (self.bounds.x as i64)
+            + (uw * (ec as i64)) / (self.cols as i64)
+            + (self.gap as i64) * ((ec - 1) as i64);
+        let y =
+            (self.bounds.y as i64) + (self.cur_row as i64) * ((self.row_h as i64) + (self.gap as i64));
+        let cell = Rect::new(
+            x0.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            y.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            (x1 - x0).clamp(0, i32::MAX as i64) as i32,
+            self.row_h,
+        );
+        self.cur_col = ec;
+        if self.cur_col >= self.cols {
+            self.cur_col = 0;
+            self.cur_row += 1;
+        }
+        cell
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
