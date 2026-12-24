@@ -11,7 +11,6 @@ use crate::types::{
 };
 use std::ops::{Deref, DerefMut};
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct InteractResult {
     pub node_idx: Option<usize>,
@@ -21,7 +20,6 @@ pub(crate) struct InteractResult {
     pub activated: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SbLayout {
     pub sb_thick: i32,
@@ -154,7 +152,6 @@ pub struct Ui {
     pub ui_gen: u32,
 
     pub(crate) core_rt: core::CoreRuntime,
-    #[allow(dead_code)]
     pub(crate) text_rt: text::TextRuntime,
     #[allow(dead_code)]
     pub(crate) scroll_rt: scroll::ScrollRuntime,

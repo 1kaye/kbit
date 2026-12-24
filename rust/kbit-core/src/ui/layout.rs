@@ -9,7 +9,7 @@ use crate::ui::core::fmt_id_trunc_suffix;
 
 impl<'ui, 'fb> UiFrame<'ui, 'fb> {
     pub fn vbox_begin(&mut self, id: &str, w: i32, h: i32, pad: i32, gap: i32) {
-        self.push_box(id, w, h, pad, gap, LayoutDir::VBox, false, 0, false, 0);
+        self.push_box(id, (w, h), (pad, gap), LayoutDir::VBox, None, None);
     }
 
     pub fn vbox_end(&mut self) {
@@ -17,7 +17,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
     }
 
     pub fn hbox_begin(&mut self, id: &str, w: i32, h: i32, pad: i32, gap: i32) {
-        self.push_box(id, w, h, pad, gap, LayoutDir::HBox, false, 0, false, 0);
+        self.push_box(id, (w, h), (pad, gap), LayoutDir::HBox, None, None);
     }
 
     pub fn hbox_end(&mut self) {
@@ -27,7 +27,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
     pub fn topbar_begin(&mut self, id: &str, h_log: i32) {
         let h = self.sc_px(if h_log > 0 { h_log } else { 32 });
         let bar_bg = self.ui.theme.bar_bg;
-        self.push_box(id, 0, h, 8, 8, LayoutDir::HBox, true, bar_bg, false, 0);
+        self.push_box(id, (0, h), (8, 8), LayoutDir::HBox, Some(bar_bg), None);
         if self.ui.stack_overflow_depth > 0 {
             return;
         }
@@ -89,18 +89,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             - (lay.cur_y as i64)
             - (res as i64))
             .clamp(1, (i32::MAX / 2) as i64) as i32;
-        self.push_box(
-            id,
-            0,
-            ah,
-            pad_log,
-            gap_log,
-            LayoutDir::VBox,
-            false,
-            0,
-            false,
-            0,
-        );
+        self.push_box(id, (0, ah), (pad_log, gap_log), LayoutDir::VBox, None, None);
     }
 
     pub fn body_end(&mut self) {
@@ -109,7 +98,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
 
     pub fn row_begin(&mut self, id: &str, h_log: i32, gap_log: i32) {
         let h = self.sc_px(if h_log > 0 { h_log } else { 28 });
-        self.push_box(id, 0, h, 0, gap_log, LayoutDir::HBox, false, 0, false, 0);
+        self.push_box(id, (0, h), (0, gap_log), LayoutDir::HBox, None, None);
     }
 
     pub fn row_end(&mut self) {
@@ -124,22 +113,27 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         } else {
             self.ui.theme.hairline
         };
-        self.push_box(id, w, h, pad, gap, LayoutDir::VBox, true, bg_c, true, bdr_c);
+        self.push_box(
+            id,
+            (w, h),
+            (pad, gap),
+            LayoutDir::VBox,
+            Some(bg_c),
+            Some(bdr_c),
+        );
     }
 
     pub fn panel_end(&mut self) {
         self.pop_layout();
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn split_begin_impl(
         &mut self,
         id: &str,
         vertical: bool,
-        ratio_ptr: Option<&mut f32>,
-        init_ratio: f32,
-        mut min_f: f32,
-        mut max_f: f32,
+        ratio: &mut f32,
+        is_drag: bool,
+        (mut min_f, mut max_f): (f32, f32),
         gap: i32,
     ) -> bool {
         if self.ui.stack.len() >= UI_MAX_STACK {
@@ -156,8 +150,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             max_f = min_f;
         }
 
-        let is_drag = ratio_ptr.is_some();
-        let old_r = ratio_ptr.as_deref().copied().unwrap_or(init_ratio);
+        let old_r = *ratio;
         let mut cur_r = if old_r.is_finite() { old_r } else { 0.5 };
         cur_r = cur_r.clamp(min_f, max_f);
 
@@ -174,7 +167,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let mut dragging = false;
         let mut hid = IdStr::new();
 
-        if let Some(ratio_ref) = ratio_ptr {
+        if is_drag {
             let cid = nidx_opt.map(|i| self.ui.nodes[i].id);
             hid = fmt_id_trunc_suffix(cid.as_deref().unwrap_or(id), 57, "_split");
             let hh = self.sc_px(3).max(g / 2);
@@ -231,7 +224,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                     Cursor::ColResize
                 };
             }
-            *ratio_ref = cur_r;
+            *ratio = cur_r;
             changed = (cur_r - old_r).abs() > 1e-6;
         }
 
@@ -301,8 +294,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         changed
     }
 
-    pub fn split_begin(&mut self, id: &str, vertical: bool, ratio: f32, gap: i32) {
-        let _ = self.split_begin_impl(id, vertical, None, ratio, 0.05, 0.95, gap);
+    pub fn split_begin(&mut self, id: &str, vertical: bool, mut ratio: f32, gap: i32) {
+        let _ = self.split_begin_impl(id, vertical, &mut ratio, false, (0.05, 0.95), gap);
     }
 
     pub fn split_begin_drag(
@@ -314,8 +307,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         max_frac: f32,
         gap: i32,
     ) -> bool {
-        let init = *ratio;
-        self.split_begin_impl(id, vertical, Some(ratio), init, min_frac, max_frac, gap)
+        self.split_begin_impl(id, vertical, ratio, true, (min_frac, max_frac), gap)
     }
 
     pub fn split_next(&mut self) {
@@ -691,19 +683,14 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         (r, ctrl)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn push_box(
+    fn push_box(
         &mut self,
         id: &str,
-        w: i32,
-        h: i32,
-        pad_log: i32,
-        gap_log: i32,
+        (w, h): (i32, i32),
+        (pad_log, gap_log): (i32, i32),
         dir: LayoutDir,
-        draw_bg: bool,
-        bg: u32,
-        draw_bdr: bool,
-        bdr: u32,
+        bg: Option<u32>,
+        bdr: Option<u32>,
     ) {
         if self.ui.stack.len() >= UI_MAX_STACK {
             self.ui.stack_overflow_depth += 1;
@@ -711,13 +698,13 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         }
         let r = self.alloc_rect(w, h);
         let sc = self.scale();
-        if draw_bg || draw_bdr {
+        if bg.is_some() || bdr.is_some() {
             self.with_canvas(|c| {
-                if draw_bg {
-                    draw::rect(c, r, bg);
+                if let Some(bg_c) = bg {
+                    draw::rect(c, r, bg_c);
                 }
-                if draw_bdr {
-                    draw::rect_outline(c, r, bdr, sc);
+                if let Some(bdr_c) = bdr {
+                    draw::rect_outline(c, r, bdr_c, sc);
                 }
             });
         }
@@ -727,11 +714,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let pad = self.sc_px(pad_log);
         let gap = self.sc_px(gap_log);
         let _ = self.push_layout(r, pad, gap, dir, nidx);
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn pop_box(&mut self) {
-        self.pop_layout();
     }
 }
 
