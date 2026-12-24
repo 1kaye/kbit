@@ -6,9 +6,6 @@ use crate::types::{
 };
 use crate::ui::{SbLayout, UiFrame};
 
-#[derive(Default)]
-pub(crate) struct ScrollRuntime {}
-
 #[inline(always)]
 fn clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
     if v < lo {

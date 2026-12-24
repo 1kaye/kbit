@@ -431,7 +431,6 @@ impl Ui {
             ui_gen: gen_id,
             core_rt: CoreRuntime::new(),
             text_rt: super::text::TextRuntime::default(),
-            scroll_rt: super::scroll::ScrollRuntime::default(),
             overlay_rt: super::overlay::OverlayRuntime::default(),
         }
     }

@@ -153,8 +153,6 @@ pub struct Ui {
 
     pub(crate) core_rt: core::CoreRuntime,
     pub(crate) text_rt: text::TextRuntime,
-    #[allow(dead_code)]
-    pub(crate) scroll_rt: scroll::ScrollRuntime,
     pub(crate) overlay_rt: overlay::OverlayRuntime,
 }
 
