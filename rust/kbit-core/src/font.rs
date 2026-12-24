@@ -521,49 +521,32 @@ fn count_arbitrary_chars(bytes: &[u8], limit: usize) -> usize {
 
 #[inline]
 fn find_newline(bytes: &[u8]) -> Option<usize> {
-    const NL_MASK: u64 = 0x0A0A_0A0A_0A0A_0A0A;
-    const LO: u64 = 0x0101_0101_0101_0101;
-    const HI: u64 = 0x8080_8080_8080_8080;
-    let len = bytes.len();
-    let mut pos = 0usize;
-    while pos + 32 <= len {
-        let c = &bytes[pos..pos + 32];
-        let v0 = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) ^ NL_MASK;
-        let v1 = u64::from_le_bytes([c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]]) ^ NL_MASK;
-        let v2 = u64::from_le_bytes([c[16], c[17], c[18], c[19], c[20], c[21], c[22], c[23]]) ^ NL_MASK;
-        let v3 = u64::from_le_bytes([c[24], c[25], c[26], c[27], c[28], c[29], c[30], c[31]]) ^ NL_MASK;
-        let h0 = v0.wrapping_sub(LO) & !v0 & HI;
-        let h1 = v1.wrapping_sub(LO) & !v1 & HI;
-        let h2 = v2.wrapping_sub(LO) & !v2 & HI;
-        let h3 = v3.wrapping_sub(LO) & !v3 & HI;
-        if (h0 | h1 | h2 | h3) != 0 {
-            if h0 != 0 {
-                return Some(pos + (h0.trailing_zeros() as usize >> 3));
-            }
-            if h1 != 0 {
-                return Some(pos + 8 + (h1.trailing_zeros() as usize >> 3));
-            }
-            if h2 != 0 {
-                return Some(pos + 16 + (h2.trailing_zeros() as usize >> 3));
-            }
-            return Some(pos + 24 + (h3.trailing_zeros() as usize >> 3));
+    let (chunks32, rem32) = bytes.as_chunks::<32>();
+    for (ci, c) in chunks32.iter().enumerate() {
+        let mut hit = 0u32;
+        for i in 0..32 {
+            hit |= u32::from(c[i] == b'\n') << i;
         }
-        pos += 32;
-    }
-    while pos + 8 <= len {
-        let c = &bytes[pos..pos + 8];
-        let v = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) ^ NL_MASK;
-        let hit = v.wrapping_sub(LO) & !v & HI;
         if hit != 0 {
-            return Some(pos + (hit.trailing_zeros() as usize >> 3));
+            return Some(ci * 32 + hit.trailing_zeros() as usize);
         }
-        pos += 8;
     }
-    while pos < len {
-        if bytes[pos] == b'\n' {
-            return Some(pos);
+    let base32 = chunks32.len() * 32;
+    let (chunks16, rem16) = rem32.as_chunks::<16>();
+    for (ci, c) in chunks16.iter().enumerate() {
+        let mut hit = 0u16;
+        for i in 0..16 {
+            hit |= u16::from(c[i] == b'\n') << i;
         }
-        pos += 1;
+        if hit != 0 {
+            return Some(base32 + ci * 16 + hit.trailing_zeros() as usize);
+        }
+    }
+    let base16 = base32 + chunks16.len() * 16;
+    for (j, &b) in rem16.iter().enumerate() {
+        if b == b'\n' {
+            return Some(base16 + j);
+        }
     }
     None
 }
