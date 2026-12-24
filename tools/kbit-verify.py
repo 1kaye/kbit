@@ -242,7 +242,7 @@ def resolve_binary(project_dir: Path, binary_path: str) -> Path:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(prog="kbit-rs-verify", description="Single-command verification gate for kbit Rust apps")
+    ap = argparse.ArgumentParser(prog="kbit-verify", description="Single-command verification gate for kbit apps")
     ap.add_argument("project_dir")
     ap.add_argument("binary_path")
     ap.add_argument("--tabs", action="store_true", help="Click through all tabs during live check")
@@ -251,7 +251,7 @@ def main() -> int:
     args = ap.parse_args()
 
     project_dir = Path(args.project_dir).resolve()
-    info_py = Path(__file__).resolve().parent / "kbit-rs-info.py"
+    info_py = Path(__file__).resolve().parent / "kbit-info.py"
 
     run_step("[1/7] Static hygiene (--doctor)", [sys.executable, str(info_py), "--doctor", str(project_dir)], project_dir)
     run_step("[2/7] cargo clippy --all-targets -- -D warnings", ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"], project_dir)

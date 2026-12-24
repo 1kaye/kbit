@@ -6,17 +6,15 @@ import sys
 from pathlib import Path
 
 
-def resolve_rust_root(override: str | None) -> Path:
+def resolve_kbit_root(override: str | None) -> Path:
     if override:
         p = Path(override).resolve()
         if (p / "kbit" / "Cargo.toml").is_file():
             return p
-        if (p / "rust" / "kbit" / "Cargo.toml").is_file():
-            return p / "rust"
-        sys.exit(f"ERROR: invalid --kbit-rust path (missing kbit/Cargo.toml): {p}")
+        sys.exit(f"ERROR: invalid --kbit-dir path (missing kbit/Cargo.toml): {p}")
     p = Path(__file__).resolve().parents[1]
     if not (p / "kbit" / "Cargo.toml").is_file():
-        sys.exit(f"ERROR: cannot locate rust/kbit under {p}")
+        sys.exit(f"ERROR: cannot locate kbit/Cargo.toml under {p}")
     return p
 
 
@@ -48,10 +46,10 @@ def write(path: Path, content: str) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(prog="kbit-rs-new", description="Scaffold a zero-dep Rust kbit Wayland app")
+    ap = argparse.ArgumentParser(prog="kbit-new", description="Scaffold a zero-dep Rust kbit Wayland app")
     ap.add_argument("app_name")
     ap.add_argument("dest_dir")
-    ap.add_argument("--kbit-rust", help="Path to kbit rust/ directory")
+    ap.add_argument("--kbit-dir", help="Path to kbit repository root")
     args = ap.parse_args()
 
     app = args.app_name
@@ -59,15 +57,15 @@ def main() -> int:
         sys.exit("ERROR: app_name must match [a-z][a-z0-9_-]*")
     lib_ident = app.replace("-", "_")
 
-    rust_root = resolve_rust_root(args.kbit_rust)
+    kbit_root = resolve_kbit_root(args.kbit_dir)
     dest = Path(args.dest_dir).resolve()
     check_dest(dest)
     dest.mkdir(parents=True, exist_ok=True)
 
-    kbit_path = dep_path(dest, rust_root / "kbit")
-    core_path = dep_path(dest, rust_root / "kbit-core")
-    tools_dir = rust_root / "tools"
-    agents_ref = rust_root / "AGENTS.md"
+    kbit_path = dep_path(dest, kbit_root / "kbit")
+    core_path = dep_path(dest, kbit_root / "kbit-core")
+    tools_dir = kbit_root / "tools"
+    agents_ref = kbit_root / "AGENTS.md"
 
     write(
         dest / ".gitignore",
@@ -630,8 +628,8 @@ fn steady_state_frames_zero_alloc() {{
 Zero-dependency Rust Wayland app built on `kbit`.
 
 - Framework contract: `{agents_ref}`
-- API lookup: `{tools_dir}/kbit-rs-info.py --api [filter]`
-- Verify gate: `{tools_dir}/kbit-rs-verify.py . ./target/release/{app} --tabs`
+- API lookup: `{tools_dir}/kbit-info.py --api [filter]`
+- Verify gate: `{tools_dir}/kbit-verify.py . ./target/release/{app} --tabs`
 - Keep `#![forbid(unsafe_code)]`, zero crates.io deps, zero heap allocs in `draw_app`.
 - Put pure UI in `src/lib.rs`, Wayland wiring in `src/main.rs`.
 """,
@@ -668,8 +666,8 @@ StartupWMClass={app}
 """,
     )
 
-    print(f"Scaffolded kbit Rust app '{app}' at {dest}")
-    print(f"Next: {tools_dir}/kbit-rs-verify.py {dest} {dest}/target/release/{app} --tabs")
+    print(f"Scaffolded kbit app '{app}' at {dest}")
+    print(f"Next: {tools_dir}/kbit-verify.py {dest} {dest}/target/release/{app} --tabs")
     return 0
 
 

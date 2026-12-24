@@ -28,13 +28,11 @@ API_MODULES = [
 ]
 
 
-def resolve_rust_root(override: str | None = None) -> Path:
+def resolve_kbit_root(override: str | None = None) -> Path:
     if override:
         p = Path(override).resolve()
         if (p / "kbit-core").is_dir():
             return p
-        if (p / "rust" / "kbit-core").is_dir():
-            return p / "rust"
         return p
     return Path(__file__).resolve().parents[1]
 
@@ -132,10 +130,10 @@ def inspect_deps(data: dict) -> tuple[int, list[str]]:
     return len(deps), sorted(external)
 
 
-def build_manifest(rust_root: Path) -> dict:
-    lib_rs = (rust_root / "kbit-core" / "src" / "lib.rs").read_text(encoding="utf-8")
-    types_rs = (rust_root / "kbit-core" / "src" / "types.rs").read_text(encoding="utf-8")
-    cargo_toml = rust_root / "Cargo.toml"
+def build_manifest(kbit_root: Path) -> dict:
+    lib_rs = (kbit_root / "kbit-core" / "src" / "lib.rs").read_text(encoding="utf-8")
+    types_rs = (kbit_root / "kbit-core" / "src" / "types.rs").read_text(encoding="utf-8")
+    cargo_toml = kbit_root / "Cargo.toml"
 
     limits = {}
     for key in (
@@ -162,10 +160,10 @@ def build_manifest(rust_root: Path) -> dict:
             "patch": parse_const_int(lib_rs, "VERSION_PATCH"),
         },
         "crates": {
-            "root": str(rust_root),
-            "kbit_core": str(rust_root / "kbit-core"),
-            "kbit": str(rust_root / "kbit"),
-            "kbit_bench": str(rust_root / "kbit-bench"),
+            "root": str(kbit_root),
+            "kbit_core": str(kbit_root / "kbit-core"),
+            "kbit": str(kbit_root / "kbit"),
+            "kbit_bench": str(kbit_root / "kbit-bench"),
         },
         "limits": limits,
         "widget_kind_names": parse_str_array(types_rs, "WIDGET_KIND_NAMES"),
@@ -248,7 +246,7 @@ def extract_signatures(path: Path) -> list[tuple[str, str]]:
     return out
 
 
-def cmd_detect(rust_root: Path, target: str) -> int:
+def cmd_detect(kbit_root: Path, target: str) -> int:
     d = Path(target).resolve()
     if not d.is_dir():
         print("detected=false")
@@ -285,7 +283,7 @@ def cmd_detect(rust_root: Path, target: str) -> int:
             edition = load_toml(mc).get("package", {}).get("edition", "")
     deps_count, ext_deps = inspect_deps(data)
     rel = get_release_profile(cargo)
-    lib_rs = (rust_root / "kbit-core" / "src" / "lib.rs").read_text(encoding="utf-8")
+    lib_rs = (kbit_root / "kbit-core" / "src" / "lib.rs").read_text(encoding="utf-8")
     ver = parse_const_str(lib_rs, "VERSION_STR")
 
     print("detected=true")
@@ -302,16 +300,16 @@ def cmd_detect(rust_root: Path, target: str) -> int:
     return 0
 
 
-def cmd_json(rust_root: Path) -> int:
-    print(json.dumps(build_manifest(rust_root), indent=2))
+def cmd_json(kbit_root: Path) -> int:
+    print(json.dumps(build_manifest(kbit_root), indent=2))
     return 0
 
 
-def cmd_api(rust_root: Path, filt: str | None) -> int:
+def cmd_api(kbit_root: Path, filt: str | None) -> int:
     needle = filt.lower() if filt else ""
     total = 0
     for label, rel, scope_allow in API_MODULES:
-        p = rust_root / rel
+        p = kbit_root / rel
         if not p.is_file():
             continue
         lines: list[str] = []
@@ -333,8 +331,8 @@ def cmd_api(rust_root: Path, filt: str | None) -> int:
     return 0
 
 
-def cmd_invariants(rust_root: Path) -> int:
-    inv = rust_root.parent / "INVARIANTS.md"
+def cmd_invariants(kbit_root: Path) -> int:
+    inv = kbit_root / "INVARIANTS.md"
     if not inv.is_file():
         print(f"ERROR: INVARIANTS.md not found at {inv}", file=sys.stderr)
         return 1
@@ -367,7 +365,15 @@ def cmd_doctor(target: str) -> int:
         return 1
 
     data = load_toml(cargo)
+    is_fw = (d / "kbit-core" / "src" / "lib.rs").is_file() and (d / "kbit" / "src" / "wl.rs").is_file()
     _, ext_deps = inspect_deps(data)
+    if is_fw:
+        for member in data.get("workspace", {}).get("members", []):
+            mc = d / member / "Cargo.toml"
+            if mc.is_file():
+                _, mext = inspect_deps(load_toml(mc))
+                ext_deps.extend(mext)
+        ext_deps = sorted(set(ext_deps))
     if ext_deps:
         fails.append(f"non-path crates.io deps found: {', '.join(ext_deps)}")
     else:
@@ -388,9 +394,12 @@ def cmd_doctor(target: str) -> int:
         print("PASS: release profile optimal (opt-level=3, lto=fat, codegen-units=1, panic=abort, strip=symbols)")
 
     roots = []
-    for cand in (d / "src" / "lib.rs", d / "src" / "main.rs"):
-        if cand.is_file():
-            roots.append(cand)
+    if is_fw:
+        roots.append(d / "kbit-core" / "src" / "lib.rs")
+    else:
+        for cand in (d / "src" / "lib.rs", d / "src" / "main.rs"):
+            if cand.is_file():
+                roots.append(cand)
     if not roots:
         fails.append("no src/lib.rs or src/main.rs found")
     else:
@@ -401,20 +410,25 @@ def cmd_doctor(target: str) -> int:
             else:
                 print(f"PASS: #![forbid(unsafe_code)] in {r.relative_to(d)}")
 
-    src_dir = d / "src"
-    if src_dir.is_dir():
+    src_dirs = (
+        [d / m / "src" for m in data.get("workspace", {}).get("members", []) if (d / m / "src").is_dir()]
+        if is_fw
+        else ([d / "src"] if (d / "src").is_dir() else [])
+    )
+    if src_dirs:
         bad_hits: list[str] = []
-        for rs in sorted(src_dir.rglob("*.rs")):
-            clean = strip_rust_comments(rs.read_text(encoding="utf-8"))
-            for tok in FORBIDDEN_THREAD_CRATES:
-                if re.search(rf"\b{re.escape(tok)}\b", clean):
-                    bad_hits.append(f"{rs.relative_to(d)}:{tok}")
+        for sdir in src_dirs:
+            for rs in sorted(sdir.rglob("*.rs")):
+                clean = strip_rust_comments(rs.read_text(encoding="utf-8"))
+                for tok in FORBIDDEN_THREAD_CRATES:
+                    if re.search(rf"\b{re.escape(tok)}\b", clean):
+                        bad_hits.append(f"{rs.relative_to(d)}:{tok}")
         if bad_hits:
             fails.append("forbidden threading/async usage: " + ", ".join(bad_hits))
         else:
             print("PASS: no std::thread/tokio/rayon/async_std in src/")
 
-    if (d / "AGENTS.md").is_file() or (d / "AGENT.md").is_file():
+    if (d / "AGENTS.md").is_file():
         print("PASS: AGENTS.md present")
     else:
         fails.append("missing AGENTS.md")
@@ -430,29 +444,29 @@ def cmd_doctor(target: str) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(prog="kbit-rs-info", description="Live manifest, API extractor, and hygiene doctor for kbit Rust")
-    ap.add_argument("--kbit-rust", help="Path to kbit rust/ directory")
+    ap = argparse.ArgumentParser(prog="kbit-info", description="Live manifest, API extractor, and hygiene doctor for kbit")
+    ap.add_argument("--kbit-dir", help="Path to kbit repository root")
     ap.add_argument("--version", "-V", action="store_true", help="Print kbit-core VERSION_STR")
-    ap.add_argument("--detect", metavar="DIR", help="Detect kbit Rust usage in DIR")
+    ap.add_argument("--detect", metavar="DIR", help="Detect kbit usage in DIR")
     ap.add_argument("--json", action="store_true", help="Print live JSON manifest")
     ap.add_argument("--api", nargs="?", const="", metavar="FILTER", help="Extract compact API signatures")
     ap.add_argument("--invariants", action="store_true", help="Print INVARIANTS.md path and headings")
-    ap.add_argument("--doctor", metavar="DIR", help="Audit DIR for Rust kbit hygiene")
+    ap.add_argument("--doctor", metavar="DIR", help="Audit DIR for kbit hygiene")
     args = ap.parse_args()
 
-    rust_root = resolve_rust_root(args.kbit_rust)
+    kbit_root = resolve_kbit_root(args.kbit_dir)
     if args.version:
-        lib_rs = (rust_root / "kbit-core" / "src" / "lib.rs").read_text(encoding="utf-8")
+        lib_rs = (kbit_root / "kbit-core" / "src" / "lib.rs").read_text(encoding="utf-8")
         print(parse_const_str(lib_rs, "VERSION_STR"))
         return 0
     if args.detect is not None:
-        return cmd_detect(rust_root, args.detect)
+        return cmd_detect(kbit_root, args.detect)
     if args.json:
-        return cmd_json(rust_root)
+        return cmd_json(kbit_root)
     if args.api is not None:
-        return cmd_api(rust_root, args.api or None)
+        return cmd_api(kbit_root, args.api or None)
     if args.invariants:
-        return cmd_invariants(rust_root)
+        return cmd_invariants(kbit_root)
     if args.doctor is not None:
         return cmd_doctor(args.doctor)
     ap.print_help()

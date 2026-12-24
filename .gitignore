@@ -1,9 +1,6 @@
-build/
-libkbit.a
-kbit.pc
-examples/counter
-examples/demo
-*.o
-*.a
+/target/
+/examples/*/target/
 *.png
-rust/target/
+*.swp
+*.swo
+*~

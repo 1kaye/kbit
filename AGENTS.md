@@ -1,16 +1,16 @@
-# kbit Rust Agent Contract
+# kbit Agent Contract
 
 Zero-dependency, single-threaded (`Threads=1`), pure-software native Wayland UI toolkit.
 
-## DX Tools (`rust/tools/`)
+## DX Tools (`tools/`)
 
-- `./rust/tools/kbit-rs-info.py --json` — live manifest (version, limits, 34 widgets, enums, release profile)
-- `./rust/tools/kbit-rs-info.py --api [filter]` — compact signature extractor (e.g. `--api slider`, `--api table`)
-- `./rust/tools/kbit-rs-info.py --detect <dir>` — check crate usage, edition, deps, release flags
-- `./rust/tools/kbit-rs-info.py --doctor <dir>` — static hygiene audit
-- `./rust/tools/kbit-rs-info.py --invariants` — path and headings of `../INVARIANTS.md`
-- `./rust/tools/kbit-rs-new.py <app> <dest>` — scaffold clean zero-dep, zero-alloc app + tests + assets
-- `./rust/tools/kbit-rs-verify.py <dir> <bin> [--tabs] [--idle-ms 500] [--skip-live]` — full verify gate
+- `./tools/kbit-info.py --json` — live manifest (version, limits, 34 widgets, enums, release profile)
+- `./tools/kbit-info.py --api [filter]` — compact signature extractor (e.g. `--api slider`, `--api table`)
+- `./tools/kbit-info.py --detect <dir>` — check crate usage, edition, deps, release flags
+- `./tools/kbit-info.py --doctor <dir>` — static hygiene audit
+- `./tools/kbit-info.py --invariants` — path and headings of `INVARIANTS.md`
+- `./tools/kbit-new.py <app> <dest>` — scaffold clean zero-dep, zero-alloc app + tests + assets
+- `./tools/kbit-verify.py <dir> <bin> [--tabs] [--idle-ms 500] [--skip-live]` — full verify gate
 
 ## 5 Critical Rules
 
@@ -26,4 +26,4 @@ Zero-dependency, single-threaded (`Threads=1`), pure-software native Wayland UI 
 - `kbit`: `wl` (`WlWindow`), `loop_ev` (`EventLoop`), `ipc`, `proc_sys`, `picker`.
 - No `std::thread`, `tokio`, `rayon`, or `async_std` — stay `Threads=1` with `idle=0`.
 - Keep pure UI in `src/lib.rs` (zero Wayland imports), thin wiring in `src/main.rs`.
-- Formal safety invariants: `../INVARIANTS.md`.
+- Formal safety invariants: `INVARIANTS.md`.
