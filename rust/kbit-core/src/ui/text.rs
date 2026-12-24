@@ -4,7 +4,7 @@ use crate::types::{
     BTN_MIDDLE, Canvas, Cursor, FONT_H, FONT_W, FontBackend, IdStr, KEY_BACKSPACE,
     KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_LEFT, KEY_PAGE_DOWN, KEY_PAGE_UP,
     KEY_RIGHT, KEY_UP, LayoutDir, MOD_ALT, MOD_CTRL, MOD_SHIFT, Rect, TextAreaOpts, TextInputOpts,
-    TextStyle, WidgetKind, fnv1a, is_enter_key,
+    TextStyle, UI_ID_MAX, WidgetKind, fnv1a, is_enter_key,
 };
 use crate::ui::scroll::{make_suffixed_id, sb_rects};
 use crate::ui::{SbLayout, Ui, UiFrame};
@@ -684,24 +684,67 @@ fn sel_clear_if_owner(ui: &mut Ui, nid: &str) {
     }
 }
 
+#[inline(never)]
 fn hash_bytes64(bytes: &[u8]) -> u64 {
     let len = bytes.len();
-    let mut h0 = 0x9E37_79B9_7F4A_7C15u64 ^ (len as u64);
-    let mut h1 = 0xBF58_476D_1CE4_E5B9u64;
-    let mut h2 = 0x94D0_49BB_1331_11EBu64;
-    let mut h3 = 0xD6E8_FEB8_6659_FD93u64;
     let (chunks32, tail32) = bytes.as_chunks::<32>();
-    for c in chunks32 {
-        let w0 = u64::from_ne_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
-        let w1 = u64::from_ne_bytes([c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]]);
-        let w2 = u64::from_ne_bytes([c[16], c[17], c[18], c[19], c[20], c[21], c[22], c[23]]);
-        let w3 = u64::from_ne_bytes([c[24], c[25], c[26], c[27], c[28], c[29], c[30], c[31]]);
-        h0 = (h0 ^ w0).wrapping_mul(0x9E37_79B1_85EB_CA87);
-        h1 = h1.wrapping_add(w1).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-        h2 = (h2 ^ w2).rotate_left(7).wrapping_mul(0x1656_67B1_9E37_79F9);
-        h3 = h3.wrapping_add(w3).rotate_right(11).wrapping_mul(0x85EB_CA77_C2B2_AE63);
-    }
-    let mut h = h0 ^ (h1 << 1) ^ (h2 >> 1) ^ (h3 << 3);
+    #[cfg(target_feature = "avx2")]
+    let mut h = {
+        const K0: u64 = 0x9E37_79B1;
+        const K1: u64 = 0x85EB_CA77;
+        let mut acc: [u64; 4] = [
+            0x9E37_79B9_7F4A_7C15u64 ^ (len as u64),
+            0xBF58_476D_1CE4_E5B9u64,
+            0x94D0_49BB_1331_11EBu64,
+            0xD6E8_FEB8_6659_FD93u64,
+        ];
+        let mut mix: [u64; 4] = [0; 4];
+        for c in chunks32 {
+            let mut w = [0u64; 4];
+            for i in 0..4 {
+                let b = i * 8;
+                w[i] = u64::from_le_bytes([
+                    c[b],
+                    c[b + 1],
+                    c[b + 2],
+                    c[b + 3],
+                    c[b + 4],
+                    c[b + 5],
+                    c[b + 6],
+                    c[b + 7],
+                ]);
+            }
+            for i in 0..4 {
+                let lo = (w[i] ^ K0) & 0xFFFF_FFFF;
+                let hi = (w[i] >> 32) ^ K1;
+                let p = lo.wrapping_mul(hi).wrapping_add(w[i]);
+                acc[i] = acc[i].wrapping_add(p);
+                mix[i] = mix[i].wrapping_add(acc[i]);
+            }
+        }
+        (acc[0] ^ mix[2].rotate_left(13))
+            .wrapping_add((acc[1] ^ mix[3].rotate_left(29)).rotate_left(7))
+            .wrapping_add((acc[2] ^ mix[0].rotate_left(19)).rotate_left(17))
+            .wrapping_add((acc[3] ^ mix[1].rotate_left(37)).rotate_left(31))
+    };
+    #[cfg(not(target_feature = "avx2"))]
+    let mut h = {
+        let mut h0 = 0x9E37_79B9_7F4A_7C15u64 ^ (len as u64);
+        let mut h1 = 0xBF58_476D_1CE4_E5B9u64;
+        let mut h2 = 0x94D0_49BB_1331_11EBu64;
+        let mut h3 = 0xD6E8_FEB8_6659_FD93u64;
+        for c in chunks32 {
+            let w0 = u64::from_ne_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            let w1 = u64::from_ne_bytes([c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]]);
+            let w2 = u64::from_ne_bytes([c[16], c[17], c[18], c[19], c[20], c[21], c[22], c[23]]);
+            let w3 = u64::from_ne_bytes([c[24], c[25], c[26], c[27], c[28], c[29], c[30], c[31]]);
+            h0 = (h0 ^ w0).wrapping_mul(0x9E37_79B1_85EB_CA87);
+            h1 = (h1 ^ w1).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+            h2 = (h2 ^ w2).wrapping_mul(0x1656_67B1_9E37_79F9);
+            h3 = (h3 ^ w3).wrapping_mul(0x85EB_CA77_C2B2_AE63);
+        }
+        h0 ^ (h1 << 1) ^ (h2 >> 1) ^ (h3 << 3)
+    };
     let (chunks8, tail8) = tail32.as_chunks::<8>();
     for c in chunks8 {
         let w = u64::from_ne_bytes(*c);
@@ -1245,7 +1288,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn text_sync_focus(
         &mut self,
         nid: &str,
@@ -1257,7 +1299,11 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let len = s.len();
         let was_f = self.ui.is_focused(nid);
         let mut foc = was_f;
-        let mut slot = self.ui.text_rt.slot_lookup(nid, false);
+        let mut slot = if was_f || allow_sx {
+            self.ui.text_rt.slot_lookup(nid, false)
+        } else {
+            None
+        };
 
         if was_f
             && !nid.is_empty()
@@ -2443,11 +2489,16 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let r = self.alloc_rect(0, h_px);
         let idx = self.add_node(id, "", WidgetKind::TextView, r, true);
         let nid = idx.map_or(IdStr::new(), |i| self.ui.nodes[i].id);
+        let nid_str = if idx.is_some() && !id.is_empty() && id.len() <= UI_ID_MAX {
+            id
+        } else {
+            nid.as_str()
+        };
 
         let px = self.sc_px(8);
         let py = self.sc_px(6);
         let m = self.ml_compute_layout(
-            fnv1a(nid.as_bytes()),
+            fnv1a(nid_str.as_bytes()),
             text,
             hash_bytes64(text.as_bytes()),
             r,
@@ -2461,7 +2512,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
 
         let mut sp64 = clamp_i64(*scroll_px as i64, 0, m.max_scroll);
         let (sb_id, _, sb_h, sb_d) = self.text_sb_drive(
-            nid.as_str(),
+            nid_str,
             "#sb",
             m.sbl.vtrack,
             false,
@@ -2477,102 +2528,110 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         *scroll_px = i64_to_int_pos(clamp_i64(sp64, 0, m.max_scroll));
 
         let hov = self.hit_visible_layer(r, layer);
-        let was_f = self.ui.is_focused(nid.as_str());
+        let was_f = self.ui.is_focused(nid_str);
         let mut foc = was_f;
         let mut chg = false;
         let mut slot = None;
 
-        let mut tbuf = TextBuf::ReadOnly(text);
-        let pparams = PtrParams {
-            hit_r: m.sbl.view,
-            text_r: m.text_rect,
-            layer,
-            v_step: lh,
-            h_step: 0,
-            max_sy: m.max_scroll as i32,
-            max_sx: 0,
-            was_f,
-            ml: true,
-            edit: false,
-            pw: false,
-            sel_all_f: false,
-            blocked: sb_h || sb_d,
-            has_v: m.has_sb,
-            has_h: false,
-            h_prop: false,
-            track_slot: false,
-            xy: XyMapper::MultiLine {
-                ce_idx: m.ce_idx,
-                iw: m.inner_w,
-                sc,
-                lh,
-                wrap: true,
-                tail: false,
-            },
-        };
-        let _ = self.text_pointer_interact(
-            nid.as_str(),
-            &mut tbuf,
-            &pparams,
-            &mut foc,
-            &mut slot,
-            Some(scroll_px),
-            None,
-            None,
-            Some(&mut chg),
-        );
-        let kparams = KeyParams {
-            ce_idx: Some(m.ce_idx),
-            inner_w: m.inner_w,
-            view_h: m.view_h,
-            line_h: lh,
-            max_sy: m.max_scroll as i32,
-            ml: true,
-            edit_keys: false,
-            ro: true,
-            pw: false,
-            scroll_only: true,
-            wrap: true,
-        };
-        self.text_handle_key_edit(
-            nid.as_str(),
-            &mut tbuf,
-            &kparams,
-            &mut foc,
-            None,
-            Some(scroll_px),
-            None,
-            None,
-            Some(&mut chg),
-            None,
-        );
+        if self.ui.mouse_in || self.ui.text_dragging || (foc && self.ui.has_key) {
+            let mut tbuf = TextBuf::ReadOnly(text);
+            if self.ui.mouse_in || self.ui.text_dragging {
+                let pparams = PtrParams {
+                    hit_r: m.sbl.view,
+                    text_r: m.text_rect,
+                    layer,
+                    v_step: lh,
+                    h_step: 0,
+                    max_sy: m.max_scroll as i32,
+                    max_sx: 0,
+                    was_f,
+                    ml: true,
+                    edit: false,
+                    pw: false,
+                    sel_all_f: false,
+                    blocked: sb_h || sb_d,
+                    has_v: m.has_sb,
+                    has_h: false,
+                    h_prop: false,
+                    track_slot: false,
+                    xy: XyMapper::MultiLine {
+                        ce_idx: m.ce_idx,
+                        iw: m.inner_w,
+                        sc,
+                        lh,
+                        wrap: true,
+                        tail: false,
+                    },
+                };
+                let _ = self.text_pointer_interact(
+                    nid_str,
+                    &mut tbuf,
+                    &pparams,
+                    &mut foc,
+                    &mut slot,
+                    Some(scroll_px),
+                    None,
+                    None,
+                    Some(&mut chg),
+                );
+            }
+            if foc && self.ui.has_key {
+                let kparams = KeyParams {
+                    ce_idx: Some(m.ce_idx),
+                    inner_w: m.inner_w,
+                    view_h: m.view_h,
+                    line_h: lh,
+                    max_sy: m.max_scroll as i32,
+                    ml: true,
+                    edit_keys: false,
+                    ro: true,
+                    pw: false,
+                    scroll_only: true,
+                    wrap: true,
+                };
+                self.text_handle_key_edit(
+                    nid_str,
+                    &mut tbuf,
+                    &kparams,
+                    &mut foc,
+                    None,
+                    Some(scroll_px),
+                    None,
+                    None,
+                    Some(&mut chg),
+                    None,
+                );
+            }
+        }
 
-        let panel_bg = self.ui.theme.panel_bg;
-        let hairline = self.ui.theme.hairline;
-        self.ml_draw_widget(
-            nid.as_str(),
-            text,
-            None,
-            r,
-            &m,
-            lh,
-            *scroll_px,
-            0,
-            0,
-            0,
-            foc,
-            true,
-            true,
-            false,
-            false,
-            false,
-            panel_bg,
-            hairline,
-            sb_id.as_str(),
-            "",
-            0,
-            layer,
-        );
+        if self.with_canvas(|c| c.is_valid()) {
+            let panel_bg = self.ui.theme.panel_bg;
+            let hairline = self.ui.theme.hairline;
+            self.ml_draw_widget(
+                nid_str,
+                text,
+                None,
+                r,
+                &m,
+                lh,
+                *scroll_px,
+                0,
+                0,
+                0,
+                foc,
+                true,
+                true,
+                false,
+                false,
+                false,
+                panel_bg,
+                hairline,
+                sb_id.as_str(),
+                "",
+                0,
+                layer,
+            );
+        }
         if let Some(i) = idx {
             self.ui.nodes[i].hovered = hov;
             self.ui.nodes[i].focused = foc;
@@ -2580,7 +2639,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         chg
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn text_area(
         &mut self,
         id: &str,
@@ -2610,12 +2668,17 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let r = self.alloc_rect(0, h_px);
         let idx = self.add_node(id, ph.unwrap_or(""), WidgetKind::TextArea, r, true);
         let nid = idx.map_or(IdStr::new(), |i| self.ui.nodes[i].id);
+        let nid_str = if idx.is_some() && !id.is_empty() && id.len() <= UI_ID_MAX {
+            id
+        } else {
+            nid.as_str()
+        };
 
         let hov = self.hit_visible_layer(r, layer);
         let (was_f, mut foc, mut slot) =
-            self.text_sync_focus(nid.as_str(), buf.as_str(), af, false, !wrap);
+            self.text_sync_focus(nid_str, buf.as_str(), af, false, !wrap);
 
-        let id_h = fnv1a(nid.as_bytes());
+        let id_h = fnv1a(nid_str.as_bytes());
         let mut m = self.ml_compute_layout(
             id_h,
             buf.as_str(),
@@ -2643,7 +2706,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let mut htot = (m.max_scroll_x as i64) + (m.inner_w as i64);
 
         let (mut sb_id, _, sb_h, sb_d) = self.text_sb_drive(
-            nid.as_str(),
+            nid_str,
             "#sb",
             m.sbl.vtrack,
             false,
@@ -2654,7 +2717,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             layer,
         );
         let (mut hsb_id, mut sx_chg, hsb_h, hsb_d) = self.text_sb_drive(
-            nid.as_str(),
+            nid_str,
             "#hsb",
             m.sbl.htrack,
             true,
@@ -2686,7 +2749,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                 self.ui.text_scroll_x = sx;
             }
             if slot.is_none() {
-                slot = self.ui.text_rt.slot_lookup(nid.as_str(), true);
+                slot = self.ui.text_rt.slot_lookup(nid_str, true);
             }
             if let Some(si) = slot {
                 self.ui.text_rt.slots[si].scroll_x = sx;
@@ -2695,49 +2758,51 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
 
         let mut edited = false;
         let mut moved = false;
-        {
+        if self.ui.mouse_in || self.ui.text_dragging || foc {
             let mut tbuf = TextBuf::Editable(buf, max_bytes);
-            let pparams = PtrParams {
-                hit_r: m.sbl.view,
-                text_r: m.text_rect,
-                layer,
-                v_step: lh,
-                h_step: sc * 8,
-                max_sy: m.max_scroll as i32,
-                max_sx: m.max_scroll_x,
-                was_f,
-                ml: true,
-                edit: !ro,
-                pw: false,
-                sel_all_f: false,
-                blocked: sb_h || sb_d || hsb_h || hsb_d,
-                has_v: m.has_sb,
-                has_h: !wrap,
-                h_prop: false,
-                track_slot: true,
-                xy: XyMapper::MultiLine {
-                    ce_idx: m.ce_idx,
-                    iw: m.inner_w,
-                    sc,
-                    lh,
-                    wrap,
-                    tail: true,
-                },
-            };
-            let _ = self.text_pointer_interact(
-                nid.as_str(),
-                &mut tbuf,
-                &pparams,
-                &mut foc,
-                &mut slot,
-                Some(scroll_px),
-                Some(&mut sx),
-                Some(&mut edited),
-                None,
-            );
-            if foc {
+            if self.ui.mouse_in || self.ui.text_dragging {
+                let pparams = PtrParams {
+                    hit_r: m.sbl.view,
+                    text_r: m.text_rect,
+                    layer,
+                    v_step: lh,
+                    h_step: sc * 8,
+                    max_sy: m.max_scroll as i32,
+                    max_sx: m.max_scroll_x,
+                    was_f,
+                    ml: true,
+                    edit: !ro,
+                    pw: false,
+                    sel_all_f: false,
+                    blocked: sb_h || sb_d || hsb_h || hsb_d,
+                    has_v: m.has_sb,
+                    has_h: !wrap,
+                    h_prop: false,
+                    track_slot: true,
+                    xy: XyMapper::MultiLine {
+                        ce_idx: m.ce_idx,
+                        iw: m.inner_w,
+                        sc,
+                        lh,
+                        wrap,
+                        tail: true,
+                    },
+                };
+                let _ = self.text_pointer_interact(
+                    nid_str,
+                    &mut tbuf,
+                    &pparams,
+                    &mut foc,
+                    &mut slot,
+                    Some(scroll_px),
+                    Some(&mut sx),
+                    Some(&mut edited),
+                    None,
+                );
+            }
+            if foc && self.ui.has_key {
                 if slot.is_none() {
-                    slot = self.ui.text_rt.slot_lookup(nid.as_str(), true);
+                    slot = self.ui.text_rt.slot_lookup(nid_str, true);
                 }
                 let kparams = KeyParams {
                     ce_idx: Some(m.ce_idx),
@@ -2753,7 +2818,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                     wrap,
                 };
                 self.text_handle_key_edit(
-                    nid.as_str(),
+                    nid_str,
                     &mut tbuf,
                     &kparams,
                     &mut foc,
@@ -2782,10 +2847,10 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             );
             htot = (m.max_scroll_x as i64) + (m.inner_w as i64);
             if m.has_sb && sb_id.is_empty() {
-                sb_id = make_suffixed_id(nid.as_str(), "#sb");
+                sb_id = make_suffixed_id(nid_str, "#sb");
             }
             if m.has_hsb && hsb_id.is_empty() {
-                hsb_id = make_suffixed_id(nid.as_str(), "#hsb");
+                hsb_id = make_suffixed_id(nid_str, "#hsb");
             }
         }
 
@@ -2832,9 +2897,9 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             sx = if wrap { 0 } else { sx.clamp(0, m.max_scroll_x) };
             self.ui.text_scroll_x = sx;
             if slot.is_none() {
-                slot = self.ui.text_rt.slot_lookup(nid.as_str(), true);
+                slot = self.ui.text_rt.slot_lookup(nid_str, true);
             }
-            self.slot_save(slot, nid.as_str(), buf.as_str(), sx);
+            self.slot_save(slot, nid_str, buf.as_str(), sx);
             if !ro {
                 self.set_ime_rect(Rect::new(
                     m.text_rect.x + cx - sx,
@@ -2845,32 +2910,34 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             }
         }
 
-        let input_bg = self.ui.theme.input_bg;
-        let input_bdr = self.ui.theme.input_bdr;
-        self.ml_draw_widget(
-            nid.as_str(),
-            buf.as_str(),
-            ph,
-            r,
-            &m,
-            lh,
-            *scroll_px,
-            sx,
-            cl,
-            cx,
-            foc,
-            ro,
-            wrap,
-            true,
-            ime,
-            true,
-            input_bg,
-            input_bdr,
-            sb_id.as_str(),
-            hsb_id.as_str(),
-            htot,
-            layer,
-        );
+        if self.with_canvas(|c| c.is_valid()) {
+            let input_bg = self.ui.theme.input_bg;
+            let input_bdr = self.ui.theme.input_bdr;
+            self.ml_draw_widget(
+                nid_str,
+                buf.as_str(),
+                ph,
+                r,
+                &m,
+                lh,
+                *scroll_px,
+                sx,
+                cl,
+                cx,
+                foc,
+                ro,
+                wrap,
+                true,
+                ime,
+                true,
+                input_bg,
+                input_bdr,
+                sb_id.as_str(),
+                hsb_id.as_str(),
+                htot,
+                layer,
+            );
+        }
         if let Some(i) = idx {
             self.ui.nodes[i].hovered = hov;
             self.ui.nodes[i].focused = foc;
