@@ -5,7 +5,7 @@ use crate::types::{
     KEY_BACKSPACE, KEY_DELETE, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_ISO_LEFT_TAB, KEY_LEFT,
     KEY_RIGHT, KEY_SPACE, KEY_TAB, KeyUtf8Str, LabelStr, Layout, LayoutDir, MOD_ALT, MOD_CTRL,
     MOD_LOGO, MOD_SHIFT, Node, Rect, SmallStr, Theme, ToastStr, UI_MAX_NODES, UI_MAX_STACK,
-    UI_OVERLAY_STACK_MAX, ValueStr, WidgetKind, btn_bit, fnv1a, is_enter_key,
+    UI_OVERLAY_STACK_MAX, ValueStr, WidgetKind, btn_bit, is_enter_key,
 };
 use crate::ui::{DndTargetOutcome, InteractResult, Ui, UiFrame};
 use core::fmt::Write as _;
@@ -13,14 +13,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 static UI_GEN_SEQ: AtomicU32 = AtomicU32::new(1);
 
-const UI_HT_SIZE: usize = 512;
+const UI_HT_SIZE: usize = 1024;
 const UI_HT_MASK: usize = UI_HT_SIZE - 1;
 
 #[derive(Clone, Copy, Default)]
 struct HtSlot {
-    seq: u32,
-    hash: u32,
+    seq: u16,
     idx: u16,
+    hash: u32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -35,6 +35,7 @@ struct HitEntry {
 
 pub(crate) struct CoreRuntime {
     pub(crate) frame_seq: u32,
+    ht_seq: u16,
     pub(crate) last_scale: i32,
     ht_node_count: usize,
     ht: [HtSlot; UI_HT_SIZE],
@@ -64,6 +65,7 @@ impl CoreRuntime {
     pub(crate) fn new() -> Self {
         Self {
             frame_seq: 0,
+            ht_seq: 0,
             last_scale: 1,
             ht_node_count: 0,
             ht: [HtSlot::default(); UI_HT_SIZE],
@@ -93,10 +95,14 @@ impl CoreRuntime {
         self.last_scale = scale.max(1);
         self.frame_seq = self.frame_seq.wrapping_add(1);
         if self.frame_seq == 0 {
+            self.frame_seq = 1;
+        }
+        self.ht_seq = self.ht_seq.wrapping_add(1);
+        if self.ht_seq == 0 {
             for slot in &mut self.ht {
                 slot.seq = 0;
             }
-            self.frame_seq = 1;
+            self.ht_seq = 1;
         }
         self.ht_node_count = 0;
         self.hov_valid = false;
@@ -176,6 +182,65 @@ impl CoreRuntime {
         self.hit_max_x = max_x;
         self.hit_max_y = max_y;
     }
+}
+
+#[cold]
+#[inline(never)]
+fn fast_hash_id_long(bytes: &[u8]) -> u32 {
+    const K1: u64 = 0x517c_c1b7_2722_0a95;
+    const K2: u64 = 0xff51_afd7_ed55_8ccd;
+    let len = bytes.len();
+    let mut acc = (len as u64).wrapping_mul(K1);
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for c in chunks {
+        let w = u64::from_ne_bytes(*c);
+        acc = (acc ^ w).wrapping_mul(K1);
+    }
+    if !rem.is_empty() {
+        let tail = u64::from_ne_bytes([
+            bytes[len - 8],
+            bytes[len - 7],
+            bytes[len - 6],
+            bytes[len - 5],
+            bytes[len - 4],
+            bytes[len - 3],
+            bytes[len - 2],
+            bytes[len - 1],
+        ]);
+        acc = (acc ^ tail).wrapping_mul(K2);
+    }
+    acc ^= acc >> 32;
+    (acc.wrapping_mul(K2) >> 32) as u32
+}
+
+#[inline(always)]
+fn fast_hash_id(bytes: &[u8]) -> u32 {
+    const K1: u64 = 0x517c_c1b7_2722_0a95;
+    const K2: u64 = 0xff51_afd7_ed55_8ccd;
+    let len = bytes.len();
+    if len > 8 {
+        return fast_hash_id_long(bytes);
+    }
+    let v = if len >= 4 {
+        let lo = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
+        let hi = u32::from_ne_bytes([
+            bytes[len - 4],
+            bytes[len - 3],
+            bytes[len - 2],
+            bytes[len - 1],
+        ]) as u64;
+        (lo | (hi << 32)) ^ (len as u64).wrapping_mul(K2)
+    } else if len == 0 {
+        0
+    } else {
+        (bytes[0] as u64)
+            | ((bytes[len >> 1] as u64) << 8)
+            | ((bytes[len - 1] as u64) << 16)
+            | ((len as u64) << 24)
+    };
+    let mut h = v.wrapping_mul(K1);
+    h ^= h >> 32;
+    (h.wrapping_mul(K2) >> 32) as u32
 }
 
 #[inline(always)]
@@ -885,12 +950,13 @@ impl Ui {
 
     #[inline]
     pub fn find_node(&self, id: &str) -> Option<&Node> {
-        if id.is_empty() {
+        let id_bytes = id.as_bytes();
+        if id_bytes.is_empty() {
             return None;
         }
-        if self.core_rt.frame_seq != 0 && self.core_rt.ht_node_count == self.nodes.len() {
-            let h = fnv1a(id.as_bytes());
-            let seq = self.core_rt.frame_seq;
+        if self.core_rt.ht_seq != 0 && self.core_rt.ht_node_count == self.nodes.len() {
+            let h = fast_hash_id(id_bytes);
+            let seq = self.core_rt.ht_seq;
             let mut s = (h as usize) & UI_HT_MASK;
             for _ in 0..UI_HT_SIZE {
                 let slot = self.core_rt.ht[s];
@@ -900,7 +966,7 @@ impl Ui {
                 if slot.hash == h {
                     let idx = slot.idx as usize;
                     if let Some(n) = self.nodes.get(idx)
-                        && n.id.eq_str(id)
+                        && n.id.as_bytes() == id_bytes
                     {
                         return Some(n);
                     }
@@ -909,7 +975,7 @@ impl Ui {
             }
             return None;
         }
-        self.nodes.iter().find(|n| n.id.eq_str(id))
+        self.nodes.iter().find(|n| n.id.as_bytes() == id_bytes)
     }
 
     pub fn toast_show(&mut self, msg: &str, duration_ms: i64, now_ms: i64) {
@@ -1261,7 +1327,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let parent_idx = self.ui.stack.last().map_or(-1, |l| l.node_idx);
         let clip = self.canvas_meta().clip;
         let layer = self.layer();
-        let h = nid.fnv1a();
+        let h = fast_hash_id(nid.as_bytes());
 
         self.ui.nodes.push(Node {
             id: nid,
@@ -1280,7 +1346,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             layer,
         });
 
-        let seq = self.ui.core_rt.frame_seq;
+        let seq = self.ui.core_rt.ht_seq;
         if seq != 0 {
             let mut s = (h as usize) & UI_HT_MASK;
             for _ in 0..UI_HT_SIZE {
@@ -1288,8 +1354,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                 if slot.seq != seq {
                     self.ui.core_rt.ht[s] = HtSlot {
                         seq,
-                        hash: h,
                         idx: idx as u16,
+                        hash: h,
                     };
                     break;
                 }
@@ -1361,8 +1427,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         }
 
         let hov = self.hit_visible(r);
-        let nid = node_idx.map(|i| self.ui.nodes[i].id);
-        let mut focused = nid.is_some_and(|id_s| self.ui.is_focused(id_s.as_str()));
+        let mut focused = !self.ui.focus_id.is_empty()
+            && node_idx.is_some_and(|i| self.ui.nodes[i].id == self.ui.focus_id);
         let mut clicked = false;
         let mut activated = false;
 
@@ -1373,11 +1439,15 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             if self.ui.mouse_pressed {
                 clicked = true;
                 activated = true;
-                if let Some(id_s) = nid
-                    && !id_s.is_empty()
-                {
-                    self.ui.set_focus_id(id_s.as_str());
-                    focused = true;
+                if let Some(i) = node_idx {
+                    let id_s = self.ui.nodes[i].id;
+                    if !id_s.is_empty() {
+                        if self.ui.focus_id != id_s {
+                            self.ui.focus_id = id_s;
+                            self.ui.text_select_all = false;
+                        }
+                        focused = true;
+                    }
                 }
             }
         }
