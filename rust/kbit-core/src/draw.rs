@@ -569,10 +569,19 @@ fn horiz_lerp_chunk8<const FORCE_OPAQUE: bool>(
     let mut o = [0u16; 16];
     for j in 0..16 {
         let f1 = w1[j];
-        let f0 = 256 - f1;
-        let lo = ((a[j] & 0x00FF) * f0 + (b[j] & 0x00FF) * f1 + 128) >> 8;
-        let hi = ((a[j] >> 8) * f0 + (b[j] >> 8) * f1 + 128) >> 8;
-        o[j] = lo | (hi << 8);
+        let a_lo = a[j] & 0x00FF;
+        let b_lo = b[j] & 0x00FF;
+        let lo = (a_lo << 8)
+            .wrapping_add(128)
+            .wrapping_add(b_lo.wrapping_sub(a_lo).wrapping_mul(f1))
+            >> 8;
+        let a_hi = a[j] >> 8;
+        let b_hi = b[j] >> 8;
+        let hi = (a[j] & 0xFF00)
+            .wrapping_add(128)
+            .wrapping_add(b_hi.wrapping_sub(a_hi).wrapping_mul(f1))
+            & 0xFF00;
+        o[j] = lo | hi;
     }
     for i in 0..8 {
         let px = (o[i * 2] as u32) | ((o[i * 2 + 1] as u32) << 16);
@@ -581,13 +590,7 @@ fn horiz_lerp_chunk8<const FORCE_OPAQUE: bool>(
 }
 
 #[inline(always)]
-fn vert_lerp_chunk8<const FORCE_OPAQUE: bool>(
-    dst: &mut [u32; 8],
-    h0: &[u32; 8],
-    h1: &[u32; 8],
-    w0: u16,
-    w1: u16,
-) {
+fn vert_lerp_chunk8(dst: &mut [u32; 8], h0: &[u32; 8], h1: &[u32; 8], w1: u16) {
     let mut a = [0u16; 16];
     let mut b = [0u16; 16];
     for i in 0..8 {
@@ -598,13 +601,22 @@ fn vert_lerp_chunk8<const FORCE_OPAQUE: bool>(
     }
     let mut o = [0u16; 16];
     for j in 0..16 {
-        let lo = ((a[j] & 0x00FF) * w0 + (b[j] & 0x00FF) * w1 + 128) >> 8;
-        let hi = ((a[j] >> 8) * w0 + (b[j] >> 8) * w1 + 128) >> 8;
-        o[j] = lo | (hi << 8);
+        let a_lo = a[j] & 0x00FF;
+        let b_lo = b[j] & 0x00FF;
+        let lo = (a_lo << 8)
+            .wrapping_add(128)
+            .wrapping_add(b_lo.wrapping_sub(a_lo).wrapping_mul(w1))
+            >> 8;
+        let a_hi = a[j] >> 8;
+        let b_hi = b[j] >> 8;
+        let hi = (a[j] & 0xFF00)
+            .wrapping_add(128)
+            .wrapping_add(b_hi.wrapping_sub(a_hi).wrapping_mul(w1))
+            & 0xFF00;
+        o[j] = lo | hi;
     }
     for i in 0..8 {
-        let px = (o[i * 2] as u32) | ((o[i * 2 + 1] as u32) << 16);
-        dst[i] = if FORCE_OPAQUE { px | 0xFF00_0000 } else { px };
+        dst[i] = (o[i * 2] as u32) | ((o[i * 2 + 1] as u32) << 16);
     }
 }
 
@@ -1029,23 +1041,26 @@ fn horiz_filter_xrgb(
     let c0 = srow[0] | 0xFF00_0000;
     let c1 = srow[src_w - 1] | 0xFF00_0000;
     out[..left_n].fill(c0);
-    let (oc, or) = out[left_n..right_start].as_chunks_mut::<8>();
-    let (xc, xr) = hx0[left_n..right_start].as_chunks::<8>();
-    let (fc, fr) = hfx[left_n..right_start].as_chunks::<8>();
-    for ((dst_c, x_c), f_c) in oc.iter_mut().zip(xc.iter()).zip(fc.iter()) {
-        let mut p0 = [0u32; 8];
-        let mut p1 = [0u32; 8];
-        for k in 0..8 {
-            let idx = x_c[k] as usize;
-            let pair = &srow[idx..idx + 2];
-            p0[k] = pair[0];
-            p1[k] = pair[1];
+    if left_n < right_start && src_w >= 2 {
+        let srow = &srow[..src_w];
+        let max_x = src_w - 2;
+        let (oc, or) = out[left_n..right_start].as_chunks_mut::<8>();
+        let (xc, xr) = hx0[left_n..right_start].as_chunks::<8>();
+        let (fc, fr) = hfx[left_n..right_start].as_chunks::<8>();
+        for ((dst_c, x_c), f_c) in oc.iter_mut().zip(xc.iter()).zip(fc.iter()) {
+            let mut p0 = [0u32; 8];
+            let mut p1 = [0u32; 8];
+            for k in 0..8 {
+                let idx = (x_c[k] as usize).min(max_x);
+                p0[k] = srow[idx];
+                p1[k] = srow[idx + 1];
+            }
+            horiz_lerp_chunk8::<true>(dst_c, &p0, &p1, f_c);
         }
-        horiz_lerp_chunk8::<true>(dst_c, &p0, &p1, f_c);
-    }
-    for ((dst_px, &x0), &fx) in or.iter_mut().zip(xr.iter()).zip(fr.iter()) {
-        let idx = x0 as usize;
-        *dst_px = lerp_xrgb(srow[idx], srow[idx + 1], fx as u32);
+        for ((dst_px, &x0), &fx) in or.iter_mut().zip(xr.iter()).zip(fr.iter()) {
+            let idx = (x0 as usize).min(max_x);
+            *dst_px = lerp_xrgb(srow[idx], srow[idx + 1], fx as u32);
+        }
     }
     out[right_start..tw].fill(c1);
 }
@@ -1064,7 +1079,6 @@ fn vert_blend_xrgb(
     let h0 = &h0[..tw];
     let h1 = &h1[..tw];
     let w1 = fy as u16;
-    let w0 = 256 - w1;
     if ga == 255 {
         if fy == 0 {
             drow.copy_from_slice(h0);
@@ -1074,7 +1088,7 @@ fn vert_blend_xrgb(
         let (c0, r0) = h0.as_chunks::<8>();
         let (c1, r1) = h1.as_chunks::<8>();
         for ((d, p0), p1) in dc.iter_mut().zip(c0.iter()).zip(c1.iter()) {
-            vert_lerp_chunk8::<true>(d, p0, p1, w0, w1);
+            vert_lerp_chunk8(d, p0, p1, w1);
         }
         for ((d, &p0), &p1) in dr.iter_mut().zip(r0.iter()).zip(r1.iter()) {
             *d = lerp_xrgb(p0, p1, fy);
@@ -1089,7 +1103,7 @@ fn vert_blend_xrgb(
         let (c0, r0) = h0.as_chunks::<8>();
         let (c1, r1) = h1.as_chunks::<8>();
         for ((v, p0), p1) in vc.iter_mut().zip(c0.iter()).zip(c1.iter()) {
-            vert_lerp_chunk8::<true>(v, p0, p1, w0, w1);
+            vert_lerp_chunk8(v, p0, p1, w1);
         }
         for ((v, &p0), &p1) in vr.iter_mut().zip(r0.iter()).zip(r1.iter()) {
             *v = lerp_xrgb(p0, p1, fy);
@@ -1139,8 +1153,9 @@ fn horiz_filter_alpha(
     if left_n > 0 {
         out[..left_n].fill(premul_px(srow[0], is_rgba));
     }
-    if use_pbuf {
+    if use_pbuf && left_n < right_start && s_span >= 2 {
         let pb = &pbuf[..s_span];
+        let max_x = s_span - 2;
         let (oc, or) = out[left_n..right_start].as_chunks_mut::<8>();
         let (xc, xr) = hx0[left_n..right_start].as_chunks::<8>();
         let (fc, fr) = hfx[left_n..right_start].as_chunks::<8>();
@@ -1148,18 +1163,17 @@ fn horiz_filter_alpha(
             let mut p0 = [0u32; 8];
             let mut p1 = [0u32; 8];
             for k in 0..8 {
-                let idx = (x_c[k] as usize) - s_min;
-                let pair = &pb[idx..idx + 2];
-                p0[k] = pair[0];
-                p1[k] = pair[1];
+                let idx = (x_c[k] as usize).wrapping_sub(s_min).min(max_x);
+                p0[k] = pb[idx];
+                p1[k] = pb[idx + 1];
             }
             horiz_lerp_chunk8::<false>(dst_c, &p0, &p1, f_c);
         }
         for ((dst_px, &x0), &fx) in or.iter_mut().zip(xr.iter()).zip(fr.iter()) {
-            let idx = (x0 as usize) - s_min;
+            let idx = (x0 as usize).wrapping_sub(s_min).min(max_x);
             *dst_px = lerp_argb(pb[idx], pb[idx + 1], fx as u32);
         }
-    } else {
+    } else if !use_pbuf {
         for ((dst_px, &x0), &fx) in out[left_n..right_start]
             .iter_mut()
             .zip(&hx0[left_n..right_start])
@@ -1203,7 +1217,6 @@ fn vert_blend_alpha(
     let h0 = &h0[..tw];
     let h1 = &h1[..tw];
     let w1 = fy as u16;
-    let w0 = 256 - w1;
 
     let vp: &[u32] = if fy != 0 {
         let vt = &mut vbuf[..tw];
@@ -1211,7 +1224,7 @@ fn vert_blend_alpha(
         let (c0, r0) = h0.as_chunks::<8>();
         let (c1, r1) = h1.as_chunks::<8>();
         for ((v, p0), p1) in vc.iter_mut().zip(c0.iter()).zip(c1.iter()) {
-            vert_lerp_chunk8::<false>(v, p0, p1, w0, w1);
+            vert_lerp_chunk8(v, p0, p1, w1);
         }
         for ((v, &p0), &p1) in vr.iter_mut().zip(r0.iter()).zip(r1.iter()) {
             *v = lerp_argb(p0, p1, fy);
