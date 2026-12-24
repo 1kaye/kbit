@@ -1,126 +1,242 @@
 # kbit
 
-An ultra-low-RAM, single-threaded, pure-C11 native Wayland UI micro-framework — built for fast minimalist Linux desktop apps and AI-agent workflows.
+A pure-Rust, zero-crates.io-dependency, single-threaded (`Threads=1`), ultra-low-RAM (~7.6–8.0 MiB live Wayland RSS), pure-software native Wayland UI toolkit — built for fast minimalist Linux desktop apps and AI-agent workflows.
 
-- **Pure C11, `Threads=1`, zero `-pthread`**: No OpenGL, EGL, Mesa, GTK, Qt, Cairo, Pango, GLib, ICU, C++, or `libsystemd` direct linkage.
-- **Minimalist pure-black aesthetic**: Ships with crisp 8×16 monospace bitmap rendering (with pluggable `kbit_font_backend_t`, styled text flags, expanded UTF-8 glyphs, byte/x hit-testing, word-wrap, selection highlight, focus rings, and nearest/bilinear image blitting), pixel-sharp layout primitives (draggable splits, grids, interactive canvases, generic 2D `kbit_scroll_area`), sortable/resizable/keyboard-navigable tables with horizontal scroll, wrapped selectable text views, multi-line `kbit_text_area` with zero-malloc Undo/Redo and IME preedit, steppers, chips, accordions, deferred top-layer popovers/context menus/dropdowns/tooltips/DnD ghost/toasts, modals, internal drag-and-drop & file drop, easing animations (`0%` idle CPU), and zero-malloc per-frame immediate-mode widgets (`KBIT_UI_MAX_NODES = 384`, `#ifndef`-overridable).
-- **Dual Wayland backend**:
-  - **Standard UI Canvas mode**: 2-slot `memfd_create` `XRGB8888` SHM ring, `wp_viewporter`, `wp_fractional_scale_v1`, `wp_cursor_shape_v1` (incl. grab, col/row resize, crosshair, not-allowed), `zxdg_decoration_manager_v1` (with automatic minimal CSD fallback), min/max size hints, `zwp_text_input_v3` IME, native `xdg_popup` helpers, clipboard & primary selection read/write, timestamped multi-click & 2D scroll callbacks, and drag-and-drop.
-  - **Zero-CPU-Rasterize Subsurface mode**: Sync `wl_subsurface` + `wp_viewporter` attach-once compositing, lazy `ARGB8888` overlay strips, occlusion-safe `wl_surface_frame`, and `xdg-foreign` export for floating portals.
-- **Modular UI & pay-only-for-what-you-use**: UI implementation is split into focused units (`src/kbit_ui_core.c`, `kbit_ui_layout.c`, `kbit_ui_widgets.c`, `kbit_ui_text.c`, `kbit_ui_scroll.c`, `kbit_ui_overlay.c` + `kbit_ui_internal.h`) compiled with `-ffunction-sections -fdata-sections` so apps linking with `-Wl,--gc-sections` pay 0 bytes for unused widgets and system modules (`kbit_proc`, `kbit_picker`, `kbit_ipc`, `kbit_toml`, `kbit_test`).
-- **Agent-friendly testing, self-discovery & scaffolding**: Built-in `kbit-info` self-discovery/manifest/doctor CLI, `kbit-new` project scaffolder (generates `AGENTS.md`), `kbit-verify` release gate, headless `kbit_test` runner & `make bench` microbenchmark suite, JSON widget tree & capabilities introspection, layer-aware automatic layout linter, zero-dependency pure-C PNG snapshot writer, formal invariant specification ([INVARIANTS.md](INVARIANTS.md)), and optional `KBIT_INSPECT=1` runtime debug socket (`INFO`, `TREE`, `LINT`, `CLICK`, `MOVE`, `DRAG`, `DBLCLICK`, `RCLICK`, `SCROLL`, `HSCROLL`, `KEY`, `TYPE`, `SNAP`, `QUIT`).
+## Core Highlights
 
-## What's New in v0.5
+- **`#![forbid(unsafe_code)]` core & apps**: The entire `kbit-core` crate and every application (`src/lib.rs` and `src/main.rs`) forbid `unsafe` at compile time. All Wayland and POSIX FFI is strictly isolated inside `kbit`.
+- **Zero crates.io dependencies**: Pure Rust (edition 2024) using only `std` and local path crates (`kbit-core`, `kbit`). Release builds default to `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, and `strip = "symbols"`.
+- **Single-threaded (`Threads=1`, `0%` idle CPU)**: Poll-driven `EventLoop` with zero background threads — no `std::thread`, `tokio`, `rayon`, or `async_std`.
+- **Zero-alloc steady-state frames (`INV-1.1`)**: Steady-state layout, widget interaction, text editing/undo, scrolling, rasterization, and layout linting perform **0 heap allocations**, proved deterministically via a custom `#[global_allocator]` in `kbit-core/tests/zero_alloc_frame.rs` and per-app `tests/zero_alloc_frame.rs`. Stack-allocated `SmallStr` aliases (`IdStr`, `LabelStr`, `ValueStr`, `ToastStr`) and `kfmt!` eliminate frame-time string allocations.
+- **Pure-software 34-widget immediate-mode UI**: Crisp 8×16 monospace bitmap font (with pluggable `FontBackend`, styled text flags, UTF-8 hit-testing and wrapping, selection highlight, and focus rings), nearest & premultiplied bilinear image blitting, draggable splits, grids, canvases, 2D `scroll_area`, virtualized `scroll_list`, sortable/resizable `table`, multi-line `text_area` with zero-alloc circular Undo/Redo, steppers, chips, accordions, easing animations (`Anim`/`Ease`), modals, and deferred top-layer overlays (`popover -> context_menu -> dropdown -> tooltip -> dnd ghost -> toast`).
+- **Native Wayland protocols & dual presentation modes**:
+  - Protocols: `xdg-shell`, `xdg-decoration-unstable-v1` (with automatic minimal CSD fallback via `handle_csd_control`), `viewporter`, `fractional-scale-v1`, `cursor-shape-v1`, `primary-selection-unstable-v1`, `text-input-unstable-v3` (IME preedit & commit), `xdg-foreign-unstable-v2`, native `xdg_popup`, clipboard, and drag-and-drop.
+  - **Mode 1 (Standard SHM UI Canvas)**: 2-slot `memfd_create` `XRGB8888` SHM buffer ring for crisp software-rendered UIs.
+  - **Mode 2 (Zero-CPU-Rasterize Subsurface/Viewporter)**: Synchronized `wl_subsurface` + `wp_viewporter` attach-once compositing with lazy `ARGB8888` overlay strips and `xdg-foreign` export for floating portals.
 
-- **Performance breakthroughs & `make bench`**: Hot-path algorithmic and raster optimizations deliver up to **124x** speedups — `kbit_ui_find_node` **124x**, `kbit_test_lint` **105x**, `kbit_text_view` / `kbit_text_area` **71–75x**, `kbit_ui_mouse_move` **68x**, `kbit_font_draw_text` **7x**, `kbit_png_write` **5.8x**, `kbit_draw_image_scaled` bilinear **4.6–4.9x**, and `kbit_toml_parse_str` **3.5x** — backed by a zero-Wayland `make bench` microbenchmark suite (`tests/bench_kbit.c`).
-- **-37.4% code reduction with zero API breaks**: Consolidated `src/*.c` from **15,715 → 9,832 LOC** (**-5,883 LOC**) while maintaining 100% public API compatibility and zero extra dynamic dependencies.
-- **Formal invariant proofs & regression suite**: Added [INVARIANTS.md](INVARIANTS.md) proving invariants (`INV-1.1`–`INV-9.1`) across raster bounds, UTF-8/text, layout/overlay stacks, input, OS utilities, event loop, and Wayland protocol; fixed **24 counterexamples** and turned every historical bug into a property/regression test (**32/32** unit tests + **15/15** property suites pass under `-O3 -Werror` and ASan+UBSan, `0 [XFAIL]`).
-- **Agent Self-Discovery & Runtime Introspection**:
-  - New `kbit-info` CLI (`--version`, `--detect`, `--json`, `--api`, `--doc`, `--invariants`, `--doctor`), auto-generated project-local `AGENTS.md` from `kbit-new`, installed `/usr/local/share/kbit/{AGENT.md,INVARIANTS.md}`, and `pkg-config` doc variables (`agent_doc`, `invariants_doc`, `docdir`, `tools_dir`).
-  - Header & runtime APIs: `KBIT_VERSION_{MAJOR,MINOR,PATCH,STR}`, `kbit_version_string()`, `kbit_test_capabilities_json(buf, cap)`, `kbit_loop_t.{last_frame_us,frame_count}`, and `KBIT_INSPECT=1` `INFO` command (also audited post-idle by `kbit-verify`).
+## Performance & Footprint
 
-## Footprint & Verification
+Measured on AMD Ryzen 5 3550H across `N = 7` alternating runs against the previous C11 implementation:
 
-| Release | `src/*.c` LOC | Unit + Property Suites | `libkbit.a` | `examples/counter` | `examples/demo` | Extra Dynamic Deps |
-|---|---:|---|---:|---:|---:|---|
-| **v0.5.0** | **9,832 (-37.4%)** | **32/32 + 15/15** (normal + ASan/UBSan) | **726K** | **197K** | **403K** | **0** |
-| v0.4.0 | 15,715 | 27/27 + 11/11 | 695K | 163K | 352K | 0 |
-| v0.3.0 | — | 16/16 + 9/9 | 516K | 142K | 253K | 0 |
+| Metric | Verified Result |
+|---|---|
+| Microbenchmark geomean (portable release) | **`1.426x`** faster than the previous C11 implementation |
+| Microbenchmark geomean (`-C target-cpu=native`) | **`1.453x`** faster than the previous C11 implementation |
+| Live Wayland RSS (`VmRSS`) | **~7.6–8.0 MiB** |
+| Thread count (`Threads`) | **`1`** (`0%` idle CPU) |
+| Runtime shared libraries (`ldd`) | **8** (`wayland-client`, `wayland-cursor`, `xkbcommon`, `libm`, `libc`, `libffi`, `libgcc_s`, dynamic linker) |
+| Heavyweight dependencies | **0** — no GPU/OpenGL/Vulkan/EGL/Mesa, GTK, Qt, Cairo, Pango, GLib, ICU, C++, or `tokio` |
 
-*(Runtime dynamic libs for `examples/demo`: `wayland-cursor`, `wayland-client`, `m`, `xkbcommon`, `c`, `ffi`; BSS scratch is lazy zero-pages untouched unless popover/text_area/undo is used.)*
-
-## What's New in v0.4
-
-- **Wayland shell, IME & popups**: `kbit_wl_set_min_size` / `kbit_wl_set_max_size`, `zwp_text_input_v3` IME (`on_text_commit`, `on_text_preedit`, `kbit_wl_text_input_enable`), and native `xdg_popup` helpers (`kbit_wl_popup_{create,pixels,present,resize,destroy}`).
-- **Font backend, styled text & images**: `kbit_font_backend_t` (`kbit_font_{set,get}_backend`), `KBIT_TEXT_{NORMAL,BOLD,ITALIC,UNDERLINE,STRIKE}`, `kbit_font_draw_text_styled`, `kbit_draw_text_styled{,_clipped}`, expanded UTF-8 glyphs, `kbit_image_t` / `kbit_img_fmt_t` (`XRGB8888`, `ARGB8888`, `RGBA8888`), and `kbit_draw_image` / `kbit_draw_image_scaled` (nearest & fixed-point bilinear with alpha).
-- **2D scroll & nested deferred overlays**: `kbit_scroll_area_t` (`kbit_scroll_area_{begin,end}` with auto-height), nested overlay stack (`KBIT_UI_OVERLAY_STACK_MAX = 4`), and deferred top-layer draw order (`popover -> context_menu -> dropdown -> tooltip -> dnd ghost -> toast`).
-- **Text editing & table upgrades**: Per-widget persistent text state slots, zero-malloc Undo/Redo ring (`Ctrl+Z`/`Ctrl+Shift+Z`/`Ctrl+Y`), IME preedit underline & commit (`kbit_ui_ime_{preedit,commit}`), multi-line `kbit_text_area` (`kbit_text_area_opts_t`), `kbit_table_set_scroll_x`, and `kbit_table_nav`.
-- **DnD, animations & diagnostics**: `kbit_dnd_source` / `kbit_dnd_target` with ghost rendering, `kbit_ui_drop_files` / `kbit_ui_take_drop`, `kbit_anim_t` (`kbit_anim_{set,step}`, `kbit_ease_t`, 0% idle CPU via `kbit_ui_next_timer_ms`), `kbit_ui_overflowed` / `kbit_ui_overflow_count` (flagged by `kbit_test_lint`), and `kbit_test_{drop_files,ime_preedit,ime_commit}`.
-- **Verified footprint & tests (`a1edcf1`)**: **27/27** unit tests and **11/11** property suites pass under `-O3` and ASan+UBSan (`0 [XFAIL]`); `libkbit.a` **695K**, `examples/counter` **163K**, `examples/demo` **352K** (BSS scratch is lazy zero-pages, untouched unless popover/text_area/undo is used), zero extra dynamic deps (`wayland-cursor`, `wayland-client`, `m`, `xkbcommon`, `c`, `ffi`).
-
-## What's New in v0.3
-
-- **Interactive pointer & selection**: `on_pointer_button_time`, `on_scroll_xy`, dirty-returning `kbit_ui_mouse_move`, multi-click & multi-button bitmasks, `kbit_ui_shortcut`, `kbit_ui_set_time`, 5 new cursor shapes, and Wayland primary selection (`kbit_wl_primary_{read,write}`, `kbit_ui_set_primary_cb`).
-- **Text & font helpers**: `kbit_font_x_for_byte`, `kbit_font_byte_for_x`, `kbit_font_wrap_next`, `kbit_draw_text_selected`, `kbit_draw_scrollbar_h`, `kbit_draw_focus_ring`, `kbit_text_input_ex` (`prefix`, `locked_suffix`, `password`, `read_only`, `auto_focus`, `out_submitted`), `kbit_label_selectable`, and wrapped scrollable `kbit_text_view`.
-- **Layout, tables & scroll**: `kbit_split_begin_drag`, `kbit_grid_*`, interactive `kbit_canvas_*`, draggable scrollbar thumbs/track clicks/fractional wheel in `kbit_scroll_list_*`, `kbit_scroll_section`, and sortable/resizable `kbit_table_*`.
-- **Widgets & overlays**: `kbit_stepper_i`, `kbit_chip`, `kbit_accordion_*`, `kbit_popover_*`, `kbit_context_menu_*`, `kbit_dropdown`, and hover `kbit_tooltip`.
-- **Verified footprint & tests (`d3a773c`)**: **16/16** unit tests and **9/9** property suites pass under `-O3` and ASan+UBSan (`0 [XFAIL]`); `libkbit.a` **516K**, `examples/counter` **142K**, `examples/demo` **253K**, zero extra dynamic dependencies.
-
-## Dependencies
-
-Build-time:
-- C11 compiler (`gcc` or `clang`), `make`, `pkg-config`
-- `wayland`, `wayland-protocols`, `libxkbcommon`
-
-Runtime (for pure `kbit` UI apps — ~8 shared libraries total):
-- `wayland-client`, `wayland-cursor`, `xkbcommon`, `libm`, `libc`
-
-On Arch Linux:
-```bash
-sudo pacman -S gcc make pkgconf wayland wayland-protocols libxkbcommon
-```
-
-## Building & Testing
+Reproduce the microbenchmark suite locally (zero Wayland display required):
 
 ```bash
-make
-make test
-make test-asan
-make bench
+cargo run --release -p kbit-bench
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p kbit-bench
 ```
 
-Run the included examples on Wayland:
+## System Prerequisites
+
+Build-time tools and Wayland client libraries:
+- `rustc` and `cargo` with Rust **edition 2024** support (Rust 1.85+)
+- `wayland`, `wayland-protocols` (with `wayland-scanner`), `libxkbcommon`, `pkg-config` (`pkgconf`), and a system C toolchain (`cc`/`ar`, used only by `kbit/build.rs` to compile `wayland-scanner` protocol glue)
+- `python3` (for the `tools/` DX CLIs)
+
+Install system packages:
+
+- **Arch Linux**:
+  ```bash
+  sudo pacman -S wayland wayland-protocols libxkbcommon pkgconf gcc rust
+  ```
+- **Debian / Ubuntu**:
+  ```bash
+  sudo apt install libwayland-dev wayland-protocols libxkbcommon-dev pkg-config build-essential
+  ```
+- **Fedora**:
+  ```bash
+  sudo dnf install wayland-devel wayland-protocols-devel libxkbcommon-devel pkgconf-pkg-config gcc
+  ```
+
+*(Install a Rust 1.85+ toolchain via `rustup` if your distribution ships an older `rustc`.)*
+
+## Repository Layout
+
+```text
+.
+├── Cargo.toml                 # Workspace root (kbit-core, kbit, kbit-bench) & release profile
+├── kbit-core/                 # #![forbid(unsafe_code)] UI, draw, font, toml, test_harness + parity/zero-alloc tests
+├── kbit/                      # Native Wayland (wl), EventLoop (loop_ev), app runner, ipc, proc_sys, picker
+├── kbit-bench/                # Zero-Wayland microbenchmark suite
+├── examples/
+│   ├── counter/               # Minimal stateful counter app (AppConfig + run_app)
+│   ├── demo/                  # Full 34-widget showcase, overlays, tables, text_area, DnD, popovers
+│   ├── sysmon/                # Live Linux system monitor with charts, tables, timers, PNG snapshot
+│   └── logview/               # High-throughput log viewer with virtualized scroll list & file picker
+├── tools/
+│   ├── kbit-info.py           # Live JSON manifest, --api extractor, --detect, --doctor, --invariants
+│   ├── kbit-new.py            # Zero-dep, zero-alloc Rust app scaffolder
+│   └── kbit-verify.py         # Single-command build, test, doctor, ldd, RSS & live inspect gate
+├── AGENTS.md                  # Compact agent contract & 5 critical rules
+└── INVARIANTS.md              # Formally proved invariants (INV-1.1..INV-9.1)
+```
+
+## Quickstart
+
+### Build & Test the Workspace
+
 ```bash
-./examples/counter
-./examples/demo
+cargo test --workspace
+cargo run --release -p kbit-bench
 ```
 
-Run project diagnostics & the one-command Verification Gate:
-```bash
-./tools/kbit-info.sh --doctor .
-./tools/kbit-verify.sh . ./examples/demo
-```
+### Run & Test the 4 Standalone Examples
 
-## Installing
+Each example is a self-contained crate with its own headless integration tests (`tests/app_test.rs`) and zero-alloc frame proof (`tests/zero_alloc_frame.rs`):
 
 ```bash
-sudo make install
+# Run headless tests + zero-alloc proofs
+cargo test --manifest-path examples/counter/Cargo.toml
+cargo test --manifest-path examples/demo/Cargo.toml
+cargo test --manifest-path examples/sysmon/Cargo.toml
+cargo test --manifest-path examples/logview/Cargo.toml
+
+# Launch on Wayland
+cargo run --release --manifest-path examples/counter/Cargo.toml
+cargo run --release --manifest-path examples/demo/Cargo.toml
+cargo run --release --manifest-path examples/sysmon/Cargo.toml
+cargo run --release --manifest-path examples/logview/Cargo.toml
 ```
 
-This installs:
-- `/usr/local/lib/libkbit.a`
-- `/usr/local/include/kbit.h` and `/usr/local/include/kbit_wl.h`
-- `/usr/local/lib/pkgconfig/kbit.pc` (and symlinks `/usr/lib/pkgconfig/kbit.pc` when present; exports `agent_doc`, `invariants_doc`, `docdir`, and `tools_dir`)
-- `/usr/local/bin/kbit-new`, `/usr/local/bin/kbit-verify`, and `/usr/local/bin/kbit-info`
-- `/usr/local/share/kbit/AGENT.md` and `/usr/local/share/kbit/INVARIANTS.md`
+### Scaffold, Inspect & Verify a New App
 
-Uninstall with:
 ```bash
-sudo make uninstall
+# 1. Inspect toolkit manifest, APIs, invariants, or audit hygiene
+./tools/kbit-info.py --json
+./tools/kbit-info.py --api slider
+./tools/kbit-info.py --invariants
+./tools/kbit-info.py --doctor .
+
+# 2. Scaffold a clean zero-dep, zero-alloc app
+./tools/kbit-new.py myapp ./myapp
+
+# 3. Build, test, and run the full verification gate (doctor + cargo test + zero-alloc + ldd + live Wayland RSS/idle/lint)
+cargo build --release --manifest-path ./myapp/Cargo.toml
+./tools/kbit-verify.py ./myapp ./myapp/target/release/myapp
+# Headless / CI environments without a Wayland compositor:
+./tools/kbit-verify.py ./myapp ./myapp/target/release/myapp --skip-live
 ```
 
-## Creating a New App
+## Minimal Example
 
-Scaffold a complete project in 1 second:
-```bash
-kbit-new myapp ./myapp
-cd ./myapp
-make CFLAGS="-O3 -pipe -Werror"
-make test && make test-asan
-kbit-verify . ./myapp
+Keep pure UI logic in `src/lib.rs` (zero Wayland imports, easily headless-tested) and thin Wayland wiring in `src/main.rs`:
+
+```rust
+// src/lib.rs
+#![forbid(unsafe_code)]
+
+use kbit_core::kfmt;
+use kbit_core::types::BtnStyle;
+use kbit_core::ui::UiFrame;
+
+#[derive(Default)]
+pub struct AppState {
+    pub count: i32,
+}
+
+pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
+    let theme = frame.theme;
+
+    frame.topbar_begin("topbar", 34);
+    frame.label("brand", "kbit counter", theme.accent);
+    frame.topbar_end();
+
+    frame.body_begin("body", 24, 16, 12);
+    let count_lbl = kfmt!("Count: {}", app.count);
+    frame.label("count_lbl", count_lbl.as_str(), theme.text_pri);
+
+    frame.row_begin("controls", 32, 8);
+    if frame.button("btn_dec", "- Decrement", BtnStyle::Normal) {
+        app.count -= 1;
+    }
+    if frame.button("btn_inc", "+ Increment", BtnStyle::Primary) {
+        app.count += 1;
+    }
+    if frame.button("btn_reset", "Reset", BtnStyle::Danger) {
+        app.count = 0;
+        frame.toast("Counter reset to 0", 2000);
+    }
+    frame.row_end();
+    frame.body_end();
+}
 ```
 
-Or compile a single-file app via `pkg-config`:
-```bash
-gcc -std=c11 -D_GNU_SOURCE -O3 -Wall -Wextra -ffunction-sections -fdata-sections \
-    main.c $(pkg-config --cflags --libs kbit) -Wl,--gc-sections -o myapp
+```rust
+// src/main.rs
+#![forbid(unsafe_code)]
+
+use kbit::app::{AppConfig, run_app};
+use myapp::{AppState, draw_app};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let cfg = AppConfig {
+        app_id: "myapp".to_string(),
+        title: "myapp".to_string(),
+        init_w: 460,
+        init_h: 220,
+        min_w: 320,
+        min_h: 180,
+        ..AppConfig::default()
+    };
+    run_app(cfg, AppState::default(), draw_app)
+}
 ```
 
-Or link against a local checkout (`KBIT_DIR ?= ../kbit`):
-```makefile
-CFLAGS  += -I$(KBIT_DIR)/include -ffunction-sections -fdata-sections
-LDFLAGS += -Wl,--gc-sections
-LIBS    += $(KBIT_DIR)/libkbit.a $(shell pkg-config --libs wayland-client wayland-cursor xkbcommon) -lm
+## Headless Testing & Live Inspection (`KBIT_INSPECT=1`)
+
+### Headless Testing (`TestHarness` & `zero_alloc_frame`)
+
+`kbit_core::test_harness::TestHarness` renders frames into an offscreen pixel buffer with no Wayland display, simulates clicks/drags/scrolls/keys/IME/drops, runs the layer-aware layout linter (`Oob`, `Overlap`, `ZeroSize`, `DupId`, `ClippedLabel`, `node_overflow`), and writes zero-dependency PNG snapshots:
+
+```rust
+use kbit_core::test_harness::TestHarness;
+use myapp::{AppState, draw_app};
+use std::path::Path;
+
+#[test]
+fn counter_flow_and_hidpi_lint() {
+    let mut t = TestHarness::new(460, 220, 1).expect("harness init");
+    let mut st = AppState::default();
+
+    t.frame(|f| draw_app(f, &mut st));
+    t.assert_clean();
+
+    assert!(t.click("btn_inc", |f| draw_app(f, &mut st)));
+    assert_eq!(st.count, 1);
+
+    assert!(t.resize(920, 440, 2));
+    t.frame(|f| draw_app(f, &mut st));
+    t.assert_clean();
+
+    assert!(t.write_png(Path::new("/tmp/myapp_test.png")));
+}
 ```
 
-For the full API cheat sheet, self-discovery commands, starter template, widget recipes, and headless testing guide, see [AGENT.md](AGENT.md). For formally proved invariants and regression/property test coverage, see [INVARIANTS.md](INVARIANTS.md).
+Every scaffolded app and example also ships `tests/zero_alloc_frame.rs`, which installs a counting `#[global_allocator]` to assert `(allocs, reallocs, bytes) == (0, 0, 0)` across steady-state frames.
+
+### Live Runtime Inspection (`KBIT_INSPECT=1`)
+
+Launch any `kbit` app with `KBIT_INSPECT=1` to expose a non-blocking per-PID Unix debug socket (`$XDG_RUNTIME_DIR/kbit-inspect-<pid>.sock`) supporting:
+
+- `INFO` — version, limits, viewport, `last_frame_us`, `frame_count`, overflow state
+- `TREE` — full JSON widget tree (IDs, kinds, rects, layers, focus)
+- `LINT` — live layout lint report
+- `CLICK`, `DBLCLICK`, `RCLICK`, `MOVE`, `DRAG`, `SCROLL`, `HSCROLL`, `KEY`, `TYPE` — synthetic input injection by widget ID or pixel coordinates
+- `SNAP <path.png>` — offscreen PNG snapshot of the live UI
+- `QUIT` — clean shutdown
+
+`./tools/kbit-verify.py` automates this entire live check alongside `Threads=1`, `VmRSS`, post-idle `frame_count`, and `ldd` auditing.
+
+## Documentation
+
+- [AGENTS.md](AGENTS.md) — Compact agent contract, DX CLI quick reference, and the 5 critical rules.
+- [INVARIANTS.md](INVARIANTS.md) — Formally proved safety, memory, layout, text, OS utility, and Wayland protocol invariants (`INV-1.1`–`INV-9.1`).
