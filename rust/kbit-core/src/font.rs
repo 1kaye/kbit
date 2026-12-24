@@ -101,8 +101,8 @@ const FONT8X16: [[u8; 16]; 95] = [
     [0x00, 0x00, 0x00, 0x00, 0x00, 0x32, 0x4C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
 ];
 
-const fn transpose_font8x16(bold: bool) -> [[u8; 95]; 16] {
-    let mut out = [[0u8; 95]; 16];
+const fn transpose_font8x16(bold: bool) -> [[u8; 128]; 16] {
+    let mut out = [[0u8; 128]; 16];
     let mut row = 0;
     while row < 16 {
         let mut ch = 0;
@@ -116,9 +116,12 @@ const fn transpose_font8x16(bold: bool) -> [[u8; 95]; 16] {
     out
 }
 
-const fn ascii_lsb_always_zero() -> bool {
+const fn ascii_invariants_ok() -> bool {
     let mut ch = 0;
     while ch < 95 {
+        if FONT8X16[ch][0] != 0 || FONT8X16[ch][1] != 0 || FONT8X16[ch][15] != 0 {
+            return false;
+        }
         let mut r = 0;
         while r < 16 {
             if (FONT8X16[ch][r] & 1) != 0 {
@@ -131,10 +134,10 @@ const fn ascii_lsb_always_zero() -> bool {
     true
 }
 
-const _: () = assert!(ascii_lsb_always_zero());
+const _: () = assert!(ascii_invariants_ok());
 
-const FONT8X16_BY_ROW: [[u8; 95]; 16] = transpose_font8x16(false);
-const FONT8X16_BOLD_BY_ROW: [[u8; 95]; 16] = transpose_font8x16(true);
+const FONT8X16_BY_ROW: [[u8; 128]; 16] = transpose_font8x16(false);
+const FONT8X16_BOLD_BY_ROW: [[u8; 128]; 16] = transpose_font8x16(true);
 
 const EXTRA_GLYPHS: [(u32, [u8; 16]); 92] = [
     (0x00A2, [0, 0, 0, 0x10, 0x10, 0x3C, 0x52, 0x50, 0x50, 0x50, 0x52, 0x3C, 0x10, 0x10, 0, 0]),
@@ -231,24 +234,29 @@ const EXTRA_GLYPHS: [(u32, [u8; 16]); 92] = [
     (0x2717, [0, 0, 0, 0, 0x66, 0x3C, 0x18, 0x18, 0x3C, 0x66, 0, 0, 0, 0, 0, 0]),
 ];
 
-const MASK4: [[u32; 4]; 16] = [
-    [0, 0, 0, 0],
-    [0, 0, 0, !0],
-    [0, 0, !0, 0],
-    [0, 0, !0, !0],
-    [0, !0, 0, 0],
-    [0, !0, 0, !0],
-    [0, !0, !0, 0],
-    [0, !0, !0, !0],
-    [!0, 0, 0, 0],
-    [!0, 0, 0, !0],
-    [!0, 0, !0, 0],
-    [!0, 0, !0, !0],
-    [!0, !0, 0, 0],
-    [!0, !0, 0, !0],
-    [!0, !0, !0, 0],
-    [!0, !0, !0, !0],
-];
+#[repr(C, align(32))]
+struct Mask8Table([[u32; 8]; 256]);
+
+const fn build_mask8() -> Mask8Table {
+    let mut out = [[0u32; 8]; 256];
+    let mut i = 0;
+    while i < 256 {
+        out[i] = [
+            if (i & 0x80) != 0 { !0u32 } else { 0u32 },
+            if (i & 0x40) != 0 { !0u32 } else { 0u32 },
+            if (i & 0x20) != 0 { !0u32 } else { 0u32 },
+            if (i & 0x10) != 0 { !0u32 } else { 0u32 },
+            if (i & 0x08) != 0 { !0u32 } else { 0u32 },
+            if (i & 0x04) != 0 { !0u32 } else { 0u32 },
+            if (i & 0x02) != 0 { !0u32 } else { 0u32 },
+            if (i & 0x01) != 0 { !0u32 } else { 0u32 },
+        ];
+        i += 1;
+    }
+    Mask8Table(out)
+}
+
+static MASK8: Mask8Table = build_mask8();
 
 const fn build_mask4_2x() -> [[u32; 8]; 16] {
     let mut out = [[0u32; 8]; 16];
@@ -980,25 +988,16 @@ fn buf_ok(buf: &[u32], bw: i32, bh: i32, stride: i32) -> bool {
 }
 
 #[inline(always)]
-fn blit_row4(dst: &mut [u32; 4], mk: &[u32; 4], px: u32) {
+fn blit_row8_mask(dst: &mut [u32; 8], bits: u8, px: u32) {
+    let mk = &MASK8.0[bits as usize];
     dst[0] = (dst[0] & !mk[0]) | (px & mk[0]);
     dst[1] = (dst[1] & !mk[1]) | (px & mk[1]);
     dst[2] = (dst[2] & !mk[2]) | (px & mk[2]);
     dst[3] = (dst[3] & !mk[3]) | (px & mk[3]);
-}
-
-#[inline(always)]
-fn blit_row8_mask(dst: &mut [u32; 8], bits: u8, px: u32) {
-    let mk0 = &MASK4[(bits >> 4) as usize];
-    let mk1 = &MASK4[(bits & 15) as usize];
-    dst[0] = (dst[0] & !mk0[0]) | (px & mk0[0]);
-    dst[1] = (dst[1] & !mk0[1]) | (px & mk0[1]);
-    dst[2] = (dst[2] & !mk0[2]) | (px & mk0[2]);
-    dst[3] = (dst[3] & !mk0[3]) | (px & mk0[3]);
-    dst[4] = (dst[4] & !mk1[0]) | (px & mk1[0]);
-    dst[5] = (dst[5] & !mk1[1]) | (px & mk1[1]);
-    dst[6] = (dst[6] & !mk1[2]) | (px & mk1[2]);
-    dst[7] = (dst[7] & !mk1[3]) | (px & mk1[3]);
+    dst[4] = (dst[4] & !mk[4]) | (px & mk[4]);
+    dst[5] = (dst[5] & !mk[5]) | (px & mk[5]);
+    dst[6] = (dst[6] & !mk[6]) | (px & mk[6]);
+    dst[7] = (dst[7] & !mk[7]) | (px & mk[7]);
 }
 
 #[inline(always)]
@@ -1027,17 +1026,56 @@ fn blit_row16_2x_pair(d0: &mut [u32; 16], d1: &mut [u32; 16], bits: u8, px: u32)
 
 #[inline(always)]
 fn blit_row16_mask(row: &mut [u32; 16], m16: u16, px: u32) {
-    let mk0 = &MASK4[((m16 >> 12) & 15) as usize];
-    let mk1 = &MASK4[((m16 >> 8) & 15) as usize];
-    let mk2 = &MASK4[((m16 >> 4) & 15) as usize];
-    let mk3 = &MASK4[(m16 & 15) as usize];
+    let mk0 = &MASK8.0[(m16 >> 8) as usize];
+    let mk1 = &MASK8.0[(m16 & 0xFF) as usize];
     let (a, b) = row.split_at_mut(8);
-    let (a0, a1) = a.split_at_mut(4);
-    let (b0, b1) = b.split_at_mut(4);
-    blit_row4(a0.try_into().unwrap(), mk0, px);
-    blit_row4(a1.try_into().unwrap(), mk1, px);
-    blit_row4(b0.try_into().unwrap(), mk2, px);
-    blit_row4(b1.try_into().unwrap(), mk3, px);
+    blit_row8_array(a.try_into().unwrap(), mk0, px);
+    blit_row8_array(b.try_into().unwrap(), mk1, px);
+}
+
+#[inline(always)]
+fn blit_glyph_1x_rows(
+    buf: &mut [u32],
+    stride: usize,
+    x: usize,
+    y_start: usize,
+    rows: &[u8],
+    px: u32,
+    bold: bool,
+) {
+    let n = rows.len();
+    let width = if bold { 9 } else { 8 };
+    if n == 0 || stride < width {
+        return;
+    }
+    let start = y_start * stride + x;
+    let end = start + (n - 1) * stride + width;
+    let mut rem = &mut buf[start..end];
+    if !bold {
+        for (i, &bits) in rows.iter().enumerate() {
+            if bits != 0 {
+                let dst: &mut [u32; 8] = (&mut rem[..8]).try_into().unwrap();
+                blit_row8_mask(dst, bits, px);
+            }
+            if i + 1 < n {
+                rem = &mut rem[stride..];
+            }
+        }
+    } else {
+        for (i, &bits) in rows.iter().enumerate() {
+            if bits != 0 {
+                let m = bits | (bits >> 1);
+                let dst: &mut [u32; 8] = (&mut rem[..8]).try_into().unwrap();
+                blit_row8_mask(dst, m, px);
+                if (bits & 0x01) != 0 {
+                    rem[8] = px;
+                }
+            }
+            if i + 1 < n {
+                rem = &mut rem[stride..];
+            }
+        }
+    }
 }
 
 #[inline(always)]
@@ -1050,33 +1088,58 @@ fn blit_glyph_1x_fast(
     px: u32,
     bold: bool,
 ) {
-    let width = if bold { 9 } else { 8 };
-    if stride < width {
+    blit_glyph_1x_rows(buf, stride, x, y, g, px, bold);
+}
+
+#[inline(always)]
+fn blit_glyph_2x_rows(
+    buf: &mut [u32],
+    stride: usize,
+    x: usize,
+    y_start: usize,
+    rows: &[u8],
+    px: u32,
+    bold: bool,
+) {
+    let n = rows.len();
+    let width = if bold { 17 } else { 16 };
+    if n == 0 || stride < width {
         return;
     }
-    let start = y * stride + x;
-    let end = start + 15 * stride + width;
-    let area = &mut buf[start..end];
+    let start = y_start * stride + x;
+    let end = start + (2 * n - 1) * stride + width;
+    let mut rem = &mut buf[start..end];
+    let stride2 = stride * 2;
     if !bold {
-        for (row_slice, &bits) in area.chunks_mut(stride).zip(g.iter()) {
-            if bits == 0 {
-                continue;
+        for (i, &bits) in rows.iter().enumerate() {
+            if bits != 0 {
+                let (r0, r1) = rem.split_at_mut(stride);
+                let d0: &mut [u32; 16] = (&mut r0[..16]).try_into().unwrap();
+                let d1: &mut [u32; 16] = (&mut r1[..16]).try_into().unwrap();
+                blit_row16_2x_pair(d0, d1, bits, px);
             }
-            if let Ok(dst) = <&mut [u32; 8]>::try_from(&mut row_slice[..8]) {
-                blit_row8_mask(dst, bits, px);
+            if i + 1 < n {
+                rem = &mut rem[stride2..];
             }
         }
     } else {
-        for (row_slice, &bits) in area.chunks_mut(stride).zip(g.iter()) {
-            if bits == 0 {
-                continue;
+        for (i, &bits) in rows.iter().enumerate() {
+            if bits != 0 {
+                let raw = ((EXP2[(bits >> 4) as usize] as u16) << 8)
+                    | (EXP2[(bits & 15) as usize] as u16);
+                let m16 = raw | (raw >> 1);
+                let (r0, r1) = rem.split_at_mut(stride);
+                let d0: &mut [u32; 16] = (&mut r0[..16]).try_into().unwrap();
+                let d1: &mut [u32; 16] = (&mut r1[..16]).try_into().unwrap();
+                blit_row16_mask(d0, m16, px);
+                blit_row16_mask(d1, m16, px);
+                if (bits & 0x01) != 0 {
+                    r0[16] = px;
+                    r1[16] = px;
+                }
             }
-            let m = bits | (bits >> 1);
-            if let Ok(dst) = <&mut [u32; 8]>::try_from(&mut row_slice[..8]) {
-                blit_row8_mask(dst, m, px);
-            }
-            if (bits & 0x01) != 0 {
-                row_slice[8] = px;
+            if i + 1 < n {
+                rem = &mut rem[stride2..];
             }
         }
     }
@@ -1092,42 +1155,7 @@ fn blit_glyph_2x_fast(
     px: u32,
     bold: bool,
 ) {
-    let width = if bold { 17 } else { 16 };
-    if stride < width {
-        return;
-    }
-    let start = y * stride + x;
-    let end = start + 31 * stride + width;
-    let area = &mut buf[start..end];
-    let stride2 = stride * 2;
-    if !bold {
-        for (pair, &bits) in area.chunks_mut(stride2).zip(g.iter()) {
-            if bits == 0 {
-                continue;
-            }
-            let (r0, r1) = pair.split_at_mut(stride);
-            let d0: &mut [u32; 16] = (&mut r0[..16]).try_into().unwrap();
-            let d1: &mut [u32; 16] = (&mut r1[..16]).try_into().unwrap();
-            blit_row16_2x_pair(d0, d1, bits, px);
-        }
-    } else {
-        for (pair, &bits) in area.chunks_mut(stride2).zip(g.iter()) {
-            if bits == 0 {
-                continue;
-            }
-            let raw = ((EXP2[(bits >> 4) as usize] as u16) << 8) | (EXP2[(bits & 15) as usize] as u16);
-            let m16 = raw | (raw >> 1);
-            let (r0, r1) = pair.split_at_mut(stride);
-            let d0: &mut [u32; 16] = (&mut r0[..16]).try_into().unwrap();
-            let d1: &mut [u32; 16] = (&mut r1[..16]).try_into().unwrap();
-            blit_row16_mask(d0, m16, px);
-            blit_row16_mask(d1, m16, px);
-            if (bits & 0x01) != 0 {
-                r0[16] = px;
-                r1[16] = px;
-            }
-        }
-    }
+    blit_glyph_2x_rows(buf, stride, x, y, g, px, bold);
 }
 
 #[inline]
@@ -1145,21 +1173,27 @@ fn blit_ascii_run_1x(
         return;
     }
     let width = count * 8;
+    if stride < width {
+        return;
+    }
     let start = (y + 2) * stride + x;
     let end = start + 12 * stride + width;
-    let area = &mut buf[start..end];
+    let mut rem = &mut buf[start..end];
     let rows = if bold {
         &FONT8X16_BOLD_BY_ROW[2..15]
     } else {
         &FONT8X16_BY_ROW[2..15]
     };
-    for (row_slice, row_table) in area.chunks_mut(stride).zip(rows.iter()) {
-        let (chunks, _) = row_slice[..width].as_chunks_mut::<8>();
+    for (r, row_table) in rows.iter().enumerate() {
+        let (chunks, _) = rem[..width].as_chunks_mut::<8>();
         for (dst_chunk, &gi) in chunks.iter_mut().zip(glyph_idx.iter()) {
-            let bits = row_table[gi as usize];
+            let bits = row_table[(gi & 127) as usize];
             if bits != 0 {
                 blit_row8_mask(dst_chunk, bits, px);
             }
+        }
+        if r < 12 {
+            rem = &mut rem[stride..];
         }
     }
 }
@@ -1179,29 +1213,35 @@ fn blit_ascii_run_2x(
         return;
     }
     let width = count * 16;
+    if stride < width {
+        return;
+    }
     let start = (y + 4) * stride + x;
     let end = start + 25 * stride + width;
-    let area = &mut buf[start..end];
+    let mut rem = &mut buf[start..end];
     let stride2 = stride * 2;
     if !bold {
-        for (pair, row_table) in area.chunks_mut(stride2).zip(&FONT8X16_BY_ROW[2..15]) {
-            let (r0, r1) = pair.split_at_mut(stride);
+        for (r, row_table) in FONT8X16_BY_ROW[2..15].iter().enumerate() {
+            let (r0, r1) = rem.split_at_mut(stride);
             let (s0, _) = r0[..width].as_chunks_mut::<16>();
             let (s1, _) = r1[..width].as_chunks_mut::<16>();
             for ((c0, c1), &gi) in s0.iter_mut().zip(s1.iter_mut()).zip(glyph_idx.iter()) {
-                let bits = row_table[gi as usize];
+                let bits = row_table[(gi & 127) as usize];
                 if bits != 0 {
                     blit_row16_2x_pair(c0, c1, bits, px);
                 }
             }
+            if r < 12 {
+                rem = &mut rem[stride2..];
+            }
         }
     } else {
-        for (pair, row_table) in area.chunks_mut(stride2).zip(&FONT8X16_BY_ROW[2..15]) {
-            let (r0, r1) = pair.split_at_mut(stride);
+        for (r, row_table) in FONT8X16_BY_ROW[2..15].iter().enumerate() {
+            let (r0, r1) = rem.split_at_mut(stride);
             let (s0, _) = r0[..width].as_chunks_mut::<16>();
             let (s1, _) = r1[..width].as_chunks_mut::<16>();
             for ((c0, c1), &gi) in s0.iter_mut().zip(s1.iter_mut()).zip(glyph_idx.iter()) {
-                let bits = row_table[gi as usize];
+                let bits = row_table[(gi & 127) as usize];
                 if bits != 0 {
                     let raw = ((EXP2[(bits >> 4) as usize] as u16) << 8)
                         | (EXP2[(bits & 15) as usize] as u16);
@@ -1210,47 +1250,29 @@ fn blit_ascii_run_2x(
                     blit_row16_mask(c1, m16, px);
                 }
             }
+            if r < 12 {
+                rem = &mut rem[stride2..];
+            }
         }
     }
 }
 
+#[cold]
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn draw_builtin_glyph_styled(
+fn draw_builtin_glyph_slow(
     buf: &mut [u32],
     bw: i32,
     bh: i32,
     stride: i32,
     x: i32,
     y: i32,
-    cp: u32,
-    fg: u32,
+    g: &[u8; 16],
+    px: u32,
     sc: i32,
-    style: TextStyle,
+    bold_dx: i32,
+    italic: bool,
 ) {
-    if !buf_ok(buf, bw, bh, stride) {
-        return;
-    }
-    let g = glyph_bitmap(cp);
-    let px = rgb_to_xrgb(fg);
-    let bold = style.contains(TextStyle::BOLD);
-    let italic = style.contains(TextStyle::ITALIC);
-    let bold_dx = if bold { if sc > 1 { sc / 2 } else { 1 } } else { 0 };
-
-    if !italic
-        && sc <= 2
-        && x >= 0
-        && y >= 0
-        && (x as i64) + (FONT_W as i64) * (sc as i64) + (bold_dx as i64) <= (bw as i64)
-        && (y as i64) + (FONT_H as i64) * (sc as i64) <= (bh as i64)
-    {
-        if sc == 1 {
-            blit_glyph_1x_fast(buf, stride as usize, x as usize, y as usize, g, px, bold);
-        } else {
-            blit_glyph_2x_fast(buf, stride as usize, x as usize, y as usize, g, px, bold);
-        }
-        return;
-    }
-
     let stride_u = stride as usize;
     let sc64 = sc as i64;
     let bw64 = bw as i64;
@@ -1292,6 +1314,75 @@ fn draw_builtin_glyph_styled(
             }
         }
     }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn draw_builtin_glyph_styled(
+    buf: &mut [u32],
+    bw: i32,
+    bh: i32,
+    stride: i32,
+    x: i32,
+    y: i32,
+    cp: u32,
+    fg: u32,
+    sc: i32,
+    style: TextStyle,
+) {
+    if !buf_ok(buf, bw, bh, stride) {
+        return;
+    }
+    let idx = cp.wrapping_sub(0x20);
+    let is_ascii = idx < 95;
+    let g = if is_ascii {
+        &FONT8X16[idx as usize]
+    } else {
+        glyph_bitmap_extra(cp)
+    };
+    let px = rgb_to_xrgb(fg);
+    let bold = style.contains(TextStyle::BOLD);
+    let italic = style.contains(TextStyle::ITALIC);
+    let bold_dx = if bold { if sc > 1 { sc / 2 } else { 1 } } else { 0 };
+
+    if !italic
+        && sc <= 2
+        && x >= 0
+        && y >= 0
+        && (x as i64) + (FONT_W as i64) * (sc as i64) + (bold_dx as i64) <= (bw as i64)
+        && (y as i64) + (FONT_H as i64) * (sc as i64) <= (bh as i64)
+    {
+        if sc == 1 {
+            if is_ascii {
+                blit_glyph_1x_rows(
+                    buf,
+                    stride as usize,
+                    x as usize,
+                    (y as usize) + 2,
+                    &g[2..15],
+                    px,
+                    bold,
+                );
+            } else {
+                blit_glyph_1x_fast(buf, stride as usize, x as usize, y as usize, g, px, bold);
+            }
+        } else if is_ascii {
+            blit_glyph_2x_rows(
+                buf,
+                stride as usize,
+                x as usize,
+                (y as usize) + 4,
+                &g[2..15],
+                px,
+                bold,
+            );
+        } else {
+            blit_glyph_2x_fast(buf, stride as usize, x as usize, y as usize, g, px, bold);
+        }
+        return;
+    }
+
+    draw_builtin_glyph_slow(buf, bw, bh, stride, x, y, g, px, sc, bold_dx, italic);
 }
 
 #[allow(clippy::too_many_arguments)]
