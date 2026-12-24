@@ -559,7 +559,6 @@ impl TestHarness {
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn drag_xy<F>(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, steps: i32, mut draw: F)
     where
         F: FnMut(&mut UiFrame<'_, '_>),

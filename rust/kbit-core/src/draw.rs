@@ -1065,7 +1065,6 @@ fn horiz_filter_xrgb(
     out[right_start..tw].fill(c1);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn vert_blend_xrgb(
     drow: &mut [u32],
     h0: &[u32; IMG_TILE_W],
@@ -1203,7 +1202,6 @@ const fn scale_premul_scalar(p: u32, g32: u32) -> u32 {
     b | (g << 8) | (r << 16) | (a << 24)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn vert_blend_alpha(
     drow: &mut [u32],
     h0: &[u32; IMG_TILE_W],

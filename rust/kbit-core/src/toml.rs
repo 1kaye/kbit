@@ -58,8 +58,8 @@ fn find_byte(bytes: &[u8], start: usize, needle: u8) -> Option<usize> {
     let (chunks, rem) = slice.as_chunks::<16>();
     for (ci, c) in chunks.iter().enumerate() {
         let mut hit = 0u16;
-        for i in 0..16 {
-            hit |= u16::from(c[i] == needle) << i;
+        for (i, &x) in c.iter().enumerate() {
+            hit |= u16::from(x == needle) << i;
         }
         if hit != 0 {
             return Some(start + ci * 16 + hit.trailing_zeros() as usize);
@@ -80,8 +80,7 @@ fn find_any2(bytes: &[u8], start: usize, a: u8, b: u8) -> Option<usize> {
     let (chunks, rem) = slice.as_chunks::<16>();
     for (ci, c) in chunks.iter().enumerate() {
         let mut hit = 0u16;
-        for i in 0..16 {
-            let x = c[i];
+        for (i, &x) in c.iter().enumerate() {
             hit |= u16::from(x == a || x == b) << i;
         }
         if hit != 0 {
@@ -103,8 +102,7 @@ fn find_any3(bytes: &[u8], start: usize, a: u8, b: u8, c0: u8) -> Option<usize> 
     let (chunks, rem) = slice.as_chunks::<16>();
     for (ci, c) in chunks.iter().enumerate() {
         let mut hit = 0u16;
-        for i in 0..16 {
-            let x = c[i];
+        for (i, &x) in c.iter().enumerate() {
             hit |= u16::from(x == a || x == b || x == c0) << i;
         }
         if hit != 0 {

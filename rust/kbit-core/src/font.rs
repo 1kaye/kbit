@@ -524,8 +524,8 @@ fn find_newline(bytes: &[u8]) -> Option<usize> {
     let (chunks32, rem32) = bytes.as_chunks::<32>();
     for (ci, c) in chunks32.iter().enumerate() {
         let mut hit = 0u32;
-        for i in 0..32 {
-            hit |= u32::from(c[i] == b'\n') << i;
+        for (i, &x) in c.iter().enumerate() {
+            hit |= u32::from(x == b'\n') << i;
         }
         if hit != 0 {
             return Some(ci * 32 + hit.trailing_zeros() as usize);
@@ -535,8 +535,8 @@ fn find_newline(bytes: &[u8]) -> Option<usize> {
     let (chunks16, rem16) = rem32.as_chunks::<16>();
     for (ci, c) in chunks16.iter().enumerate() {
         let mut hit = 0u16;
-        for i in 0..16 {
-            hit |= u16::from(c[i] == b'\n') << i;
+        for (i, &x) in c.iter().enumerate() {
+            hit |= u16::from(x == b'\n') << i;
         }
         if hit != 0 {
             return Some(base32 + ci * 16 + hit.trailing_zeros() as usize);
@@ -1242,20 +1242,18 @@ fn blit_ascii_run_2x(
 
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 fn draw_builtin_glyph_slow(
     buf: &mut [u32],
-    bw: i32,
-    bh: i32,
-    stride: i32,
-    x: i32,
-    y: i32,
+    dims: (i32, i32, i32),
+    pos: (i32, i32),
     g: &[u8; 16],
     px: u32,
     sc: i32,
-    bold_dx: i32,
-    italic: bool,
+    style: (i32, bool),
 ) {
+    let (bw, bh, stride) = dims;
+    let (x, y) = pos;
+    let (bold_dx, italic) = style;
     let stride_u = stride as usize;
     let sc64 = sc as i64;
     let bw64 = bw as i64;
@@ -1365,7 +1363,7 @@ fn draw_builtin_glyph_styled(
         return;
     }
 
-    draw_builtin_glyph_slow(buf, bw, bh, stride, x, y, g, px, sc, bold_dx, italic);
+    draw_builtin_glyph_slow(buf, (bw, bh, stride), (x, y), g, px, sc, (bold_dx, italic));
 }
 
 #[allow(clippy::too_many_arguments)]

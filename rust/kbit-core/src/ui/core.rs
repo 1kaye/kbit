@@ -86,11 +86,6 @@ impl CoreRuntime {
         }
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn reset(&mut self) {
-        self.begin_frame(self.last_scale);
-    }
-
     pub(crate) fn begin_frame(&mut self, scale: i32) {
         self.last_scale = scale.max(1);
         self.frame_seq = self.frame_seq.wrapping_add(1);
@@ -1006,13 +1001,11 @@ impl Ui {
         out
     }
 
-    #[allow(dead_code)]
     #[inline(always)]
     pub(crate) fn cur_layout(&self) -> Option<&Layout> {
         self.stack.last()
     }
 
-    #[allow(dead_code)]
     #[inline(always)]
     pub(crate) fn cur_layout_mut(&mut self) -> Option<&mut Layout> {
         self.stack.last_mut()
@@ -1041,7 +1034,6 @@ impl Ui {
         }
     }
 
-    #[allow(dead_code)]
     #[inline(always)]
     pub(crate) fn left_drag_held(&self) -> bool {
         self.mouse_down(BTN_LEFT) && !self.mouse_released(BTN_LEFT)
@@ -1519,7 +1511,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         self.ui.wants_redraw = true;
     }
 
-    #[allow(dead_code)]
     pub(crate) fn draw_shadow_box(&mut self, r: Rect, bg: u32, bdr: u32) {
         self.with_canvas(|c| draw_shadow_box_on_canvas(c, r, bg, bdr));
     }

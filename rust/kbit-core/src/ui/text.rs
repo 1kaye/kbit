@@ -134,21 +134,6 @@ impl Default for TextRuntime {
 }
 
 impl TextRuntime {
-    #[allow(dead_code)]
-    pub(crate) fn reset(&mut self) {
-        for s in &mut self.slots {
-            s.used = false;
-        }
-        self.focus_track_id.clear();
-        for u in &mut self.undo_nodes {
-            u.valid = false;
-        }
-        self.undo_head = 0;
-        for w in &mut self.wcache {
-            w.used = false;
-        }
-    }
-
     fn slot_lookup(&mut self, nid: &str, create: bool) -> Option<usize> {
         if nid.is_empty() {
             return None;
@@ -917,7 +902,6 @@ fn ml_pos_info(
     (line, x, lls, lls + lvl)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn ml_move_vertical(
     ce: &WrapCacheEntry,
     s: &str,
@@ -1260,7 +1244,6 @@ struct KeyParams {
 }
 
 impl<'ui, 'fb> UiFrame<'ui, 'fb> {
-    #[allow(dead_code)]
     pub(crate) fn set_ime_rect(&mut self, r: Rect) {
         self.ui.ime_want_active = true;
         self.ui.ime_rect = r;
@@ -2947,7 +2930,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         edited
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn text_input(
         &mut self,
         id: &str,
@@ -2964,7 +2946,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         self.text_input_ex(id, buf, max_bytes, width_log, &opts, out_submitted)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn text_input_ex(
         &mut self,
         id: &str,
