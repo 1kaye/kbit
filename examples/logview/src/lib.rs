@@ -4,8 +4,7 @@ use kbit_core::draw;
 use kbit_core::font;
 use kbit_core::kfmt;
 use kbit_core::types::{
-    BtnStyle, FONT_H, FONT_W, IdStr, LabelStr, Rect, ScrollState, SmallStr, ValueStr,
-    is_enter_key,
+    BtnStyle, FONT_H, FONT_W, LabelStr, ScrollState, SmallStr, ValueStr, is_enter_key,
 };
 use kbit_core::ui::UiFrame;
 use std::path::Path;
@@ -198,15 +197,13 @@ impl AppState {
         self.summary_scroll = 0;
         self.detail_scroll = 0;
         self.show_detail = false;
-        self.list.selected_idx = if self.filtered.is_empty() { -1 } else { 0 };
-        let mut msg = LabelStr::new();
-        let txt = kfmt!(
-            &mut msg,
+        self.list.selected_idx = 0;
+        let msg = kfmt!(
             "Loaded {} ({} lines)",
             truncate_str(name, 22),
             self.lines.len()
         );
-        self.status.set(txt);
+        self.status.set(&msg);
     }
 
     fn reindex(&mut self) {
@@ -289,20 +286,15 @@ impl AppState {
         }
 
         if self.filtered.is_empty() {
-            self.list.selected_idx = -1;
-            self.show_detail = false;
-        } else if self.list.selected_idx < 0 {
             self.list.selected_idx = 0;
-        } else if self.list.selected_idx as usize >= self.filtered.len() {
-            self.list.selected_idx = (self.filtered.len() - 1) as i32;
+            self.show_detail = false;
+        } else if self.list.selected_idx >= self.filtered.len() {
+            self.list.selected_idx = self.filtered.len() - 1;
         }
     }
 
     pub fn selected_entry(&self) -> Option<(usize, LineEntry)> {
-        if self.list.selected_idx < 0 {
-            return None;
-        }
-        let line_idx = *self.filtered.get(self.list.selected_idx as usize)?;
+        let line_idx = *self.filtered.get(self.list.selected_idx)?;
         let entry = *self.lines.get(line_idx)?;
         Some((line_idx, entry))
     }
@@ -480,174 +472,172 @@ fn level_color(t: &kbit_core::Theme, level: Level) -> u32 {
     }
 }
 
+fn logical_text_w(text: &str, sc: i32) -> i32 {
+    (font::text_width(text, sc) + sc - 1) / sc
+}
+
+fn copy_line(frame: &mut UiFrame<'_, '_>, status: &mut LabelStr, line: &str) {
+    let msg = if frame.ui.clipboard_write(line) {
+        "Line copied"
+    } else {
+        "Copy unavailable"
+    };
+    status.set(msg);
+    frame.toast(msg, 1500);
+}
+
 pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
     let t = frame.theme;
     let sc = frame.scale();
 
-    frame.topbar_begin("topbar", 34);
-    frame.label("brand", "logview", t.accent);
+    frame.topbar("topbar", 34, |f| {
+        f.label("brand", "logview", t.accent);
+        f.badge(
+            "file_badge",
+            truncate_str(app.source_name.as_str(), 24),
+            t.text_pri,
+            t.pill_bg,
+            t.pill_bdr,
+            false,
+        );
 
-    let mut fname_buf = SmallStr::<28>::new();
-    let fname = kfmt!(&mut fname_buf, "{}", truncate_str(app.source_name.as_str(), 24));
-    frame.badge("file_badge", fname, t.text_pri, t.pill_bg, t.pill_bdr, false);
+        let err_txt = kfmt!("{} ERR", app.err_count);
+        let warn_txt = kfmt!("{} WARN", app.warn_count);
+        let tail_w = f.measure_badge_w(&err_txt) + f.measure_badge_w(&warn_txt) + 8;
+        f.right(tail_w, |f| {
+            f.badge(
+                "err_badge",
+                &err_txt,
+                if app.err_count > 0 { t.red } else { t.text_sec },
+                if app.err_count > 0 { t.red_bg } else { t.pill_bg },
+                if app.err_count > 0 { t.red_bdr } else { t.pill_bdr },
+                false,
+            );
+            f.badge(
+                "warn_badge",
+                &warn_txt,
+                if app.warn_count > 0 { t.amber } else { t.text_sec },
+                if app.warn_count > 0 { t.amber_bg } else { t.pill_bg },
+                if app.warn_count > 0 { t.amber_bdr } else { t.pill_bdr },
+                false,
+            );
+        });
+    });
 
-    let mut err_buf = SmallStr::<20>::new();
-    let err_txt = kfmt!(&mut err_buf, "{} ERR", app.err_count);
-    let mut warn_buf = SmallStr::<20>::new();
-    let warn_txt = kfmt!(&mut warn_buf, "{} WARN", app.warn_count);
-    let tail_w = frame.measure_badge_w(err_txt) + frame.measure_badge_w(warn_txt) + frame.sc_px(8);
-    frame.spacer_flex(tail_w);
-
-    frame.badge(
-        "err_badge",
-        err_txt,
-        if app.err_count > 0 { t.red } else { t.text_sec },
-        if app.err_count > 0 { t.red_bg } else { t.pill_bg },
-        if app.err_count > 0 { t.red_bdr } else { t.pill_bdr },
-        false,
-    );
-    frame.badge(
-        "warn_badge",
-        warn_txt,
-        if app.warn_count > 0 { t.amber } else { t.text_sec },
-        if app.warn_count > 0 { t.amber_bg } else { t.pill_bg },
-        if app.warn_count > 0 { t.amber_bdr } else { t.pill_bdr },
-        false,
-    );
-    frame.topbar_end();
-
-    frame.body_begin("body", 24, 12, 6);
-    let drop_rect = frame.available_rect();
-    let mut dropped = String::new();
-    if frame.take_drop(drop_rect, &mut dropped) {
-        let ok = app.handle_dropped_uris(&dropped);
-        if ok {
-            frame.toast("File loaded", 1600);
-        } else {
-            frame.toast("Skipped invalid drop", 1600);
+    frame.body("body", 24, 12, 6, |f| {
+        let drop_rect = f.available_rect();
+        let mut dropped = String::new();
+        if f.take_drop(drop_rect, &mut dropped) {
+            let msg = if app.handle_dropped_uris(&dropped) {
+                "File loaded"
+            } else {
+                "Skipped invalid drop"
+            };
+            f.toast(msg, 1600);
         }
-    }
 
-    frame.tabs("nav", &TABS, &mut app.tab);
-    frame.divider();
+        f.tabs("nav", &TABS, &mut app.tab);
+        f.divider();
 
-    match app.tab {
-        0 => draw_logs(frame, app, sc),
-        _ => draw_summary(frame, app, sc),
-    }
-
-    frame.body_end();
+        match app.tab {
+            0 => draw_logs(f, app),
+            _ => draw_summary(f, app),
+        }
+    });
 
     if app.show_detail {
         draw_detail_modal(frame, app);
     }
 
-    frame.statusbar_begin("status", 24);
-    let mut stat_buf = SmallStr::<48>::new();
-    let stat_txt = kfmt!(
-        &mut stat_buf,
-        "{}/{} | {}E {}W {}I",
-        app.filtered.len(),
-        app.lines.len(),
-        app.err_count,
-        app.warn_count,
-        app.info_count
-    );
-    let stat_w = font::text_width(stat_txt, sc) + frame.sc_px(8);
-    let left_txt = truncate_str(app.status.as_str(), 44);
-    frame.label("status_msg", left_txt, t.text_sec);
-    frame.spacer_flex(stat_w);
-    frame.label("status_stats", stat_txt, t.text_dim);
-    frame.statusbar_end();
+    frame.statusbar("status", 24, |f| {
+        let stat_txt = kfmt!(
+            "{}/{} | {}E {}W {}I",
+            app.filtered.len(),
+            app.lines.len(),
+            app.err_count,
+            app.warn_count,
+            app.info_count
+        );
+        f.label("status_msg", truncate_str(app.status.as_str(), 44), t.text_sec);
+        f.right(logical_text_w(&stat_txt, sc) + 8, |f| {
+            f.label("status_stats", &stat_txt, t.text_dim);
+        });
+    });
 }
 
-fn draw_logs(frame: &mut UiFrame<'_, '_>, app: &mut AppState, sc: i32) {
+fn draw_logs(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
     let t = frame.theme;
+    let sc = frame.scale();
     let gap = 6;
-    let gap_px = frame.sc_px(gap);
     let wrap_lbl = if app.wrap { "Wrap:On" } else { "Wrap:Off" };
-    let btns_px = frame.measure_button_w("Open")
+    let btns_w = frame.measure_button_w("Open")
         + frame.measure_button_w("Copy")
         + frame.measure_button_w(wrap_lbl)
         + frame.measure_button_w("Inspect")
-        + gap_px * 4;
-    let avail_search_log = (frame.remaining_w() - btns_px) / sc;
-    let search_w = avail_search_log.clamp(120, 480);
+        + gap * 4;
+    let search_w = (frame.remaining_w() - btns_w).clamp(120, 480);
 
-    frame.row_begin("toolbar", 28, gap);
-    if frame.text_input(
-        "search_input",
-        &mut app.query,
-        QUERY_MAX_BYTES,
-        Some("Filter logs..."),
-        search_w,
-        None,
-    ) {
-        app.rebuild_filter();
-    }
-    if frame.button("btn_open", "Open", BtnStyle::Normal) {
-        app.pending_open = true;
-    }
-    let has_sel = app.selected_entry().is_some();
-    if frame.button(
-        "btn_copy",
-        "Copy",
-        if has_sel {
-            BtnStyle::Normal
-        } else {
-            BtnStyle::Disabled
-        },
-    ) && let Some(line) = app.selected_text()
-    {
-        let ok = frame.ui.clipboard_write(line);
-        if ok {
-            app.status.set("Line copied");
-            frame.toast("Line copied", 1500);
-        } else {
-            app.status.set("Copy unavailable");
-            frame.toast("Copy unavailable", 1500);
+    frame.row("toolbar", 28, gap, |f| {
+        if f.text_input(
+            "search_input",
+            &mut app.query,
+            QUERY_MAX_BYTES,
+            Some("Filter logs..."),
+            search_w,
+        )
+        .changed
+        {
+            app.rebuild_filter();
         }
-    }
-    if frame.button(
-        "btn_wrap",
-        wrap_lbl,
-        if app.wrap {
-            BtnStyle::Primary
-        } else {
+        if f.button("btn_open", "Open", BtnStyle::Normal) {
+            app.pending_open = true;
+        }
+        let has_sel = app.selected_entry().is_some();
+        let sel_style = if has_sel {
             BtnStyle::Normal
-        },
-    ) {
-        app.wrap = !app.wrap;
-    }
-    if frame.button(
-        "btn_inspect",
-        "Inspect",
-        if has_sel {
-            BtnStyle::Primary
         } else {
             BtnStyle::Disabled
-        },
-    ) {
-        app.show_detail = true;
-        app.detail_scroll = 0;
-    }
-    frame.row_end();
+        };
+        if f.button("btn_copy", "Copy", sel_style)
+            && let Some((_, entry)) = app.selected_entry()
+        {
+            let line = &app.content[entry.start..entry.end];
+            copy_line(f, &mut app.status, line);
+        }
+        if f.button(
+            "btn_wrap",
+            wrap_lbl,
+            if app.wrap {
+                BtnStyle::Primary
+            } else {
+                BtnStyle::Normal
+            },
+        ) {
+            app.wrap = !app.wrap;
+        }
+        if f.button(
+            "btn_inspect",
+            "Inspect",
+            if has_sel {
+                BtnStyle::Primary
+            } else {
+                BtnStyle::Disabled
+            },
+        ) {
+            app.show_detail = true;
+            app.detail_scroll = 0;
+        }
+    });
 
-    frame.row_begin("filter_row", 26, 8);
-    if frame.pills("level_pills", &LEVEL_LABELS, &mut app.level_filter) {
-        app.rebuild_filter();
-    }
-    let mut count_buf = LabelStr::new();
-    let count_txt = kfmt!(
-        &mut count_buf,
-        "{} / {} lines",
-        app.filtered.len(),
-        app.lines.len()
-    );
-    let count_w = font::text_width(count_txt, sc) + frame.sc_px(4);
-    frame.spacer_flex(count_w);
-    frame.label("match_count", count_txt, t.text_sec);
-    frame.row_end();
+    frame.row("filter_row", 26, 8, |f| {
+        if f.pills("level_pills", &LEVEL_LABELS, &mut app.level_filter) {
+            app.rebuild_filter();
+        }
+        let count_txt = kfmt!("{} / {} lines", app.filtered.len(), app.lines.len());
+        f.right(logical_text_w(&count_txt, sc) + 4, |f| {
+            f.label("match_count", &count_txt, t.text_sec);
+        });
+    });
 
     frame.scroll_section("LOG LINES");
 
@@ -664,36 +654,29 @@ fn draw_logs(frame: &mut UiFrame<'_, '_>, app: &mut AppState, sc: i32) {
     }
 
     let row_h_log = if app.wrap { 38 } else { 22 };
-    let list_h = frame.remaining_h().max(frame.sc_px(48));
-    let total = app.filtered.len() as i32;
-    let mut open_detail = false;
-
-    frame.scroll_list_begin("log_list", &mut app.list, total, row_h_log, list_h);
-    let mut id_buf = IdStr::new();
-    let mut gutter_buf = SmallStr::<12>::new();
-    let first = app.list.visible_first.max(0);
-    let last = app.list.visible_last.min(total);
+    let list_h = frame.remaining_h().max(48);
     let line_num_w = FONT_W * sc * 5;
     let tag_w = FONT_W * sc * 4;
     let pad_x = frame.sc_px(8);
     let text_gap = frame.sc_px(8);
+    let wrap_pad_y = frame.sc_px(3);
+    let line_gap_y = frame.sc_px(1);
+    let wrap_on = app.wrap;
+    let mut gutter_buf = SmallStr::<12>::new();
+    let mut open_detail = false;
+    let mut clicked_status: Option<(usize, &'static str)> = None;
 
-    for vis_idx in first..last {
-        let line_idx = app.filtered[vis_idx as usize];
-        let entry = app.lines[line_idx];
-        let raw_line = &app.content[entry.start..entry.end];
-        let id = kfmt!(&mut id_buf, "li_{vis_idx}");
-        let mut rr = Rect::ZERO;
-        let (mut clicked, mut hovered) = (false, false);
-        if frame.scroll_list_item(
-            &mut app.list,
-            vis_idx,
-            id,
-            truncate_str(raw_line, 92),
-            Some(&mut rr),
-            Some(&mut clicked),
-            Some(&mut hovered),
-        ) {
+    frame.scroll_list(
+        "log_list",
+        &mut app.list,
+        app.filtered.len(),
+        row_h_log,
+        list_h,
+        |f, vis_idx, item| {
+            let line_idx = app.filtered[vis_idx];
+            let entry = app.lines[line_idx];
+            let raw_line = &app.content[entry.start..entry.end];
+            let rr = item.rect;
             let lcol = level_color(&t, entry.level);
             let txt_col = match entry.level {
                 Level::Error => t.red,
@@ -704,12 +687,9 @@ fn draw_logs(frame: &mut UiFrame<'_, '_>, app: &mut AppState, sc: i32) {
             let gtxt = kfmt!(&mut gutter_buf, "{:>4}", line_idx + 1);
             let text_x = rr.x + pad_x + line_num_w + text_gap + tag_w + text_gap;
             let max_tw = (rr.x + rr.w - pad_x - text_x).max(0);
-            let wrap_on = app.wrap;
             let level_tag = entry.level.tag();
-            let wrap_pad_y = frame.sc_px(3);
-            let line_gap_y = frame.sc_px(1);
-            frame.with_canvas(|c| {
-                if app.list.selected_idx != vis_idx && entry.level == Level::Error {
+            f.with_canvas(|c| {
+                if !item.selected && entry.level == Level::Error {
                     draw::vline(c, rr.x, rr.y, rr.h, t.red, sc * 2);
                 }
                 let ty = if wrap_on {
@@ -749,106 +729,106 @@ fn draw_logs(frame: &mut UiFrame<'_, '_>, app: &mut AppState, sc: i32) {
                     draw::text_clipped(c, text_x, ty, max_tw, raw_line, txt_col);
                 }
             });
-            if clicked {
-                if frame.ui.click_count() >= 2 {
+            if item.clicked {
+                if f.ui.click_count() >= 2 {
                     open_detail = true;
                 } else {
-                    let mut s = LabelStr::new();
-                    let msg = kfmt!(&mut s, "Line {} ({})", line_idx + 1, entry.level.name());
-                    app.status.set(msg);
+                    clicked_status = Some((line_idx + 1, entry.level.name()));
                 }
             }
-        }
-    }
-    frame.scroll_list_end(&mut app.list);
+        },
+    );
 
+    if let Some((line_no, level_name)) = clicked_status {
+        let msg = kfmt!("Line {line_no} ({level_name})");
+        app.status.set(&msg);
+    }
     if open_detail {
         app.show_detail = true;
         app.detail_scroll = 0;
     }
 }
 
-fn draw_summary(frame: &mut UiFrame<'_, '_>, app: &mut AppState, sc: i32) {
+fn draw_summary(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
     let t = frame.theme;
-    let gap_px = frame.sc_px(10);
-    let col_w = ((frame.remaining_w() - gap_px) / 2).max(frame.sc_px(120));
-    let metrics_h = frame.sc_px(102);
+    let col_w = ((frame.remaining_w() - 10) / 2).max(120);
 
     let mut size_buf = ValueStr::new();
     let size_txt = fmt_bytes(&mut size_buf, app.content.len());
-    let mut lines_buf = ValueStr::new();
-    let lines_txt = kfmt!(&mut lines_buf, "{}", app.lines.len());
-    let mut filt_buf = ValueStr::new();
-    let filt_txt = kfmt!(&mut filt_buf, "{}", app.filtered.len());
-    let mut err_buf = ValueStr::new();
-    let err_txt = kfmt!(&mut err_buf, "{}", app.err_count);
-    let mut warn_buf = ValueStr::new();
-    let warn_txt = kfmt!(&mut warn_buf, "{}", app.warn_count);
-    let mut info_buf = ValueStr::new();
-    let info_txt = kfmt!(&mut info_buf, "{}", app.info_count);
-    let mut other_buf = ValueStr::new();
-    let other_txt = kfmt!(&mut other_buf, "{}", app.other_count);
 
-    frame.hbox_begin("sum_metrics", 0, metrics_h, 0, 10);
-    frame.vbox_begin("sum_col_l", col_w, metrics_h, 0, 2);
-    frame.kv_row("kv_file", "File", truncate_str(app.source_name.as_str(), 22), t.text_pri, false);
-    frame.kv_row("kv_size", "Size", size_txt, t.text_pri, false);
-    frame.kv_row("kv_lines", "Lines", lines_txt, t.text_pri, false);
-    frame.kv_row("kv_filtered", "Filtered", filt_txt, t.accent, false);
-    frame.vbox_end();
-
-    frame.vbox_begin("sum_col_r", col_w, metrics_h, 0, 2);
-    frame.kv_row(
-        "kv_errors",
-        "Errors",
-        err_txt,
-        if app.err_count > 0 { t.red } else { t.text_sec },
-        false,
-    );
-    frame.kv_row(
-        "kv_warnings",
-        "Warnings",
-        warn_txt,
-        if app.warn_count > 0 { t.amber } else { t.text_sec },
-        false,
-    );
-    frame.kv_row(
-        "kv_info",
-        "Info",
-        info_txt,
-        if app.info_count > 0 { t.green } else { t.text_sec },
-        false,
-    );
-    frame.kv_row("kv_other", "Other", other_txt, t.text_sec, false);
-    frame.vbox_end();
-    frame.hbox_end();
+    frame.hbox("sum_metrics", 0, 102, 0, 10, |f| {
+        f.col("sum_col_l", col_w, 102, 0, 2, |f| {
+            f.kv_row("kv_file", "File", truncate_str(app.source_name.as_str(), 22), t.text_pri, false);
+            f.kv_row("kv_size", "Size", size_txt, t.text_pri, false);
+            f.kv_row("kv_lines", "Lines", &kfmt!("{}", app.lines.len()), t.text_pri, false);
+            f.kv_row("kv_filtered", "Filtered", &kfmt!("{}", app.filtered.len()), t.accent, false);
+        });
+        f.col("sum_col_r", col_w, 102, 0, 2, |f| {
+            f.kv_row(
+                "kv_errors",
+                "Errors",
+                &kfmt!("{}", app.err_count),
+                if app.err_count > 0 { t.red } else { t.text_sec },
+                false,
+            );
+            f.kv_row(
+                "kv_warnings",
+                "Warnings",
+                &kfmt!("{}", app.warn_count),
+                if app.warn_count > 0 { t.amber } else { t.text_sec },
+                false,
+            );
+            f.kv_row(
+                "kv_info",
+                "Info",
+                &kfmt!("{}", app.info_count),
+                if app.info_count > 0 { t.green } else { t.text_sec },
+                false,
+            );
+            f.kv_row("kv_other", "Other", &kfmt!("{}", app.other_count), t.text_sec, false);
+        });
+    });
 
     let denom = app.lines.len().max(1) as f32;
-    let dist_h = frame.sc_px(56);
-    let mut pl_err = LabelStr::new();
-    let mut pl_warn = LabelStr::new();
-    let mut pl_info = LabelStr::new();
-    let mut pl_other = LabelStr::new();
     let e_frac = app.err_count as f32 / denom;
     let w_frac = app.warn_count as f32 / denom;
     let i_frac = app.info_count as f32 / denom;
     let o_frac = app.other_count as f32 / denom;
 
-    frame.hbox_begin("sum_dist", 0, dist_h, 0, 10);
-    frame.vbox_begin("dist_l", col_w, dist_h, 0, 4);
-    let elbl = kfmt!(&mut pl_err, "Errors: {} ({:.0}%)", app.err_count, e_frac * 100.0);
-    frame.progress("bar_err", e_frac, 6, t.red, Some(elbl));
-    let wlbl = kfmt!(&mut pl_warn, "Warnings: {} ({:.0}%)", app.warn_count, w_frac * 100.0);
-    frame.progress("bar_warn", w_frac, 6, t.amber, Some(wlbl));
-    frame.vbox_end();
-
-    frame.vbox_begin("dist_r", col_w, dist_h, 0, 4);
-    let ilbl = kfmt!(&mut pl_info, "Info: {} ({:.0}%)", app.info_count, i_frac * 100.0);
-    frame.progress("bar_info", i_frac, 6, t.green, Some(ilbl));
-    let olbl = kfmt!(&mut pl_other, "Other: {} ({:.0}%)", app.other_count, o_frac * 100.0);
-    frame.progress("bar_other", o_frac, 6, t.prog_queue, Some(olbl));
-    frame.vbox_end();
-    frame.hbox_end();
+    frame.hbox("sum_dist", 0, 56, 0, 10, |f| {
+        f.col("dist_l", col_w, 56, 0, 4, |f| {
+            f.progress(
+                "bar_err",
+                e_frac,
+                6,
+                t.red,
+                Some(&kfmt!("Errors: {} ({:.0}%)", app.err_count, e_frac * 100.0)),
+            );
+            f.progress(
+                "bar_warn",
+                w_frac,
+                6,
+                t.amber,
+                Some(&kfmt!("Warnings: {} ({:.0}%)", app.warn_count, w_frac * 100.0)),
+            );
+        });
+        f.col("dist_r", col_w, 56, 0, 4, |f| {
+            f.progress(
+                "bar_info",
+                i_frac,
+                6,
+                t.green,
+                Some(&kfmt!("Info: {} ({:.0}%)", app.info_count, i_frac * 100.0)),
+            );
+            f.progress(
+                "bar_other",
+                o_frac,
+                6,
+                t.prog_queue,
+                Some(&kfmt!("Other: {} ({:.0}%)", app.other_count, o_frac * 100.0)),
+            );
+        });
+    });
 
     frame.label("err_excerpt_hdr", "First Matching Error Lines", t.text_sec);
     let excerpt = if app.error_excerpt.is_empty() {
@@ -856,7 +836,7 @@ fn draw_summary(frame: &mut UiFrame<'_, '_>, app: &mut AppState, sc: i32) {
     } else {
         app.error_excerpt.as_str()
     };
-    let err_h = frame.remaining_h().max(48 * sc);
+    let err_h = frame.remaining_h().max(48);
     frame.text_view("summary_errors", excerpt, err_h, &mut app.summary_scroll);
 }
 
@@ -866,46 +846,33 @@ fn draw_detail_modal(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
         app.show_detail = false;
         return;
     };
-    let mut title_buf = LabelStr::new();
-    let title = kfmt!(&mut title_buf, "Line {} Detail", line_idx + 1);
-    frame.modal_begin("detail_modal", title, 560, 300);
-
-    let mut meta_buf = ValueStr::new();
+    let title = kfmt!("Line {} Detail", line_idx + 1);
     let meta_txt = kfmt!(
-        &mut meta_buf,
         "{} | offset {} | {} B",
         entry.level.name(),
         entry.start,
         entry.end.saturating_sub(entry.start)
     );
-    frame.kv_row("detail_meta", "Metadata", meta_txt, level_color(&t, entry.level), false);
-
     let line_slice = &app.content[entry.start..entry.end];
-    let view_h = (frame.remaining_h() - frame.sc_px(40)).max(frame.sc_px(48));
-    frame.text_view("detail_text", line_slice, view_h, &mut app.detail_scroll);
-
     let mut do_copy = false;
     let mut do_close = false;
-    frame.row_begin("modal_btns", 30, 8);
-    if frame.button("modal_copy", "Copy Line", BtnStyle::Primary) {
-        do_copy = true;
-    }
-    if frame.button("modal_close", "Close", BtnStyle::Normal) {
-        do_close = true;
-    }
-    frame.row_end();
-    frame.modal_end();
+
+    frame.modal("detail_modal", &title, 560, 300, true, |f| {
+        f.kv_row("detail_meta", "Metadata", &meta_txt, level_color(&t, entry.level), false);
+        let view_h = (f.remaining_h() - 40).max(48);
+        f.text_view("detail_text", line_slice, view_h, &mut app.detail_scroll);
+        f.row("modal_btns", 30, 8, |f| {
+            if f.button("modal_copy", "Copy Line", BtnStyle::Primary) {
+                do_copy = true;
+            }
+            if f.button("modal_close", "Close", BtnStyle::Normal) {
+                do_close = true;
+            }
+        });
+    });
 
     if do_copy {
-        let line_slice = &app.content[entry.start..entry.end];
-        let ok = frame.ui.clipboard_write(line_slice);
-        if ok {
-            app.status.set("Line copied");
-            frame.toast("Line copied", 1500);
-        } else {
-            app.status.set("Copy unavailable");
-            frame.toast("Copy unavailable", 1500);
-        }
+        copy_line(frame, &mut app.status, &app.content[entry.start..entry.end]);
     }
     if do_close {
         app.show_detail = false;

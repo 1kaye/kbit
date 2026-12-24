@@ -16,9 +16,9 @@ fn capture_snapshot(wl: &WlWindow, ui: &mut Ui, app: &mut SysmonState, path: &Pa
         return false;
     }
     let mut fb = vec![0u32; (pw as usize) * (ph as usize)];
-    let mut frame = ui.begin(Canvas::new(&mut fb, pw, ph, pw, sc.max(1)), kbit::now_ms());
-    draw_app(&mut frame, app);
-    frame.end();
+    ui.frame(Canvas::new(&mut fb, pw, ph, pw, sc.max(1)), kbit::now_ms(), |f| {
+        draw_app(f, app);
+    });
     test_harness::png_write(path, &fb, pw, ph, pw)
 }
 
@@ -212,7 +212,10 @@ fn main() -> ExitCode {
             } else {
                 kfmt!(&mut msg_buf, "Failed to save {SNAP_PATH}")
             };
-            ui.borrow_mut().toast_show(msg, 2200, kbit::now_ms());
+            let mut u = ui.borrow_mut();
+            u.set_time(kbit::now_ms());
+            u.toast(msg, 2200);
+            drop(u);
             ctrl.mark_dirty();
         }
     }
