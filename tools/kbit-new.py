@@ -50,6 +50,7 @@ def main() -> int:
     ap.add_argument("app_name")
     ap.add_argument("dest_dir")
     ap.add_argument("--kbit-dir", help="Path to kbit repository root")
+    ap.add_argument("--local", action="store_true", help="Use local path deps instead of GitHub git deps")
     args = ap.parse_args()
 
     app = args.app_name
@@ -72,6 +73,13 @@ def main() -> int:
         "/target\n",
     )
 
+    if args.local:
+        kbit_dep = f'kbit = {{ path = "{kbit_path}" }}'
+        core_dep = f'kbit-core = {{ path = "{core_path}" }}'
+    else:
+        kbit_dep = 'kbit = { git = "https://github.com/1kaye/kbit.git" }'
+        core_dep = 'kbit-core = { git = "https://github.com/1kaye/kbit.git" }'
+
     write(
         dest / "Cargo.toml",
         f"""[package]
@@ -88,8 +96,8 @@ name = "{app}"
 path = "src/main.rs"
 
 [dependencies]
-kbit = {{ path = "{kbit_path}" }}
-kbit-core = {{ path = "{core_path}" }}
+{kbit_dep}
+{core_dep}
 
 [profile.release]
 opt-level = 3

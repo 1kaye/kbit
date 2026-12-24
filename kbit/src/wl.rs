@@ -72,6 +72,75 @@ pub struct WlContent<'a> {
     pub visible: bool,
 }
 
+impl Default for WlContent<'_> {
+    fn default() -> Self {
+        Self {
+            gen_id: 0,
+            shm_fd: -1,
+            pixels: None,
+            bytes: 0,
+            buf_w: 0,
+            buf_h: 0,
+            fmt: PixFmt::Xrgb8888,
+            wl_transform: 0,
+            src_x: 0.0,
+            src_y: 0.0,
+            src_w: 0.0,
+            src_h: 0.0,
+            dst_x: 0,
+            dst_y: 0,
+            dst_w: 0,
+            dst_h: 0,
+            visible: false,
+        }
+    }
+}
+
+pub fn keysym_name(sym: u32) -> Option<String> {
+    wl_ffi::xkb_keysym_name(sym)
+}
+
+pub struct ShmBuffer {
+    fd: sys::OwnedFd,
+    map: ShmMap,
+}
+
+impl ShmBuffer {
+    pub fn alloc_u32(len_u32: usize) -> Option<Self> {
+        let byte_len = len_u32.checked_mul(4)?;
+        if byte_len == 0 || byte_len > i32::MAX as usize {
+            return None;
+        }
+        let fd = sys::memfd_create_sized(c"kbit-img", byte_len)?;
+        let map = ShmMap::map_rw(fd.raw(), len_u32)?;
+        Some(Self { fd, map })
+    }
+
+    pub fn fd(&self) -> RawFd {
+        self.fd.raw()
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.map.byte_len()
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.map.as_bytes()
+    }
+
+    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+        self.map.as_bytes_mut()
+    }
+
+    pub fn as_u32(&self) -> &[u32] {
+        self.map.as_slice()
+    }
+
+    pub fn as_u32_mut(&mut self) -> &mut [u32] {
+        self.map.as_mut_slice()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WlFrameMeta {
     pub phys_w: i32,

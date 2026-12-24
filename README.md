@@ -5,7 +5,7 @@ A pure-Rust, zero-crates.io-dependency, single-threaded (`Threads=1`), ultra-low
 ## Core Highlights
 
 - **`#![forbid(unsafe_code)]` core & apps**: The entire `kbit-core` crate and every application (`src/lib.rs` and `src/main.rs`) forbid `unsafe` at compile time. All Wayland and POSIX FFI is strictly isolated inside `kbit`.
-- **Zero crates.io dependencies**: Pure Rust (edition 2024) using only `std` and local path crates (`kbit-core`, `kbit`). Release builds default to `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, and `strip = "symbols"`.
+- **Zero crates.io dependencies**: Pure Rust (edition 2024) using only `std` and `kbit`/`kbit-core` (`git = "https://github.com/1kaye/kbit.git"` or local path). Release builds default to `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, and `strip = "symbols"`.
 - **Single-threaded (`Threads=1`, `0%` idle CPU)**: Poll-driven `EventLoop` with zero background threads — no `std::thread`, `tokio`, `rayon`, or `async_std`.
 - **Zero-alloc steady-state frames (`INV-1.1`)**: Steady-state layout, widget interaction, text editing/undo, scrolling, rasterization, and layout linting perform **0 heap allocations**, proved deterministically via a custom `#[global_allocator]` in `kbit-core/tests/zero_alloc_frame.rs` and per-app `tests/zero_alloc_frame.rs`. Stack-allocated `SmallStr` aliases (`IdStr`, `LabelStr`, `ValueStr`, `ToastStr`) and `kfmt!` eliminate frame-time string allocations.
 - **Pure-software 34-widget immediate-mode UI**: Crisp 8×16 monospace bitmap font (with pluggable `FontBackend`, styled text flags, UTF-8 hit-testing and wrapping, selection highlight, and focus rings), nearest & premultiplied bilinear image blitting, draggable splits, grids, canvases, 2D `scroll_area`, virtualized `scroll_list`, sortable/resizable `table`, multi-line `text_area` with zero-alloc circular Undo/Redo, steppers, chips, accordions, easing animations (`Anim`/`Ease`), modals, and deferred top-layer overlays (`popover -> context_menu -> dropdown -> tooltip -> dnd ghost -> toast`).
@@ -64,7 +64,7 @@ Install system packages:
 .
 ├── Cargo.toml                 # Workspace root (kbit-core, kbit, kbit-bench) & release profile
 ├── kbit-core/                 # #![forbid(unsafe_code)] UI, draw, font, toml, test_harness + parity/zero-alloc tests
-├── kbit/                      # Native Wayland (wl), EventLoop (loop_ev), app runner, ipc, proc_sys, picker
+├── kbit/                      # Native Wayland (wl, ShmBuffer), EventLoop (loop_ev), app runner, ipc, proc_sys, picker, watch
 ├── kbit-bench/                # Zero-Wayland microbenchmark suite
 ├── examples/
 │   ├── counter/               # Minimal stateful counter app (AppConfig + run_app)
@@ -126,6 +126,14 @@ cargo build --release --manifest-path ./myapp/Cargo.toml
 ```
 
 ## Minimal Example
+
+Add `kbit` from GitHub in `Cargo.toml`:
+
+```toml
+[dependencies]
+kbit = { git = "https://github.com/1kaye/kbit.git" }
+kbit-core = { git = "https://github.com/1kaye/kbit.git" }
+```
 
 Keep pure UI logic in `src/lib.rs` (zero Wayland imports, easily headless-tested) and thin Wayland wiring in `src/main.rs`:
 

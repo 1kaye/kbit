@@ -292,6 +292,7 @@ unsafe extern "C" {
         name: *const c_char,
         ty: u32,
     ) -> c_int;
+    fn xkb_keysym_get_name(keysym: u32, buffer: *mut c_char, size: usize) -> c_int;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -617,6 +618,16 @@ impl Drop for XkbState {
     fn drop(&mut self) {
         unsafe { xkb_state_unref(self.0.as_ptr()) }
     }
+}
+
+pub fn xkb_keysym_name(sym: u32) -> Option<String> {
+    let mut buf = [0u8; 64];
+    let n = unsafe { xkb_keysym_get_name(sym, buf.as_mut_ptr().cast::<c_char>(), buf.len()) };
+    if n <= 0 {
+        return None;
+    }
+    let len = (n as usize).min(buf.len() - 1);
+    std::str::from_utf8(&buf[..len]).ok().map(str::to_owned)
 }
 
 pub fn interface_name(iface: &'static WlInterface) -> &'static CStr {

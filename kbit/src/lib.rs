@@ -6,5 +6,6 @@ pub mod loop_ev;
 pub mod picker;
 pub mod proc_sys;
 mod sys;
+pub mod watch;
 pub mod wl;
 mod wl_ffi;

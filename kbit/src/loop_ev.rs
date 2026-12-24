@@ -17,6 +17,8 @@ pub type FdCallback = Box<dyn FnMut(RawFd, i16)>;
 pub type TimerCallback = Box<dyn FnMut(i32)>;
 pub type SigchldCallback = Box<dyn FnMut()>;
 pub type DrawCallback = Box<dyn FnMut(&mut UiFrame<'_, '_>)>;
+pub type RenderCallback = Box<dyn FnMut()>;
+pub type BeforePollCallback = Box<dyn FnMut(&mut EventLoop)>;
 
 static QUIT_FLAG: AtomicBool = AtomicBool::new(false);
 static SIGCHLD_FLAG: AtomicBool = AtomicBool::new(false);
@@ -109,6 +111,8 @@ pub struct EventLoop {
     wl: Option<Rc<RefCell<WlWindow>>>,
     ui: Option<Rc<RefCell<Ui>>>,
     draw_cb: Option<DrawCallback>,
+    render_cb: Option<RenderCallback>,
+    before_poll_cb: Option<BeforePollCallback>,
     sigchld_cb: Option<SigchldCallback>,
 
     fds: Vec<WatchFd>,
@@ -249,6 +253,8 @@ impl EventLoop {
             wl,
             ui: None,
             draw_cb: None,
+            render_cb: None,
+            before_poll_cb: None,
             sigchld_cb: None,
             fds: Vec::new(),
             next_watch_id: 1,
@@ -378,6 +384,14 @@ impl EventLoop {
 
     pub fn set_sigchld(&mut self, cb: Option<SigchldCallback>) {
         self.sigchld_cb = cb;
+    }
+
+    pub fn set_render_cb(&mut self, cb: RenderCallback) {
+        self.render_cb = Some(cb);
+    }
+
+    pub fn set_before_poll_cb(&mut self, cb: BeforePollCallback) {
+        self.before_poll_cb = Some(cb);
     }
 
     pub fn set_ui(&mut self, ui: Ui, draw_cb: DrawCallback) {
@@ -583,8 +597,12 @@ impl EventLoop {
             json.push('\n');
             write_all_fd(fd, json.as_bytes());
             resp = None;
-        } else if cmd == "LINT" && self.ui.is_some() {
-            self.inspect_send_lint(fd);
+        } else if cmd == "LINT" {
+            if self.ui.is_some() {
+                self.inspect_send_lint(fd);
+            } else {
+                write_all_fd(fd, b"{\"count\":0,\"issues\":[]}\n");
+            }
             resp = None;
         } else if cmd == "QUIT" {
             self.ctrl.quit();
@@ -913,11 +931,30 @@ impl EventLoop {
     }
 
     fn loop_needs_draw(&self) -> bool {
-        let (Some(wl_rc), Some(ui_rc), Some(_)) = (&self.wl, &self.ui, &self.draw_cb)
-        else {
+        let Some(wl_rc) = self.wl.as_ref() else {
             return false;
         };
-        (self.ctrl.is_dirty() || ui_rc.borrow().wants_redraw()) && wl_rc.borrow().can_draw()
+        if let (Some(ui_rc), Some(_)) = (&self.ui, &self.draw_cb) {
+            return (self.ctrl.is_dirty() || ui_rc.borrow().wants_redraw())
+                && wl_rc.borrow().can_draw();
+        }
+        if self.render_cb.is_some() {
+            return self.ctrl.is_dirty() && wl_rc.borrow().can_draw();
+        }
+        false
+    }
+
+    fn render_custom_frame(&mut self) {
+        let Some(mut cb) = self.render_cb.take() else {
+            return;
+        };
+        self.ctrl.dirty.set(false);
+        let t0 = sys::now_mono_us();
+        cb();
+        let dt = sys::now_mono_us() - t0;
+        self.last_frame_us = dt.max(0);
+        self.frame_count = self.frame_count.wrapping_add(1);
+        self.render_cb = Some(cb);
     }
 
     pub fn step(&mut self, max_timeout_ms: i32) -> i32 {
@@ -926,7 +963,18 @@ impl EventLoop {
         }
         self.dispatch_sigchld();
         if self.loop_needs_draw() {
-            self.render_ui_frame();
+            if self.ui.is_some() && self.draw_cb.is_some() {
+                self.render_ui_frame();
+            } else {
+                self.render_custom_frame();
+            }
+        }
+        if let Some(mut cb) = self.before_poll_cb.take() {
+            cb(self);
+            self.before_poll_cb = Some(cb);
+        }
+        if !self.running() {
+            return 0;
         }
         if let Some(ref wl_rc) = self.wl {
             if !wl_rc.borrow_mut().prepare_read() {
@@ -1224,5 +1272,23 @@ mod tests {
         assert_eq!(&resp[..n as usize], b"OK\n");
         assert_eq!(ui.borrow().key_sym, 0xff0d);
         assert_eq!(ui.borrow().key_mods, 0x4);
+    }
+
+    #[test]
+    fn inspect_lint_without_ui_returns_zero_issues() {
+        let mut ev = EventLoop::new(None);
+        let spath = PathBuf::from(format!("/tmp/kbit-rs-inspect-mode2-{}.sock", sys::pid()));
+        let c_path = sys::path_to_cstring(&spath).expect("cstr");
+        let lfd = sys::unix_listen(&c_path, 4).expect("listen");
+        ev.inspect_fd = lfd.into_raw();
+        ev.inspect_path = spath;
+
+        let cli = sys::unix_connect(&c_path).expect("connect");
+        assert!(sys::send_nosigpipe(cli.raw(), b"LINT\n") > 0);
+        assert_eq!(ev.step(50), 1);
+        let mut resp = [0u8; 64];
+        let n = sys::read_fd(cli.raw(), &mut resp);
+        assert!(n > 0);
+        assert_eq!(&resp[..n as usize], b"{\"count\":0,\"issues\":[]}\n");
     }
 }

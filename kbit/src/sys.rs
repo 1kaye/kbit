@@ -28,6 +28,11 @@ pub const MAP_SHARED: c_int = 1;
 pub const MAP_PRIVATE: c_int = 2;
 pub const MFD_CLOEXEC: c_uint = 1;
 
+pub const IN_NONBLOCK: c_int = 0x800;
+pub const IN_CLOEXEC: c_int = 0x80000;
+pub const IN_CLOSE_WRITE: u32 = 0x0000_0008;
+pub const IN_MOVE_SELF: u32 = 0x0000_0800;
+
 pub const PR_SET_PDEATHSIG: c_int = 1;
 pub const SIGINT: c_int = 2;
 pub const SIGKILL: c_int = 9;
@@ -53,6 +58,15 @@ pub const STDERR_FILENO: RawFd = 2;
 
 pub const SIG_DFL: usize = 0;
 pub const SIG_IGN: usize = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct InotifyEvent {
+    pub wd: c_int,
+    pub mask: u32,
+    pub cookie: u32,
+    pub len: u32,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -150,6 +164,9 @@ unsafe extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
+    fn inotify_init1(flags: c_int) -> c_int;
+    fn inotify_add_watch(fd: c_int, pathname: *const c_char, mask: u32) -> c_int;
+    fn inotify_rm_watch(fd: c_int, wd: c_int) -> c_int;
 }
 
 pub fn last_errno() -> c_int {
@@ -438,7 +455,6 @@ impl ShmMap {
         })
     }
 
-    #[cfg(test)]
     #[inline(always)]
     pub fn byte_len(&self) -> usize {
         self.byte_len
@@ -452,6 +468,16 @@ impl ShmMap {
     #[inline(always)]
     pub fn as_mut_slice(&mut self) -> &mut [u32] {
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len_u32) }
+    }
+
+    #[inline(always)]
+    pub fn as_bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr().cast::<u8>(), self.byte_len) }
+    }
+
+    #[inline(always)]
+    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr().cast::<u8>(), self.byte_len) }
     }
 }
 
@@ -660,6 +686,22 @@ impl DlHandle {
     pub fn sym(&self, name: &CStr) -> Option<NonNull<c_void>> {
         let p = unsafe { dlsym(self.handle.as_ptr(), name.as_ptr()) };
         NonNull::new(p)
+    }
+}
+
+pub fn inotify_create() -> Option<OwnedFd> {
+    OwnedFd::from_raw(unsafe { inotify_init1(IN_NONBLOCK | IN_CLOEXEC) })
+}
+
+pub fn inotify_watch_add(fd: RawFd, path: &CStr, mask: u32) -> c_int {
+    unsafe { inotify_add_watch(fd, path.as_ptr(), mask) }
+}
+
+pub fn inotify_watch_rm(fd: RawFd, wd: c_int) {
+    if fd >= 0 && wd >= 0 {
+        unsafe {
+            let _ = inotify_rm_watch(fd, wd);
+        }
     }
 }
 

@@ -25,6 +25,7 @@ API_MODULES = [
     ("Subprocess", "kbit/src/proc_sys.rs", None),
     ("Picker", "kbit/src/picker.rs", None),
     ("IpcServer", "kbit/src/ipc.rs", None),
+    ("FileWatch", "kbit/src/watch.rs", None),
 ]
 
 
@@ -125,6 +126,8 @@ def inspect_deps(data: dict) -> tuple[int, list[str]]:
         if isinstance(spec, dict) and "path" in spec:
             continue
         if isinstance(spec, dict) and spec.get("workspace") is True:
+            continue
+        if name in ("kbit", "kbit-core") and isinstance(spec, dict) and "git" in spec:
             continue
         external.append(name)
     return len(deps), sorted(external)
