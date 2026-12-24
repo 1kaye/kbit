@@ -48,7 +48,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         self.label_impl(id, text, color, true);
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn badge(
         &mut self,
         id: &str,
@@ -326,7 +325,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn stepper_i(
         &mut self,
         id: &str,
@@ -1025,7 +1023,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         a.activated
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn slider_core(
         &mut self,
         id: &str,
@@ -1067,7 +1064,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             foc = true;
         }
         if drag && thit.w > 1 {
-            let nf = (((self.ui.mouse_x - thit.x) as f32) / ((thit.w - 1) as f32)).clamp(0.0, 1.0);
+            let nf = (((self.ui.mouse_x as i64 - thit.x as i64) as f64) / ((thit.w - 1) as f64))
+                .clamp(0.0, 1.0) as f32;
             if (nf - *norm).abs() > 1e-6 {
                 *norm = nf;
                 changed = true;
@@ -1086,7 +1084,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             };
             if d != 0.0 {
                 let nf = (*norm + d).clamp(0.0, 1.0);
-                if (nf - *norm).abs() > 1e-6 {
+                if nf != *norm {
                     *norm = nf;
                     changed = true;
                 }
@@ -1142,7 +1140,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         (changed, idx)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn slider_f(
         &mut self,
         id: &str,
@@ -1177,7 +1174,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn slider_i(
         &mut self,
         id: &str,
@@ -1481,5 +1477,38 @@ mod tests {
             action = f.csd_titlebar("App", false);
         });
         assert_eq!(action, CsdAction::Close);
+    }
+
+    #[test]
+    fn slider_extreme_drag_and_large_span_key_step() {
+        let mut ui = Ui::new();
+        let mut fb = vec![0u32; 400 * 200];
+        let mut val_f = 0.5f32;
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 0, |f| {
+            f.vbox_begin("root", 0, 0, 16, 8);
+            let _ = f.slider_f("sf", "Gain", &mut val_f, 0.0, 1.0, 160);
+            f.vbox_end();
+        });
+        ui.active_id.set("sf");
+        ui.mouse_down = true;
+        ui.mouse_x = i32::MIN;
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 10, |f| {
+            f.vbox_begin("root", 0, 0, 16, 8);
+            let _ = f.slider_f("sf", "Gain", &mut val_f, 0.0, 1.0, 160);
+            f.vbox_end();
+        });
+        assert_eq!(val_f, 0.0);
+
+        ui.mouse_down = false;
+        ui.active_id.clear();
+        let mut big = 0i32;
+        ui.set_focus("big_s");
+        ui.key(KEY_RIGHT, 0, "");
+        let mut changed = false;
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 20, |f| {
+            changed = f.slider_i("big_s", "Big", &mut big, 0, 2_000_000, 160);
+        });
+        assert!(changed);
+        assert_eq!(big, 1);
     }
 }

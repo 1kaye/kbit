@@ -90,6 +90,9 @@ pub fn decode_uri(uri: &str) -> Option<String> {
             out.push(ch);
             p = &p[3..];
         } else {
+            if p[0] == 0 {
+                return None;
+            }
             out.push(p[0]);
             p = &p[1..];
         }
@@ -922,6 +925,12 @@ mod tests {
         assert!(decode_uri("file:///tmp/bad%00name").is_none());
         assert!(decode_uri("   ").is_none());
         assert!(decode_uri("file://remote/path").is_none());
+    }
+
+    #[test]
+    fn picker_uri_rejects_embedded_nul() {
+        assert!(decode_uri("/tmp/a\0b").is_none());
+        assert!(decode_uri("file:///tmp/a\0b").is_none());
     }
 
     #[test]

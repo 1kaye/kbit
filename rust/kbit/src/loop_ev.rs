@@ -130,6 +130,14 @@ impl Drop for EventLoop {
     }
 }
 
+fn parse_hex_u32(s: &str) -> Option<u32> {
+    let hex = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
+    u32::from_str_radix(hex, 16).ok()
+}
+
 fn json_escape_into(out: &mut String, s: &str) {
     let bytes = s.as_bytes();
     let mut start = 0usize;
@@ -707,11 +715,8 @@ impl EventLoop {
             && self.ui.is_some()
         {
             let mut toks = rest.split_whitespace();
-            let sym = toks.next().and_then(|s| u32::from_str_radix(s, 16).ok());
-            let mods = toks
-                .next()
-                .and_then(|s| u32::from_str_radix(s, 16).ok())
-                .unwrap_or(0);
+            let sym = toks.next().and_then(parse_hex_u32);
+            let mods = toks.next().and_then(parse_hex_u32).unwrap_or(0);
             if let Some(sym) = sym {
                 self.ui.as_ref().unwrap().borrow_mut().key(sym, mods, "");
                 self.ctrl.mark_dirty();
@@ -1197,5 +1202,27 @@ mod tests {
         let mut out = String::new();
         json_escape_into(&mut out, "café 日本語 🚀 \"a\\b\"\n\t\x01");
         assert_eq!(out, "café 日本語 🚀 \\\"a\\\\b\\\"\\n\\t\\u0001");
+    }
+
+    #[test]
+    fn inspect_key_accepts_0x_prefix_and_mods() {
+        let mut ev = EventLoop::new(None);
+        let ui = Rc::new(RefCell::new(Ui::new()));
+        ev.set_ui_shared(ui.clone(), Box::new(|_| {}));
+        let spath = PathBuf::from(format!("/tmp/kbit-rs-inspect-key-{}.sock", sys::pid()));
+        let c_path = sys::path_to_cstring(&spath).expect("cstr");
+        let lfd = sys::unix_listen(&c_path, 4).expect("listen");
+        ev.inspect_fd = lfd.into_raw();
+        ev.inspect_path = spath;
+
+        let cli = sys::unix_connect(&c_path).expect("connect");
+        assert!(sys::send_nosigpipe(cli.raw(), b"KEY 0xff0d 0x4\n") > 0);
+        assert_eq!(ev.step(50), 1);
+        let mut resp = [0u8; 64];
+        let n = sys::read_fd(cli.raw(), &mut resp);
+        assert!(n > 0);
+        assert_eq!(&resp[..n as usize], b"OK\n");
+        assert_eq!(ui.borrow().key_sym, 0xff0d);
+        assert_eq!(ui.borrow().key_mods, 0x4);
     }
 }

@@ -204,28 +204,6 @@ impl OverlayRuntime {
         self.cur_ov_count = 0;
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn reset(&mut self) {
-        self.clear_deferred();
-        self.pop_rec_depth = 0;
-        self.pop_off_x = 0;
-        self.pop_off_y = 0;
-        self.cur_ov_count = 0;
-        self.last_dd_open_prev = false;
-        self.last_dd_open_cur = false;
-        self.last_dd_layer = 0;
-        self.last_dd_win_pop = Rect::ZERO;
-        self.ctx.active = false;
-        self.ctx.has_state = false;
-        self.ctx.kb_idx = -1;
-        self.ctx.items.clear();
-        self.dd_has_state = false;
-        self.dd_id.clear();
-        self.dd_kb_idx = 0;
-        self.tt_last_valid = false;
-        self.tt_last_target = Rect::ZERO;
-    }
-
     #[inline(always)]
     pub(crate) fn has_active_redirect(&self) -> bool {
         self.active_redirect_idx().is_some()
@@ -309,24 +287,24 @@ fn clamp_to_viewport_geom(
     off_y: i32,
     x: i32,
     y: i32,
-    mut w: i32,
-    mut h: i32,
+    w: i32,
+    h: i32,
 ) -> Rect {
-    let margin = 4 * sc.max(1);
-    let mut wx = x.saturating_add(off_x);
-    let mut wy = y.saturating_add(off_y);
+    let vw = vw as i64;
+    let vh = vh as i64;
+    let margin = 4i64 * (sc.max(1) as i64);
+    let mut w = w as i64;
+    let mut h = h as i64;
     if vw > margin * 2 && w > vw - margin * 2 {
         w = vw - margin * 2;
     }
     if vh > margin * 2 && h > vh - margin * 2 {
         h = vh - margin * 2;
     }
-    if w < 1 {
-        w = 1;
-    }
-    if h < 1 {
-        h = 1;
-    }
+    w = w.max(1);
+    h = h.max(1);
+    let mut wx = (x as i64) + (off_x as i64);
+    let mut wy = (y as i64) + (off_y as i64);
     if wx + w > vw - margin {
         wx = vw - margin - w;
     }
@@ -339,7 +317,14 @@ fn clamp_to_viewport_geom(
     if wy < margin {
         wy = margin;
     }
-    Rect::new(wx.max(0) - off_x, wy.max(0) - off_y, w, h)
+    let rx = (wx.max(0) - (off_x as i64)).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    let ry = (wy.max(0) - (off_y as i64)).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    Rect::new(
+        rx,
+        ry,
+        w.min(i32::MAX as i64) as i32,
+        h.min(i32::MAX as i64) as i32,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -350,31 +335,31 @@ fn anchor_popup_rect_geom(
     off_x: i32,
     off_y: i32,
     anc: Rect,
-    mut w: i32,
-    mut h: i32,
+    w: i32,
+    h: i32,
 ) -> Rect {
-    let sc = sc.max(1);
+    let vw = vw as i64;
+    let vh = vh as i64;
+    let sc = sc.max(1) as i64;
     let gap = 2 * sc;
     let margin = 4 * sc;
+    let mut w = w as i64;
+    let mut h = h as i64;
     if vw > margin * 2 && w > vw - margin * 2 {
         w = vw - margin * 2;
     }
     if vh > margin * 2 && h > vh - margin * 2 {
         h = vh - margin * 2;
     }
-    if w < 1 {
-        w = 1;
-    }
-    if h < 1 {
-        h = 1;
-    }
+    w = w.max(1);
+    h = h.max(1);
 
-    let ax = anc.x.saturating_add(off_x);
-    let ay = anc.y.saturating_add(off_y);
+    let ax = (anc.x as i64) + (off_x as i64);
+    let ay = (anc.y as i64) + (off_y as i64);
     let mut x = ax;
-    let mut y = ay.saturating_add(anc.h).saturating_add(gap);
+    let mut y = ay + (anc.h as i64) + gap;
     if x + w > vw - margin {
-        x = ax + anc.w - w;
+        x = ax + (anc.w as i64) - w;
     }
     if x + w > vw - margin {
         x = vw - margin - w;
@@ -384,18 +369,28 @@ fn anchor_popup_rect_geom(
     }
     if y + h > vh - margin {
         let above = ay - h - gap;
-        y = if above >= margin {
+        y = if above >= margin && above + h <= vh - margin {
             above
-        } else if ay > vh - (ay + anc.h) {
+        } else if ay > vh - (ay + (anc.h as i64)) {
             margin
         } else {
             vh - margin - h
         };
     }
+    if y + h > vh - margin {
+        y = vh - margin - h;
+    }
     if y < margin {
         y = margin;
     }
-    Rect::new(x.max(0) - off_x, y.max(0) - off_y, w, h)
+    let rx = (x.max(0) - (off_x as i64)).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    let ry = (y.max(0) - (off_y as i64)).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    Rect::new(
+        rx,
+        ry,
+        w.min(i32::MAX as i64) as i32,
+        h.min(i32::MAX as i64) as i32,
+    )
 }
 
 impl<'ui, 'fb> UiFrame<'ui, 'fb> {
@@ -1330,7 +1325,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         self.overlay_pop_layer();
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn dropdown(
         &mut self,
         id: &str,
@@ -1742,6 +1736,41 @@ mod tests {
         let r = anchor_popup_rect_geom(100, 100, 1, 0, 0, Rect::new(80, 80, 15, 15), 60, 40);
         assert!(r.x >= 4 && r.x + r.w <= 96);
         assert!(r.y >= 4 && r.y + r.h <= 96);
+    }
+
+    #[test]
+    fn overlay_geom_extreme_coords_no_overflow() {
+        let r1 = clamp_to_viewport_geom(200, 200, 1, 0, 0, i32::MAX, i32::MAX, 60, 40);
+        assert!(r1.x >= 0 && r1.y >= 0 && r1.w == 60 && r1.h == 40);
+
+        let r2 = clamp_to_viewport_geom(200, 200, 1, i32::MIN, i32::MIN, 10, 10, 60, 40);
+        assert!(r2.w == 60 && r2.h == 40);
+
+        let r3 = anchor_popup_rect_geom(
+            200,
+            200,
+            1,
+            0,
+            0,
+            Rect::new(i32::MAX, i32::MAX, 20, 20),
+            60,
+            40,
+        );
+        assert!(r3.x >= 4 && r3.x + r3.w <= 196);
+        assert!(r3.y >= 4 && r3.y + r3.h <= 196);
+
+        let r4 = anchor_popup_rect_geom(
+            200,
+            200,
+            1,
+            0,
+            0,
+            Rect::new(i32::MIN, i32::MIN, 20, 20),
+            60,
+            40,
+        );
+        assert!(r4.x >= 4 && r4.x + r4.w <= 196);
+        assert!(r4.y >= 4 && r4.y + r4.h <= 196);
     }
 
     #[test]

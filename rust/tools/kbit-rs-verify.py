@@ -232,6 +232,15 @@ def run_live(binary: Path, idle_ms: int, check_tabs: bool, skip_live: bool) -> N
         live_fallback(binary, idle_ms, check_tabs)
 
 
+def resolve_binary(project_dir: Path, binary_path: str) -> Path:
+    binary = Path(binary_path)
+    if binary.is_absolute():
+        return binary
+    if binary.is_file():
+        return binary.resolve()
+    return (project_dir / binary).resolve()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="kbit-rs-verify", description="Single-command verification gate for kbit Rust apps")
     ap.add_argument("project_dir")
@@ -242,15 +251,13 @@ def main() -> int:
     args = ap.parse_args()
 
     project_dir = Path(args.project_dir).resolve()
-    binary = Path(args.binary_path)
-    if not binary.is_absolute():
-        binary = (project_dir / binary).resolve()
     info_py = Path(__file__).resolve().parent / "kbit-rs-info.py"
 
     run_step("[1/7] Static hygiene (--doctor)", [sys.executable, str(info_py), "--doctor", str(project_dir)], project_dir)
     run_step("[2/7] cargo clippy --all-targets -- -D warnings", ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"], project_dir)
     run_step("[3/7] cargo test", ["cargo", "test"], project_dir)
     run_step("[4/7] cargo build --release", ["cargo", "build", "--release"], project_dir)
+    binary = resolve_binary(project_dir, args.binary_path)
     audit_binary(binary, project_dir)
     run_live(binary, args.idle_ms, args.tabs, args.skip_live)
     print("ALL VERIFICATION GATES PASSED.")

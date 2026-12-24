@@ -5,5 +5,5 @@ Comment=Complete 5-tab kbit Wayland UI showcase
 Exec=demo
 Icon=demo
 Terminal=false
-Categories=Utility;Development;
+Categories=Utility;
 StartupWMClass=demo

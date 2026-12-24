@@ -3754,7 +3754,6 @@ impl WlWindow {
         wl.ti_send_state(enable, x, y, w, h);
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn popup_create(
         &mut self,
         anchor_x: i32,

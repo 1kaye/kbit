@@ -1,6 +1,6 @@
 use crate::draw;
 use crate::types::{
-    Cursor, FONT_H, IdStr, KEY_DOWN, KEY_END, KEY_HOME, KEY_PAGE_DOWN, KEY_PAGE_UP,
+    BTN_LEFT, Cursor, FONT_H, IdStr, KEY_DOWN, KEY_END, KEY_HOME, KEY_PAGE_DOWN, KEY_PAGE_UP,
     KEY_SPACE, KEY_UP, LayoutDir, Node, Rect, ScrollAreaState, ScrollState, TABLE_MAX_COLS,
     TableCol, TableSort, TableState, UI_MAX_STACK, WidgetKind, is_enter_key,
 };
@@ -96,17 +96,35 @@ pub(crate) fn sb_rects(outer: Rect, scale: i32, need_v: bool, need_h: bool) -> S
     let vh = if outer.h > ht { outer.h - ht } else { 0 };
     r.view = Rect::new(outer.x, outer.y, vw, vh);
     if r.show_v {
+        let vx = if outer.w > t {
+            clamp_i64(
+                (outer.x as i64) + (outer.w as i64) - (t as i64),
+                i32::MIN as i64,
+                i32::MAX as i64,
+            ) as i32
+        } else {
+            outer.x
+        };
         r.vtrack = Rect::new(
-            if outer.w > t { outer.x + outer.w - t } else { outer.x },
+            vx,
             outer.y,
             if outer.w > t { t } else { outer.w },
             if r.show_h { vh } else { outer.h },
         );
     }
     if r.show_h {
+        let hy = if outer.h > t {
+            clamp_i64(
+                (outer.y as i64) + (outer.h as i64) - (t as i64),
+                i32::MIN as i64,
+                i32::MAX as i64,
+            ) as i32
+        } else {
+            outer.y
+        };
         r.htrack = Rect::new(
             outer.x,
-            if outer.h > t { outer.y + outer.h - t } else { outer.y },
+            hy,
             if r.show_v { vw } else { outer.w },
             if outer.h > t { t } else { outer.h },
         );
@@ -491,7 +509,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_wheel(
         &mut self,
         area: Rect,
@@ -579,10 +596,10 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         if sym == KEY_DOWN {
             sel = if sel < 0 {
                 0
-            } else if sel + 1 < count {
+            } else if sel < count - 1 {
                 sel + 1
             } else {
-                sel
+                count - 1
             };
             moved = true;
         } else if sym == KEY_UP {
@@ -956,7 +973,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         self.unclip(st.prev_clip);
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn scroll_area_begin(
         &mut self,
         id: &str,
@@ -1218,8 +1234,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             let hr = Rect::new(ex - hw, r.y, hw * 2, st.header_h).intersect(hclip);
             if !self.ui.resize_id.is_empty() && self.ui.resize_id == rid {
                 if self.ui.left_drag_held() {
-                    let nw = self.ui.resize_start_val
-                        + ((self.ui.mouse_x - self.ui.resize_start_px) as f32) / (sc as f32);
+                    let dx = (self.ui.mouse_x as i64) - (self.ui.resize_start_px as i64);
+                    let nw = self.ui.resize_start_val + (dx as f32) / (sc as f32);
                     let ml = if cols[i].min_width.is_finite() && cols[i].min_width > 2.0 {
                         cols[i].min_width
                     } else if cols[i].min_width > 0.0 {
@@ -1476,7 +1492,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             if clicked_out.is_some() {
                 self.ui.cursor = Cursor::Pointer;
             }
-            if self.ui.mouse_pressed {
+            if self.ui.mouse_pressed(BTN_LEFT) {
                 clicked = true;
                 if !nid.is_empty() {
                     self.ui.set_focus_id(nid.as_str());
@@ -1637,7 +1653,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{BTN_LEFT, Canvas, KEY_RETURN, btn_bit};
+    use crate::types::{Canvas, KEY_RETURN, btn_bit};
     use crate::ui::Ui;
 
     #[test]
@@ -1793,5 +1809,113 @@ mod tests {
         f.scroll_area_end(&mut sa);
         assert_eq!(f.ui.stack.len(), depth_before);
         assert_eq!(f.canvas_meta().clip, clip_before);
+    }
+
+    #[test]
+    fn table_row_click_only_left_button() {
+        use crate::types::{BTN_MIDDLE, BTN_RIGHT};
+
+        let mut ui = Ui::new();
+        let mut px = vec![0u32; 240 * 160];
+        let mut cols = [
+            TableCol {
+                label: "Name",
+                width: 120.0,
+                min_width: 40.0,
+                resizable: true,
+                sortable: false,
+            },
+            TableCol {
+                label: "Value",
+                width: 0.0,
+                min_width: 40.0,
+                resizable: false,
+                sortable: false,
+            },
+        ];
+        let mut st = TableState::default();
+        let mut scroll_px = 0;
+
+        let mut row0_rect = Rect::ZERO;
+        ui.frame(Canvas::new(&mut px, 240, 160, 240, 1), 10, |f| {
+            assert!(f.table_begin("tbl", &mut st, &mut cols, &mut scroll_px, 120, None, 120));
+            let mut clk = false;
+            assert!(f.table_row_begin(&mut st, 0, 24, false, Some(&mut clk)));
+            row0_rect = st.row_rect;
+            assert!(!clk);
+            f.table_row_end(&mut st);
+            f.table_end(&mut st, &mut scroll_px, None);
+        });
+        let cx = row0_rect.x + 20;
+        let cy = row0_rect.y + row0_rect.h / 2;
+
+        for btn in [BTN_RIGHT, BTN_MIDDLE] {
+            ui.mouse_button(cx, cy, btn, true);
+            let mut clk = false;
+            ui.frame(Canvas::new(&mut px, 240, 160, 240, 1), 20, |f| {
+                assert!(f.table_begin("tbl", &mut st, &mut cols, &mut scroll_px, 120, None, 120));
+                assert!(f.table_row_begin(&mut st, 0, 24, false, Some(&mut clk)));
+                f.table_row_end(&mut st);
+                f.table_end(&mut st, &mut scroll_px, None);
+            });
+            assert!(!clk, "non-left button {btn} must not fire table row click");
+            ui.mouse_button(cx, cy, btn, false);
+        }
+
+        ui.mouse_button(cx, cy, BTN_LEFT, true);
+        let mut clk = false;
+        ui.frame(Canvas::new(&mut px, 240, 160, 240, 1), 30, |f| {
+            assert!(f.table_begin("tbl", &mut st, &mut cols, &mut scroll_px, 120, None, 120));
+            assert!(f.table_row_begin(&mut st, 0, 24, false, Some(&mut clk)));
+            f.table_row_end(&mut st);
+            f.table_end(&mut st, &mut scroll_px, None);
+        });
+        assert!(clk, "BTN_LEFT must fire table row click");
+    }
+
+    #[test]
+    fn scroll_extreme_coords_and_sel_no_overflow() {
+        let l = sb_rects(Rect::new(i32::MAX - 5, i32::MAX - 5, 100, 100), 1, true, true);
+        assert!(l.show_v && l.show_h);
+
+        let mut ui = Ui::new();
+        let mut px = vec![0u32; 240 * 160];
+        let mut sel = i32::MAX;
+        {
+            let mut f = ui.begin(Canvas::new(&mut px, 240, 160, 240, 1), 10);
+            f.ui.has_key = true;
+            f.ui.key_sym = KEY_DOWN;
+            assert!(f.list_nav(5, 2, &mut sel, None));
+            assert_eq!(sel, 4);
+        }
+
+        let mut cols = [
+            TableCol {
+                label: "A",
+                width: 80.0,
+                min_width: 24.0,
+                resizable: true,
+                sortable: false,
+            },
+            TableCol {
+                label: "B",
+                width: 0.0,
+                min_width: 24.0,
+                resizable: false,
+                sortable: false,
+            },
+        ];
+        let mut st = TableState::default();
+        let mut scroll_px = 0;
+        ui.resize_id.set("tbl#c0");
+        ui.resize_start_val = 80.0;
+        ui.resize_start_px = 80;
+        ui.mouse_down_mask = btn_bit(BTN_LEFT);
+        ui.mouse_x = i32::MIN;
+        ui.frame(Canvas::new(&mut px, 240, 160, 240, 1), 20, |f| {
+            assert!(f.table_begin("tbl", &mut st, &mut cols, &mut scroll_px, 120, None, 120));
+            f.table_end(&mut st, &mut scroll_px, None);
+        });
+        assert!(cols[0].width.is_finite() && cols[0].width >= 24.0);
     }
 }
