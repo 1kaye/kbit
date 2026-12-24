@@ -72,3 +72,68 @@ fn demo_all_tabs_interactions_and_hidpi_lint() {
     assert!(meta.len() > 0);
     std::fs::remove_file(&snap).expect("cleanup snapshot");
 }
+
+#[test]
+fn demo_default_size_overlays_and_all_34_widgets() {
+    let mut t = TestHarness::new(1020, 640, 1).expect("harness init");
+    let mut d = DemoState::new();
+    let mut seen = [false; kbit_core::WIDGET_KIND_COUNT];
+
+    let record = |t: &TestHarness, seen: &mut [bool; kbit_core::WIDGET_KIND_COUNT]| {
+        for n in t.ui.nodes() {
+            seen[n.kind as usize] = true;
+        }
+    };
+
+    for tab in 0..5 {
+        d.active_tab = tab;
+        t.frame(|f| draw_demo(f, &mut d));
+        assert_clean(&t, &format!("1020x640@1x tab {tab}"));
+        record(&t, &mut seen);
+    }
+
+    d.active_tab = 0;
+    t.frame(|f| draw_demo(f, &mut d));
+    assert!(t.click("rad_2", |f| draw_demo(f, &mut d)));
+    assert_eq!(d.radio_val, 2);
+
+    d.active_tab = 1;
+    t.frame(|f| draw_demo(f, &mut d));
+    assert!(t.click("chip_0", |f| draw_demo(f, &mut d)));
+    assert!(!d.chip_sel[0]);
+
+    assert!(t.click("btn_pop", |f| draw_demo(f, &mut d)));
+    assert!(d.pop_open);
+    t.frame(|f| draw_demo(f, &mut d));
+    assert_clean(&t, "popover open 1020x640@1x");
+    record(&t, &mut seen);
+    assert!(t.click("btn_pop_close", |f| draw_demo(f, &mut d)));
+    assert!(!d.pop_open);
+
+    assert!(t.click("btn_ctx", |f| draw_demo(f, &mut d)));
+    assert!(d.menu_open);
+    t.frame(|f| draw_demo(f, &mut d));
+    record(&t, &mut seen);
+    d.menu_open = false;
+
+    assert!(t.click("btn_toast", |f| draw_demo(f, &mut d)));
+    t.frame(|f| draw_demo(f, &mut d));
+    record(&t, &mut seen);
+
+    let tip_r = t.ui.find_node("btn_toast").expect("btn_toast").rect;
+    t.ui.mouse_move(tip_r.x + 4, tip_r.y + 4);
+    t.now_ms += 10;
+    t.frame(|f| draw_demo(f, &mut d));
+    t.now_ms += 500;
+    t.frame(|f| draw_demo(f, &mut d));
+    record(&t, &mut seen);
+
+    d.show_modal = true;
+    t.frame(|f| draw_demo(f, &mut d));
+    record(&t, &mut seen);
+    d.show_modal = false;
+
+    for (i, &ok) in seen.iter().enumerate() {
+        assert!(ok, "missing WidgetKind: {}", kbit_core::WIDGET_KIND_NAMES[i]);
+    }
+}
