@@ -16,10 +16,12 @@ API_MODULES = [
     ("UiFrame/scroll", "kbit-core/src/ui/scroll.rs", ("UiFrame",)),
     ("UiFrame/text", "kbit-core/src/ui/text.rs", ("UiFrame",)),
     ("UiFrame/overlay", "kbit-core/src/ui/overlay.rs", ("UiFrame",)),
+    ("types", "kbit-core/src/types.rs", None),
     ("draw", "kbit-core/src/draw.rs", None),
     ("font", "kbit-core/src/font.rs", None),
     ("toml", "kbit-core/src/toml.rs", None),
     ("test_harness", "kbit-core/src/test_harness.rs", None),
+    ("App", "kbit/src/app.rs", None),
     ("WlWindow", "kbit/src/wl.rs", None),
     ("EventLoop", "kbit/src/loop_ev.rs", None),
     ("Subprocess", "kbit/src/proc_sys.rs", None),
@@ -187,6 +189,35 @@ def compact_sig(raw: str) -> str:
     return s.rstrip(", ")
 
 
+def find_sig_end(text: str) -> int:
+    depth_paren = 0
+    depth_brack = 0
+    depth_angle = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "-" and i + 1 < n and text[i + 1] == ">":
+            i += 2
+            continue
+        if ch == "(":
+            depth_paren += 1
+        elif ch == ")" and depth_paren > 0:
+            depth_paren -= 1
+        elif ch == "[":
+            depth_brack += 1
+        elif ch == "]" and depth_brack > 0:
+            depth_brack -= 1
+        elif ch == "<":
+            depth_angle += 1
+        elif ch == ">" and depth_angle > 0:
+            depth_angle -= 1
+        elif depth_paren == 0 and depth_brack == 0 and depth_angle == 0 and ch in ("{", ";"):
+            return i
+        i += 1
+    return -1
+
+
 def extract_signatures(path: Path) -> list[tuple[str, str]]:
     text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
@@ -228,7 +259,7 @@ def extract_signatures(path: Path) -> list[tuple[str, str]]:
             out.append(("", sig))
         elif indent == 0 and re.match(r"pub\s+type\s+[A-Za-z0-9_]+", stripped):
             buf = [stripped]
-            while ";" not in buf[-1] and i + 1 < n:
+            while find_sig_end(" ".join(buf)) == -1 and i + 1 < n:
                 i += 1
                 buf.append(lines[i].strip())
             out.append(("", compact_sig(" ".join(buf))))
@@ -237,11 +268,12 @@ def extract_signatures(path: Path) -> list[tuple[str, str]]:
                 i += 1
                 continue
             buf = [stripped]
-            while "{" not in buf[-1] and ";" not in buf[-1] and i + 1 < n:
+            while find_sig_end(" ".join(buf)) == -1 and i + 1 < n:
                 i += 1
                 buf.append(lines[i].strip())
             joined = " ".join(buf)
-            head = joined.split("{", 1)[0].split(";", 1)[0]
+            end = find_sig_end(joined)
+            head = joined[:end] if end != -1 else joined
             sig = compact_sig(head)
             scope = cur_scope if indent > 0 else ""
             out.append((scope, sig))

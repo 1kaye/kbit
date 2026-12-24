@@ -48,8 +48,8 @@ This document is the formal, code-grounded invariant specification for `kbit` (`
 - **Property Test**: `kbit-core/tests/parity_and_props.rs` (`prop_font_wrap_and_metrics`, `parity_font_metrics_and_wrap`), `kbit-core/src/font.rs` (`wrap_next_hard_word_and_utf8`).
 
 ### INV-2.3 — UTF-8 Caret/Buffer Integrity & Single-Line Sanitization
-- **Invariant**: Text widget editing, pasting, IME commits, external buffer swaps, and >1024-byte lines never split multi-byte UTF-8 sequences, always maintain valid UTF-8 within `cap`, and never allow `\r` or `\n` inside single-line `text_input` / `text_input_ex`.
-- **Proof (`kbit-core/src/ui/text.rs:{utf8_snap_boundary,sanitize_text,draw_slice_with_sel,utf8_prev_byte,utf8_next_byte,utf8_prev_word,utf8_next_word,text_input_ex,text_area}`)**:
+- **Invariant**: Text widget editing, pasting, IME commits, external buffer swaps, and >1024-byte lines never split multi-byte UTF-8 sequences, always maintain valid UTF-8 within `cap`, and never allow `\r` or `\n` inside single-line `text_input` / `text_input_opts`.
+- **Proof (`kbit-core/src/ui/text.rs:{utf8_snap_boundary,sanitize_text,draw_slice_with_sel,utf8_prev_byte,utf8_next_byte,utf8_prev_word,utf8_next_word,text_input,text_input_opts,text_area}`)**:
   - `utf8_snap_boundary` clamps `pos ∈ [0, s.len()]` and backs off continuation bytes `(b & 0xC0) == 0x80` on focus restore, pointer hit, key movement, and insertion/deletion.
   - `sanitize_text` strips `\r`/`\n` to `' '` when `!ml`, rejects control chars `< 0x20`, and preserves valid UTF-8 within `max_cap`. Single-line `key_utf8` (including `Ui::ime_commit`) passes through `sanitize_text(..., ml = false)`.
   - `draw_slice_with_sel` chunks arbitrary-length lines on UTF-8 boundaries with no fixed line truncation.
@@ -71,18 +71,18 @@ This document is the formal, code-grounded invariant specification for `kbit` (`
 ## 3. Layout, Container, Modal & Overlay Stacks
 
 ### INV-3.1 — Bounded Layout Stack & Balanced Overflow Guard
-- **Invariant**: `ui.stack.len()` never exceeds `UI_MAX_STACK` (24), and nesting arbitrary numbers of containers (`vbox`, `hbox`, `panel`, `modal`, `split`) beyond 24 never over-pops parent containers or corrupts `canvas.clip`.
-- **Proof (`kbit-core/src/ui/layout.rs:{push_layout,pop_layout,push_box,split_begin_drag,split_next}`, `kbit-core/src/ui/overlay.rs:{modal_begin,modal_end}`)**: When `ui.stack.len() >= UI_MAX_STACK`, pushing increments `ui.stack_overflow_depth` and returns without touching `ui.stack` or `canvas.clip`. Matching pops (`pop_layout`, `modal_end`) decrement `ui.stack_overflow_depth` while `> 0` before popping `ui.stack` or decrementing `ui.modal_depth`; `split_next` is a no-op while `stack_overflow_depth > 0`.
+- **Invariant**: `ui.stack.len()` never exceeds `UI_MAX_STACK` (24), and nesting arbitrary numbers of closure-scoped containers (`col`, `hbox`, `panel`, `modal`, `split`/`split_drag`) beyond 24 never over-pops parent containers or corrupts `canvas.clip`.
+- **Proof (`kbit-core/src/ui/layout.rs:{push_layout,pop_layout,push_box_px,split,split_drag,split_begin_impl,split_next_internal}`, `kbit-core/src/ui/overlay.rs:{modal,modal_begin_internal,modal_end_internal}`)**: When `ui.stack.len() >= UI_MAX_STACK`, pushing increments `ui.stack_overflow_depth` and returns without touching `ui.stack` or `canvas.clip`. Matching pops (`pop_layout`, `modal_end_internal`) decrement `ui.stack_overflow_depth` while `> 0` before popping `ui.stack` or decrementing `ui.modal_depth`; `split_next_internal` is a no-op while `stack_overflow_depth > 0`.
 - **Property Test**: `kbit-core/tests/parity_and_props.rs` (`parity_counterexamples_ui_overlay_input`), `kbit-core/src/ui/layout.rs` (`stack_overflow_guard_preserves_parent_clip`).
 
-### INV-3.2 — `scroll_area_begin`/`scroll_area_end` Stack & Clip Symmetry
-- **Invariant**: For any `w_px, h_px ∈ [-10..∞)` and `scale >= 1`, `UiFrame::scroll_area_begin` pushes onto `ui.stack` and clips `canvas` *iff* it returns `true`, and `UiFrame::scroll_area_end` restores exact `stack.len()` and `canvas.clip` *iff* `st.pushed == true`.
-- **Proof (`kbit-core/src/ui/scroll.rs:{scroll_area_begin,scroll_area_end}`)**: `scroll_area_begin` sets `st.pushed = false`, computes scrollbar rects first, and returns `false` *before* clipping or calling `push_layout` whenever `r.w <= 0 || r.h <= 0 || sbl.view.w <= 0 || sbl.view.h <= 0 || ui.stack.len() >= UI_MAX_STACK`. `st.pushed = true` is set only after `push_layout` succeeds. `scroll_area_end` returns immediately unless `st.pushed`, clears `st.pushed`, pops layout, and unclips `st.prev_clip`.
+### INV-3.2 — `scroll_area` Stack & Clip Symmetry
+- **Invariant**: For any logical `w, h ∈ [-10..∞)` and `scale >= 1`, `UiFrame::scroll_area` pushes onto `ui.stack` and clips `canvas` *iff* its internal setup succeeds, and always restores exact `stack.len()` and `canvas.clip` upon closure exit when `st.pushed == true`.
+- **Proof (`kbit-core/src/ui/scroll.rs:{scroll_area,scroll_area_begin_internal,scroll_area_end_internal}`)**: `scroll_area_begin_internal` sets `st.pushed = false`, computes scrollbar rects first, and returns `false` *before* clipping or calling `push_layout` whenever `r.w <= 0 || r.h <= 0 || sbl.view.w <= 0 || sbl.view.h <= 0 || ui.stack.len() >= UI_MAX_STACK`. `st.pushed = true` is set only after `push_layout` succeeds. `scroll_area` invokes the user closure and `scroll_area_end_internal` only on `true`; `scroll_area_end_internal` returns immediately unless `st.pushed`, clears `st.pushed`, pops layout, and unclips `st.prev_clip`.
 - **Property Test**: `kbit-core/tests/parity_and_props.rs` (`prop_scroll_area_stack_clip` — exhaustive cases across `[-10..40] × [-10..40] × {1x, 2x}`).
 
 ### INV-3.3 — Bounded Overlay & Popover Redirect Stack
-- **Invariant**: `ui.overlay_depth` never exceeds `UI_OVERLAY_STACK_MAX` (4), and the popover redirect stack depth never exceeds `POP_STACK_MAX` (4); excess nested `popover_begin` calls return `false` without corrupting enclosing canvas/mouse offsets.
-- **Proof (`kbit-core/src/ui/overlay.rs:{overlay_push_layer,popover_begin,popover_end,context_menu_begin,POP_STACK_MAX}`)**: `overlay_push_layer` rejects `ui.overlay_depth >= UI_OVERLAY_STACK_MAX`. `popover_begin` returns `false` before modifying redirect state, canvas, or mouse coordinates whenever the redirect stack is at `POP_STACK_MAX`, `ui.overlay_depth >= UI_OVERLAY_STACK_MAX`, or `ui.stack.len() >= UI_MAX_STACK`. Every `true` return pushes exactly one redirect frame popped by `popover_end` (and drained in `overlay_draw_deferred`).
+- **Invariant**: `ui.overlay_depth` never exceeds `UI_OVERLAY_STACK_MAX` (4), and the popover redirect stack depth never exceeds `POP_STACK_MAX` (4); excess nested `popover` calls return `false` without corrupting enclosing canvas/mouse offsets.
+- **Proof (`kbit-core/src/ui/overlay.rs:{overlay_push_layer,popover,popover_begin_internal,popover_end_internal,context_menu,context_menu_begin_internal,POP_STACK_MAX}`)**: `overlay_push_layer` rejects `ui.overlay_depth >= UI_OVERLAY_STACK_MAX`. `popover_begin_internal` returns `false` before modifying redirect state, canvas, or mouse coordinates whenever the redirect stack is at `POP_STACK_MAX`, `ui.overlay_depth >= UI_OVERLAY_STACK_MAX`, or `ui.stack.len() >= UI_MAX_STACK`. Every `true` return pushes exactly one redirect frame popped by `popover_end_internal` when the closure exits (and drained in `overlay_draw_deferred`).
 - **Property Test**: `kbit-core/tests/parity_and_props.rs` (`parity_counterexamples_ui_overlay_input`), `kbit-core/src/ui/overlay.rs` (`overlay_layer_stack_bounded`, `nested_popover_stack_capped_and_clean`).
 
 ### INV-3.4 — Deferred Overlay Z-Order & Anti-Click-Through Isolation
@@ -92,7 +92,7 @@ This document is the formal, code-grounded invariant specification for `kbit` (`
 
 ### INV-3.5 — Modal Input Isolation & Horizontal Scroll Restoration
 - **Invariant**: While a modal is open, background widgets and background overlays receive no mouse press/release, key, horizontal/vertical wheel, or file-drop events, while widgets inside the modal receive all stashed inputs including `scroll_delta_x`.
-- **Proof (`kbit-core/src/ui/core.rs:{Ui::begin,UiFrame::end,UiFrame::take_drop}`, `kbit-core/src/ui/overlay.rs:modal_begin`)**: When `ui.prev_modal_active` is true, `Ui::begin` stashes and zeroes `mouse_pressed`, `mouse_pressed_mask`, `mouse_released_mask`, `has_key`, `scroll_delta`, and `scroll_delta_x`. `modal_begin` restores all six fields. `UiFrame::take_drop` checks `point_hit_visible_layer` at `modal_depth + overlay_depth`, blocking background targets while a modal is active. `UiFrame::end` merges `stash_mouse_released_mask` if the modal closed mid-frame.
+- **Proof (`kbit-core/src/ui/core.rs:{Ui::begin,UiFrame::end,UiFrame::take_drop}`, `kbit-core/src/ui/overlay.rs:{modal,modal_begin_internal}`)**: When `ui.prev_modal_active` is true, `Ui::begin` stashes and zeroes `mouse_pressed`, `mouse_pressed_mask`, `mouse_released_mask`, `has_key`, `scroll_delta`, and `scroll_delta_x`. `modal_begin_internal` restores all six fields before invoking the `modal` closure. `UiFrame::take_drop` checks `point_hit_visible_layer` at `modal_depth + overlay_depth`, blocking background targets while a modal is active. `UiFrame::end` merges `stash_mouse_released_mask` if the modal closed mid-frame.
 - **Property Test**: `kbit-core/tests/parity_and_props.rs` (`parity_counterexamples_ui_overlay_input`, `parity_ergonomics_modal_and_hidpi_resize`), `kbit-core/src/ui/overlay.rs` (`modal_dims_pixels_and_restores_stashed_inputs`).
 
 ### INV-3.6 — Per-UI Lifecycle Isolation (`ui_gen`)
@@ -129,8 +129,8 @@ This document is the formal, code-grounded invariant specification for `kbit` (`
 ## 5. Scroll Lists, Dropdowns, Steppers & Animation
 
 ### INV-5.1 — Virtualized Scroll List Index & Scroll Bounds
-- **Invariant**: For `item_count ∈ [0, i32::MAX/2]` and arbitrary `item_h_log` / `scroll_px`, `0 <= visible_first <= visible_last <= item_count`, `scroll_px >= 0`, and non-navigation keys never alter `scroll_px`.
-- **Proof (`kbit-core/src/ui/scroll.rs:{scroll_list_begin,list_nav,list_nav_impl}`)**: Total height `(st.item_count as i64) * ih` and `vf`/`vl` are computed in `i64` and clamped to `[0, st.item_count]`. Selection-into-view adjustment runs *only* when `list_nav` returns `true` for a navigation key.
+- **Invariant**: For `item_count ∈ [0, i32::MAX/2]` and arbitrary logical `item_h` / `scroll_px`, `0 <= visible_first <= visible_last <= item_count`, `scroll_px >= 0`, and non-navigation keys never alter `scroll_px`.
+- **Proof (`kbit-core/src/ui/scroll.rs:{scroll_list,scroll_list_begin_internal,list_nav,list_nav_impl}`)**: Total height `(st.item_count as i64) * ih` and `vf`/`vl` are computed in `i64` and clamped to `[0, st.item_count]`. Selection-into-view adjustment runs *only* when `list_nav` returns `true` for a navigation key.
 - **Property Test**: `kbit-core/tests/parity_and_props.rs` (`prop_scroll_list_extremes`, `parity_scroll_list_overflow_and_tab_focus`), `kbit-core/src/ui/scroll.rs` (`list_nav_clamps_and_activates`).
 
 ### INV-5.2 — Dropdown Clamping & Stepper Idle-Loop Wakeup

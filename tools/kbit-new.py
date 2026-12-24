@@ -112,14 +112,13 @@ strip = "symbols"
         dest / "src" / "lib.rs",
         f"""#![forbid(unsafe_code)]
 
-use core::fmt::Write as _;
-use kbit_core::draw;
+use kbit_core::kfmt;
 use kbit_core::types::{{
-    BtnStyle, FONT_H, IdStr, LabelStr, Rect, ScrollState,
+    BtnStyle, InputOutcome, KEY_ESCAPE, LabelStr, Rect, ScrollState,
 }};
 use kbit_core::ui::UiFrame;
 
-pub const ITEM_COUNT: i32 = 48;
+pub const ITEM_COUNT: usize = 48;
 const TABS: [&str; 3] = ["Overview", "List", "Settings"];
 
 pub struct AppState {{
@@ -154,17 +153,6 @@ impl AppState {{
             status_note: LabelStr::from_str_trunc("Ready"),
         }}
     }}
-
-    pub fn set_dropped(&mut self, paths: &str) {{
-        self.dropped.clear();
-        let take = paths.len().min(self.dropped.capacity());
-        let mut end = take;
-        while end > 0 && !paths.is_char_boundary(end) {{
-            end -= 1;
-        }}
-        self.dropped.push_str(&paths[..end]);
-        self.status_note.set("File dropped");
-    }}
 }}
 
 fn eq_ignore_ascii_contains(hay: &str, needle: &str) -> bool {{
@@ -181,159 +169,148 @@ fn eq_ignore_ascii_contains(hay: &str, needle: &str) -> bool {{
 
 pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {{
     let t = frame.theme;
-    let sc = frame.scale();
-
-    frame.topbar_begin("topbar", 34);
-    frame.label("brand", "{app}", t.accent);
-    let badge_txt = if app.enabled {{ "ACTIVE" }} else {{ "PAUSED" }};
-    let badge_w = frame.measure_badge_w(badge_txt);
-    frame.spacer_flex(badge_w);
-    frame.badge(
-        "status_badge",
-        badge_txt,
-        if app.enabled {{ t.green }} else {{ t.text_sec }},
-        if app.enabled {{ t.green_bg }} else {{ t.pill_bg }},
-        if app.enabled {{ t.green_bdr }} else {{ t.pill_bdr }},
-        false,
-    );
-    frame.topbar_end();
-
-    frame.body_begin("body", 24, 16, 10);
-    frame.tabs("nav", &TABS, &mut app.tab);
-    frame.divider();
-
-    match app.tab {{
-        0 => draw_overview(frame, app),
-        1 => draw_list(frame, app, sc),
-        _ => draw_settings(frame, app),
+    let meta = frame.canvas_meta();
+    if frame.take_drop(Rect::new(0, 0, meta.w, meta.h), &mut app.dropped) {{
+        app.status_note.set("File dropped");
     }}
 
-    frame.body_end();
+    frame.topbar("topbar", 34, |f| {{
+        f.label("brand", "{app}", t.accent);
+        let badge_txt = if app.enabled {{ "ACTIVE" }} else {{ "PAUSED" }};
+        let _ = f.right_badge(
+            "status_badge",
+            badge_txt,
+            if app.enabled {{ t.green }} else {{ t.text_sec }},
+            if app.enabled {{ t.green_bg }} else {{ t.pill_bg }},
+            if app.enabled {{ t.green_bdr }} else {{ t.pill_bdr }},
+            false,
+        );
+    }});
 
-    if app.show_modal {{
-        frame.modal_begin("confirm_modal", "Confirm Reset", 340, 150);
-        frame.label("modal_msg", "Reset counter to zero?", t.text_pri);
-        frame.spacer(6);
-        frame.row_begin("modal_btns", 30, 8);
-        if frame.button("modal_cancel", "Cancel", BtnStyle::Normal) {{
+    frame.body("body", 24, 16, 10, |f| {{
+        f.tabs("nav", &TABS, &mut app.tab);
+        f.divider();
+
+        match app.tab {{
+            0 => draw_overview(f, app),
+            1 => draw_list(f, app),
+            _ => draw_settings(f, app),
+        }}
+    }});
+
+    frame.modal("confirm_modal", "Confirm Reset", 340, 150, app.show_modal, |f| {{
+        if f.shortcut(KEY_ESCAPE, 0) {{
             app.show_modal = false;
         }}
-        if frame.button("modal_ok", "Reset", BtnStyle::Danger) {{
-            app.count = 0;
-            app.show_modal = false;
-            app.status_note.set("Counter reset");
-            let now = frame.now_ms;
-            frame.toast_show("Counter reset to 0", 1800, now);
-        }}
-        frame.row_end();
-        frame.modal_end();
-    }}
+        f.label("modal_msg", "Reset counter to zero?", t.text_pri);
+        f.spacer(6);
+        f.row("modal_btns", 30, 8, |f| {{
+            if f.button("modal_cancel", "Cancel", BtnStyle::Normal) {{
+                app.show_modal = false;
+            }}
+            if f.right_button("modal_ok", "Reset", BtnStyle::Danger) {{
+                app.count = 0;
+                app.show_modal = false;
+                app.status_note.set("Counter reset");
+                f.toast("Counter reset to 0", 1800);
+            }}
+        }});
+    }});
 
-    frame.statusbar_begin("status", 24);
-    let mut hint = LabelStr::new();
-    let _ = write!(hint, "{{}} | count={{}} | gain={{:.2}}", app.status_note.as_str(), app.count, app.gain);
-    frame.label("hint", hint.as_str(), t.text_sec);
-    frame.statusbar_end();
+    frame.statusbar("status", 24, |f| {{
+        let hint = kfmt!(
+            "{{}} | count={{}} | gain={{:.2}}",
+            app.status_note.as_str(),
+            app.count,
+            app.gain
+        );
+        f.label("hint", hint.as_str(), t.text_sec);
+    }});
 }}
 
 fn draw_overview(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {{
     let t = frame.theme;
-    let mut count_lbl = LabelStr::new();
-    let _ = write!(count_lbl, "Count: {{}}", app.count);
-    frame.label("count_lbl", count_lbl.as_str(), t.text_pri);
+    frame.panel("overview_card", 0, 0, 12, 10, |f| {{
+        let count_lbl = kfmt!("Count: {{}}", app.count);
+        f.label("count_lbl", count_lbl.as_str(), t.text_pri);
 
-    frame.row_begin("actions", 32, 8);
-    if frame.button("btn_dec", "- Dec", BtnStyle::Normal) {{
-        app.count -= 1;
-        app.status_note.set("Decremented");
-    }}
-    if frame.button("btn_inc", "+ Inc", BtnStyle::Primary) {{
-        app.count += 1;
-        app.status_note.set("Incremented");
-    }}
-    if frame.button("btn_modal", "Reset...", BtnStyle::Danger) {{
-        app.show_modal = true;
-    }}
-    frame.row_end();
+        f.row("actions", 32, 8, |f| {{
+            if f.button("btn_dec", "- Dec", BtnStyle::Normal) {{
+                app.count -= 1;
+                app.status_note.set("Decremented");
+            }}
+            if f.button("btn_inc", "+ Inc", BtnStyle::Primary) {{
+                app.count += 1;
+                app.status_note.set("Incremented");
+            }}
+            if f.right_button("btn_modal", "Reset...", BtnStyle::Danger) {{
+                app.show_modal = true;
+            }}
+        }});
 
-    frame.toggle("tog_enabled", "Enable live updates", &mut app.enabled);
-    frame.slider_f("sld_gain", "Gain", &mut app.gain, 0.0, 1.0, 260);
-    if frame.button("btn_toast", "Show toast", BtnStyle::Ghost) {{
-        let now = frame.now_ms;
-        frame.toast_show("Zero-alloc frame active", 1800, now);
-    }}
+        f.toggle("tog_enabled", "Enable live updates", &mut app.enabled);
+        f.slider_f("sld_gain", "Gain", &mut app.gain, 0.0, 1.0, 260);
+        if f.button("btn_toast", "Show toast", BtnStyle::Ghost) {{
+            f.toast("Zero-alloc frame active", 1800);
+        }}
+    }});
 }}
 
-fn draw_list(frame: &mut UiFrame<'_, '_>, app: &mut AppState, sc: i32) {{
+fn draw_list(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {{
     let t = frame.theme;
-    frame.text_input("search_input", &mut app.search, 64, Some("Filter items..."), 240, None);
+    frame.form_row("filter_row", "Filter", 64, |f| {{
+        let out: InputOutcome =
+            f.text_input("search_input", &mut app.search, 64, Some("Filter items..."), 240);
+        if out.submitted {{
+            app.status_note.set("Filter applied");
+            f.toast("Filter applied", 1500);
+        }}
+    }});
     frame.scroll_section("ITEMS");
 
-    let mut matched = 0i32;
+    let mut matched = 0usize;
     let mut lbl = LabelStr::new();
     for i in 0..ITEM_COUNT {{
-        lbl.clear();
-        let _ = write!(lbl, "Entry #{{:02}}", i + 1);
-        if eq_ignore_ascii_contains(lbl.as_str(), app.search.as_str()) {{
+        let txt = kfmt!(&mut lbl, "Entry #{{:02}}", i + 1);
+        if eq_ignore_ascii_contains(txt, app.search.as_str()) {{
             matched += 1;
         }}
     }}
 
-    frame.scroll_list_begin("item_list", &mut app.list, matched, 24, 0);
-    let mut id = IdStr::new();
-    let mut vis_idx = 0i32;
-    for i in 0..ITEM_COUNT {{
-        lbl.clear();
-        let _ = write!(lbl, "Entry #{{:02}}", i + 1);
-        if !eq_ignore_ascii_contains(lbl.as_str(), app.search.as_str()) {{
-            continue;
-        }}
-        if vis_idx >= app.list.visible_first && vis_idx < app.list.visible_last {{
-            id.clear();
-            let _ = write!(id, "li_{{vis_idx}}");
-            let mut rr = Rect::ZERO;
-            let (mut clicked, mut hovered) = (false, false);
-            if frame.scroll_list_item(
-                &mut app.list,
-                vis_idx,
-                id.as_str(),
-                lbl.as_str(),
-                Some(&mut rr),
-                Some(&mut clicked),
-                Some(&mut hovered),
-            ) {{
-                let ty = rr.y + (rr.h - FONT_H * sc) / 2;
-                let col = if app.list.selected_idx == vis_idx {{
-                    t.accent
-                }} else {{
-                    t.text_pri
-                }};
-                frame.with_canvas(|c| {{
-                    draw::text_clipped(c, rr.x + 10 * sc, ty, (rr.w - 20 * sc).max(0), lbl.as_str(), col);
-                }});
-                if clicked {{
-                    app.status_note = lbl;
-                    let now = frame.now_ms;
-                    frame.toast_show(lbl.as_str(), 1500, now);
-                }}
+    frame.scroll_list("item_list", &mut app.list, matched, 24, 0, |f, vis_idx, item| {{
+        let mut cur = 0usize;
+        for i in 0..ITEM_COUNT {{
+            let txt = kfmt!(&mut lbl, "Entry #{{:02}}", i + 1);
+            if !eq_ignore_ascii_contains(txt, app.search.as_str()) {{
+                continue;
             }}
+            if cur == vis_idx {{
+                let col = if item.selected {{ t.accent }} else {{ t.text_pri }};
+                f.list_item_text(&item, txt, col);
+                if item.clicked {{
+                    app.status_note = lbl;
+                    f.toast(lbl.as_str(), 1500);
+                }}
+                break;
+            }}
+            cur += 1;
         }}
-        vis_idx += 1;
-    }}
-    frame.scroll_list_end(&mut app.list);
+    }});
 }}
 
 fn draw_settings(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {{
     let t = frame.theme;
-    frame.label("settings_hdr", "Runtime Preferences", t.text_pri);
-    frame.toggle("set_enabled", "Active mode", &mut app.enabled);
-    frame.slider_f("set_gain", "Default gain", &mut app.gain, 0.0, 1.0, 260);
-    if !app.dropped.is_empty() {{
-        let mut msg = LabelStr::new();
-        msg.push_str("Last drop: ");
-        msg.push_str(&app.dropped);
-        frame.label("drop_lbl", msg.as_str(), t.text_sec);
-    }}
+    frame.panel("settings_card", 0, 0, 12, 10, |f| {{
+        f.label("settings_hdr", "Runtime Preferences", t.text_pri);
+        f.form_row("set_mode_row", "Active mode", 110, |f| {{
+            f.toggle("set_enabled", "Enabled", &mut app.enabled);
+        }});
+        f.slider_f("set_gain", "Default gain", &mut app.gain, 0.0, 1.0, 260);
+        if !app.dropped.is_empty() {{
+            let msg = kfmt!("Last drop: {{}}", app.dropped.as_str());
+            f.label("drop_lbl", msg.as_str(), t.text_sec);
+        }}
+    }});
 }}
 """,
     )
@@ -343,19 +320,11 @@ fn draw_settings(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {{
         f"""#![forbid(unsafe_code)]
 
 use {lib_ident}::{{AppState, draw_app}};
-use kbit::loop_ev::{{EventLoop, LoopControl, handle_csd_control}};
-use kbit::wl::{{WlCallbacks, WlConfig, WlWindow}};
-use kbit::{{KEY_ESCAPE, MOD_CTRL, Ui}};
-use std::cell::RefCell;
+use kbit::app::{{AppConfig, run_app}};
 use std::process::ExitCode;
-use std::rc::Rc;
 
 fn main() -> ExitCode {{
-    let ui = Rc::new(RefCell::new(Ui::new()));
-    let ctrl = LoopControl::new();
-    let state = Rc::new(RefCell::new(AppState::new()));
-
-    let cfg = WlConfig {{
+    let cfg = AppConfig {{
         app_id: "{app}".to_string(),
         title: "{app}".to_string(),
         init_w: 680,
@@ -364,125 +333,9 @@ fn main() -> ExitCode {{
         min_h: 280,
         enable_dnd: true,
         enable_clipboard: true,
-        ..WlConfig::default()
+        ..AppConfig::default()
     }};
-
-    let cbs = WlCallbacks {{
-        on_key: Some({{
-            let ui = ui.clone();
-            let ctrl = ctrl.clone();
-            let state = state.clone();
-            Box::new(move |sym, _utf32, mods, utf8| {{
-                let mut app = state.borrow_mut();
-                if sym == KEY_ESCAPE && app.show_modal {{
-                    app.show_modal = false;
-                    ctrl.mark_dirty();
-                    return;
-                }}
-                let mut u = ui.borrow_mut();
-                if (mods & MOD_CTRL) != 0 && (sym == b'q' as u32 || sym == b'Q' as u32) {{
-                    ctrl.quit();
-                    return;
-                }}
-                if sym == KEY_ESCAPE && u.focused_id().is_empty() {{
-                    ctrl.quit();
-                    return;
-                }}
-                u.key(sym, mods, utf8);
-                ctrl.mark_dirty();
-            }})
-        }}),
-        on_pointer_move: Some({{
-            let ui = ui.clone();
-            let ctrl = ctrl.clone();
-            Box::new(move |x, y| {{
-                if ui.borrow_mut().mouse_move(x, y) {{
-                    ctrl.mark_dirty();
-                }}
-            }})
-        }}),
-        on_pointer_button_time: Some({{
-            let ui = ui.clone();
-            let ctrl = ctrl.clone();
-            Box::new(move |x, y, btn, pressed, time_ms| {{
-                ui.borrow_mut().mouse_button_time(x, y, btn, pressed, time_ms);
-                ctrl.mark_dirty();
-            }})
-        }}),
-        on_pointer_leave: Some({{
-            let ui = ui.clone();
-            let ctrl = ctrl.clone();
-            Box::new(move || {{
-                ui.borrow_mut().mouse_leave();
-                ctrl.mark_dirty();
-            }})
-        }}),
-        on_scroll_xy: Some({{
-            let ui = ui.clone();
-            let ctrl = ctrl.clone();
-            Box::new(move |dx, dy, _px, _py| {{
-                ui.borrow_mut().scroll_xy(dx, dy);
-                ctrl.mark_dirty();
-            }})
-        }}),
-        on_text_preedit: Some({{
-            let ui = ui.clone();
-            let ctrl = ctrl.clone();
-            Box::new(move |utf8, c0, c1| {{
-                ui.borrow_mut().ime_preedit(utf8, c0, c1);
-                ctrl.mark_dirty();
-            }})
-        }}),
-        on_text_commit: Some({{
-            let ui = ui.clone();
-            let ctrl = ctrl.clone();
-            Box::new(move |utf8| {{
-                ui.borrow_mut().ime_commit(utf8);
-                ctrl.mark_dirty();
-            }})
-        }}),
-        on_drop: Some({{
-            let ui = ui.clone();
-            let ctrl = ctrl.clone();
-            let state = state.clone();
-            Box::new(move |bytes| {{
-                if let Ok(s) = std::str::from_utf8(bytes) {{
-                    let mut u = ui.borrow_mut();
-                    let (x, y) = (u.mouse_x, u.mouse_y);
-                    u.drop_files(x, y, s);
-                    state.borrow_mut().set_dropped(s);
-                    ctrl.mark_dirty();
-                }}
-            }})
-        }}),
-        on_resize: Some({{
-            let ctrl = ctrl.clone();
-            Box::new(move |_pw, _ph, _s120, _sc| ctrl.mark_dirty())
-        }}),
-        on_close: Some({{
-            let ctrl = ctrl.clone();
-            Box::new(move || ctrl.quit())
-        }}),
-        ..WlCallbacks::default()
-    }};
-
-    let Some(wl) = WlWindow::create(&cfg, cbs) else {{
-        eprintln!("{app}: failed to connect to Wayland display");
-        return ExitCode::FAILURE;
-    }};
-    let wl = Rc::new(RefCell::new(wl));
-
-    let mut ev_loop = EventLoop::with_shared(Some(wl.clone()), ctrl.clone());
-    ev_loop.set_ui_shared(
-        ui,
-        Box::new(move |frame| {{
-            handle_csd_control(frame, &mut wl.borrow_mut(), &ctrl, "{app}");
-            let mut app = state.borrow_mut();
-            draw_app(frame, &mut app);
-        }}),
-    );
-    ev_loop.run();
-    ExitCode::SUCCESS
+    run_app(cfg, AppState::new(), draw_app)
 }}
 """,
     )
@@ -491,13 +344,8 @@ fn main() -> ExitCode {{
         dest / "tests" / "app_test.rs",
         f"""use {lib_ident}::{{AppState, draw_app}};
 use kbit_core::test_harness::TestHarness;
+use kbit_core::types::KEY_RETURN;
 use std::path::PathBuf;
-
-fn assert_clean(t: &TestHarness) {{
-    assert!(!t.ui.overflowed(), "UI node/stack overflow");
-    let issues = t.lint(32);
-    assert!(issues.is_empty(), "lint issues: {{issues:?}}");
-}}
 
 #[test]
 fn app_flow_and_hidpi_lint() {{
@@ -505,7 +353,7 @@ fn app_flow_and_hidpi_lint() {{
     let mut st = AppState::new();
 
     t.frame(|f| draw_app(f, &mut st));
-    assert_clean(&t);
+    t.assert_clean();
 
     assert!(t.click("btn_inc", |f| draw_app(f, &mut st)));
     assert_eq!(st.count, 1);
@@ -519,30 +367,32 @@ fn app_flow_and_hidpi_lint() {{
 
     assert!(t.click("btn_modal", |f| draw_app(f, &mut st)));
     assert!(st.show_modal);
-    assert_clean(&t);
+    t.assert_clean();
     assert!(t.click("modal_ok", |f| draw_app(f, &mut st)));
     assert!(!st.show_modal);
     assert_eq!(st.count, 0);
 
     assert!(t.click("nav_1", |f| draw_app(f, &mut st)));
     assert_eq!(st.tab, 1);
-    assert_clean(&t);
+    t.assert_clean();
 
     assert!(t.click("search_input", |f| draw_app(f, &mut st)));
     t.type_text("0", |f| draw_app(f, &mut st));
     assert_eq!(st.search, "0");
+    t.key(KEY_RETURN, 0, |f| draw_app(f, &mut st));
+    assert_eq!(st.status_note.as_str(), "Filter applied");
     t.scroll(Some("item_list"), 2.0, |f| draw_app(f, &mut st));
-    assert_clean(&t);
+    t.assert_clean();
 
     assert!(t.click("nav_2", |f| draw_app(f, &mut st)));
     assert_eq!(st.tab, 2);
-    assert_clean(&t);
+    t.assert_clean();
 
     assert!(t.resize(1360, 880, 2));
     for tab in 0..3 {{
         st.tab = tab;
         t.frame(|f| draw_app(f, &mut st));
-        assert_clean(&t);
+        t.assert_clean();
     }}
 
     st.tab = 0;
@@ -561,14 +411,30 @@ fn app_flow_and_hidpi_lint() {{
         f"""use {lib_ident}::{{AppState, draw_app}};
 use kbit_core::test_harness::TestHarness;
 use std::alloc::{{GlobalAlloc, Layout, System}};
-use std::sync::atomic::{{AtomicBool, AtomicUsize, Ordering}};
+use std::cell::Cell;
+use std::sync::atomic::{{AtomicUsize, Ordering}};
 
 struct CountingAlloc;
 
-static TRACKING: AtomicBool = AtomicBool::new(false);
+thread_local! {{
+    static TRACK_THIS_THREAD: Cell<bool> = const {{ Cell::new(false) }};
+}}
+
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
 static REALLOCS: AtomicUsize = AtomicUsize::new(0);
 static BYTES: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+fn record_alloc(size: usize, is_realloc: bool) {{
+    if TRACK_THIS_THREAD.try_with(Cell::get).unwrap_or(false) {{
+        if is_realloc {{
+            REALLOCS.fetch_add(1, Ordering::Relaxed);
+        }} else {{
+            ALLOCS.fetch_add(1, Ordering::Relaxed);
+        }}
+        BYTES.fetch_add(size, Ordering::Relaxed);
+    }}
+}}
 
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
@@ -576,11 +442,13 @@ static GLOBAL: CountingAlloc = CountingAlloc;
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for CountingAlloc {{
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {{
-        if TRACKING.load(Ordering::Relaxed) {{
-            ALLOCS.fetch_add(1, Ordering::Relaxed);
-            BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        }}
+        record_alloc(layout.size(), false);
         unsafe {{ System.alloc(layout) }}
+    }}
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {{
+        record_alloc(layout.size(), false);
+        unsafe {{ System.alloc_zeroed(layout) }}
     }}
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {{
@@ -588,10 +456,7 @@ unsafe impl GlobalAlloc for CountingAlloc {{
     }}
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {{
-        if TRACKING.load(Ordering::Relaxed) {{
-            REALLOCS.fetch_add(1, Ordering::Relaxed);
-            BYTES.fetch_add(new_size, Ordering::Relaxed);
-        }}
+        record_alloc(new_size, true);
         unsafe {{ System.realloc(ptr, layout, new_size) }}
     }}
 }}
@@ -607,21 +472,26 @@ fn steady_state_frames_zero_alloc() {{
             t.frame(|f| draw_app(f, &mut st));
         }}
     }}
+    st.show_modal = true;
+    t.frame(|f| draw_app(f, &mut st));
+    st.show_modal = false;
+    t.frame(|f| draw_app(f, &mut st));
 
-    ALLOCS.store(0, Ordering::Relaxed);
-    REALLOCS.store(0, Ordering::Relaxed);
-    BYTES.store(0, Ordering::Relaxed);
-    TRACKING.store(true, Ordering::SeqCst);
+    ALLOCS.store(0, Ordering::SeqCst);
+    REALLOCS.store(0, Ordering::SeqCst);
+    BYTES.store(0, Ordering::SeqCst);
+    TRACK_THIS_THREAD.with(|c| c.set(true));
 
     for i in 0..20 {{
         st.tab = i % 3;
+        st.show_modal = i == 19;
         t.frame(|f| draw_app(f, &mut st));
     }}
 
-    TRACKING.store(false, Ordering::SeqCst);
-    let allocs = ALLOCS.load(Ordering::Relaxed);
-    let reallocs = REALLOCS.load(Ordering::Relaxed);
-    let bytes = BYTES.load(Ordering::Relaxed);
+    TRACK_THIS_THREAD.with(|c| c.set(false));
+    let allocs = ALLOCS.load(Ordering::SeqCst);
+    let reallocs = REALLOCS.load(Ordering::SeqCst);
+    let bytes = BYTES.load(Ordering::SeqCst);
     assert_eq!(allocs, 0, "expected 0 allocs, got {{allocs}}");
     assert_eq!(reallocs, 0, "expected 0 reallocs, got {{reallocs}}");
     assert_eq!(bytes, 0, "expected 0 bytes, got {{bytes}}");
@@ -638,8 +508,9 @@ Zero-dependency Rust Wayland app built on `kbit`.
 - Framework contract: `{agents_ref}`
 - API lookup: `{tools_dir}/kbit-info.py --api [filter]`
 - Verify gate: `{tools_dir}/kbit-verify.py . ./target/release/{app} --tabs`
-- Keep `#![forbid(unsafe_code)]`, zero crates.io deps, zero heap allocs in `draw_app`.
-- Put pure UI in `src/lib.rs`, Wayland wiring in `src/main.rs`.
+- Keep `#![forbid(unsafe_code)]`, zero crates.io deps, zero heap allocs in `draw_app` (use `kfmt!` / `SmallStr`).
+- Use the closure-scoped 100% logical-px `UiFrame` API (`topbar`, `body`, `statusbar`, `row`, `panel`, `scroll_list`, `modal`, `form_row`, `right_button`, `frame.toast`).
+- Put pure UI in `src/lib.rs`, thin `kbit::app::run_app` wiring in `src/main.rs`.
 """,
     )
 

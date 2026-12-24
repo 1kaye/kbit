@@ -8,7 +8,7 @@ A pure-Rust, zero-crates.io-dependency, single-threaded (`Threads=1`), ultra-low
 - **Zero crates.io dependencies**: Pure Rust (edition 2024) using only `std` and `kbit`/`kbit-core` (`git = "https://github.com/1kaye/kbit.git"` or local path). Release builds default to `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, and `strip = "symbols"`.
 - **Single-threaded (`Threads=1`, `0%` idle CPU)**: Poll-driven `EventLoop` with zero background threads — no `std::thread`, `tokio`, `rayon`, or `async_std`.
 - **Zero-alloc steady-state frames (`INV-1.1`)**: Steady-state layout, widget interaction, text editing/undo, scrolling, rasterization, and layout linting perform **0 heap allocations**, proved deterministically via a custom `#[global_allocator]` in `kbit-core/tests/zero_alloc_frame.rs` and per-app `tests/zero_alloc_frame.rs`. Stack-allocated `SmallStr` aliases (`IdStr`, `LabelStr`, `ValueStr`, `ToastStr`) and `kfmt!` eliminate frame-time string allocations.
-- **Pure-software 34-widget immediate-mode UI**: Crisp 8×16 monospace bitmap font (with pluggable `FontBackend`, styled text flags, UTF-8 hit-testing and wrapping, selection highlight, and focus rings), nearest & premultiplied bilinear image blitting, draggable splits, grids, canvases, 2D `scroll_area`, virtualized `scroll_list`, sortable/resizable `table`, multi-line `text_area` with zero-alloc circular Undo/Redo, steppers, chips, accordions, easing animations (`Anim`/`Ease`), modals, and deferred top-layer overlays (`popover -> context_menu -> dropdown -> tooltip -> dnd ghost -> toast`).
+- **Pure-software 34-widget closure-scoped immediate-mode UI**: 100% logical-pixel `UiFrame` API (`0` = fill-available) with closure-scoped containers (`topbar`, `statusbar`, `body`, `row`, `col`, `hbox`, `panel`, `split`/`split_drag`, `grid`, `scroll_area`, `scroll_list`, `table`, `accordion`, `canvas`, `modal`, `popover`, `context_menu`), layout helpers (`form_row`, `wrap_row`, `right`, `right_button`, `right_badge`), typed outcome/handle structs (`InputOutcome`, `ChipOutcome`, `TableNavOutcome`, `DndTargetOutcome`, `ListItem`, `TableRow`), crisp 8×16 monospace bitmap font (with pluggable `FontBackend`, styled text flags, UTF-8 hit-testing and wrapping, selection highlight, and focus rings), nearest & premultiplied bilinear image blitting, multi-line `text_area` with zero-alloc circular Undo/Redo, steppers, easing animations (`Anim`/`Ease`), and deferred top-layer overlays (`popover -> context_menu -> dropdown -> tooltip -> dnd ghost -> toast`).
 - **Native Wayland protocols & dual presentation modes**:
   - Protocols: `xdg-shell`, `xdg-decoration-unstable-v1` (with automatic minimal CSD fallback via `handle_csd_control`), `viewporter`, `fractional-scale-v1`, `cursor-shape-v1`, `primary-selection-unstable-v1`, `text-input-unstable-v3` (IME preedit & commit), `xdg-foreign-unstable-v2`, native `xdg_popup`, clipboard, and drag-and-drop.
   - **Mode 1 (Standard SHM UI Canvas)**: 2-slot `memfd_create` `XRGB8888` SHM buffer ring for crisp software-rendered UIs.
@@ -153,27 +153,27 @@ pub struct AppState {
 pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
     let theme = frame.theme;
 
-    frame.topbar_begin("topbar", 34);
-    frame.label("brand", "kbit counter", theme.accent);
-    frame.topbar_end();
+    frame.topbar("topbar", 34, |f| {
+        f.label("brand", "kbit counter", theme.accent);
+    });
 
-    frame.body_begin("body", 24, 16, 12);
-    let count_lbl = kfmt!("Count: {}", app.count);
-    frame.label("count_lbl", count_lbl.as_str(), theme.text_pri);
+    frame.body("body", 24, 16, 12, |f| {
+        let count_lbl = kfmt!("Count: {}", app.count);
+        f.label("count_lbl", count_lbl.as_str(), theme.text_pri);
 
-    frame.row_begin("controls", 32, 8);
-    if frame.button("btn_dec", "- Decrement", BtnStyle::Normal) {
-        app.count -= 1;
-    }
-    if frame.button("btn_inc", "+ Increment", BtnStyle::Primary) {
-        app.count += 1;
-    }
-    if frame.button("btn_reset", "Reset", BtnStyle::Danger) {
-        app.count = 0;
-        frame.toast("Counter reset to 0", 2000);
-    }
-    frame.row_end();
-    frame.body_end();
+        f.row("controls", 32, 8, |f| {
+            if f.button("btn_dec", "- Decrement", BtnStyle::Normal) {
+                app.count -= 1;
+            }
+            if f.button("btn_inc", "+ Increment", BtnStyle::Primary) {
+                app.count += 1;
+            }
+            if f.right_button("btn_reset", "Reset", BtnStyle::Danger) {
+                app.count = 0;
+                f.toast("Counter reset to 0", 2000);
+            }
+        });
+    });
 }
 ```
 
