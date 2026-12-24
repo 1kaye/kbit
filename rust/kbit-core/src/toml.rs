@@ -5,9 +5,6 @@ use std::path::{Path, PathBuf};
 const TOML_MAX_BYTES: usize = 1024 * 1024;
 const MAX_PATH_BYTES: usize = 4096;
 
-const LO_U64: u64 = 0x0101_0101_0101_0101;
-const HI_U64: u64 = 0x8080_8080_8080_8080;
-
 const WS_LUT: [u8; 256] = {
     let mut t = [0u8; 256];
     t[b' ' as usize] = 1;
@@ -56,36 +53,19 @@ fn trim_ws(bytes: &[u8], start: usize, mut end: usize) -> usize {
 }
 
 #[inline(always)]
-fn has_zero_byte(x: u64) -> u64 {
-    x.wrapping_sub(LO_U64) & !x & HI_U64
-}
-
-#[inline(always)]
-fn first_match_offset(mask: u64) -> usize {
-    #[cfg(target_endian = "little")]
-    {
-        (mask.trailing_zeros() >> 3) as usize
-    }
-    #[cfg(target_endian = "big")]
-    {
-        (mask.leading_zeros() >> 3) as usize
-    }
-}
-
-#[inline(always)]
 fn find_byte(bytes: &[u8], start: usize, needle: u8) -> Option<usize> {
     let slice = &bytes[start..];
-    let pat = LO_U64 * (needle as u64);
-    let mut off = 0;
-    let (chunks, rem) = slice.as_chunks::<8>();
-    for c in chunks {
-        let word = u64::from_ne_bytes(*c);
-        let m = has_zero_byte(word ^ pat);
-        if m != 0 {
-            return Some(start + off + first_match_offset(m));
+    let (chunks, rem) = slice.as_chunks::<16>();
+    for (ci, c) in chunks.iter().enumerate() {
+        let mut hit = 0u16;
+        for i in 0..16 {
+            hit |= u16::from(c[i] == needle) << i;
         }
-        off += 8;
+        if hit != 0 {
+            return Some(start + ci * 16 + hit.trailing_zeros() as usize);
+        }
     }
+    let off = chunks.len() * 16;
     for (j, &b) in rem.iter().enumerate() {
         if b == needle {
             return Some(start + off + j);
@@ -97,18 +77,18 @@ fn find_byte(bytes: &[u8], start: usize, needle: u8) -> Option<usize> {
 #[inline(always)]
 fn find_any2(bytes: &[u8], start: usize, a: u8, b: u8) -> Option<usize> {
     let slice = &bytes[start..];
-    let pa = LO_U64 * (a as u64);
-    let pb = LO_U64 * (b as u64);
-    let mut off = 0;
-    let (chunks, rem) = slice.as_chunks::<8>();
-    for c in chunks {
-        let word = u64::from_ne_bytes(*c);
-        let m = has_zero_byte(word ^ pa) | has_zero_byte(word ^ pb);
-        if m != 0 {
-            return Some(start + off + first_match_offset(m));
+    let (chunks, rem) = slice.as_chunks::<16>();
+    for (ci, c) in chunks.iter().enumerate() {
+        let mut hit = 0u16;
+        for i in 0..16 {
+            let x = c[i];
+            hit |= u16::from(x == a || x == b) << i;
         }
-        off += 8;
+        if hit != 0 {
+            return Some(start + ci * 16 + hit.trailing_zeros() as usize);
+        }
     }
+    let off = chunks.len() * 16;
     for (j, &x) in rem.iter().enumerate() {
         if x == a || x == b {
             return Some(start + off + j);
@@ -118,23 +98,22 @@ fn find_any2(bytes: &[u8], start: usize, a: u8, b: u8) -> Option<usize> {
 }
 
 #[inline(always)]
-fn find_any3(bytes: &[u8], start: usize, a: u8, b: u8, c: u8) -> Option<usize> {
+fn find_any3(bytes: &[u8], start: usize, a: u8, b: u8, c0: u8) -> Option<usize> {
     let slice = &bytes[start..];
-    let pa = LO_U64 * (a as u64);
-    let pb = LO_U64 * (b as u64);
-    let pc = LO_U64 * (c as u64);
-    let mut off = 0;
-    let (chunks, rem) = slice.as_chunks::<8>();
-    for ch in chunks {
-        let word = u64::from_ne_bytes(*ch);
-        let m = has_zero_byte(word ^ pa) | has_zero_byte(word ^ pb) | has_zero_byte(word ^ pc);
-        if m != 0 {
-            return Some(start + off + first_match_offset(m));
+    let (chunks, rem) = slice.as_chunks::<16>();
+    for (ci, c) in chunks.iter().enumerate() {
+        let mut hit = 0u16;
+        for i in 0..16 {
+            let x = c[i];
+            hit |= u16::from(x == a || x == b || x == c0) << i;
         }
-        off += 8;
+        if hit != 0 {
+            return Some(start + ci * 16 + hit.trailing_zeros() as usize);
+        }
     }
+    let off = chunks.len() * 16;
     for (j, &x) in rem.iter().enumerate() {
-        if x == a || x == b || x == c {
+        if x == a || x == b || x == c0 {
             return Some(start + off + j);
         }
     }
