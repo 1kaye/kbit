@@ -3,7 +3,7 @@ use kbit_core::print::{
     PrinterInfo, PrinterOption, PrinterState,
 };
 use kbit_core::test_harness::TestHarness;
-use kbit_core::{KEY_LEFT, KEY_RIGHT};
+use kbit_core::{KEY_DOWN, KEY_LEFT, KEY_RETURN};
 use print_demo::{AppAction, AppState, draw_app};
 use std::path::PathBuf;
 
@@ -137,21 +137,33 @@ fn print_demo_tabs_hidpi_interactions_and_pdf() {
     assert!((app.placement.y_mm - (ph - app.placement.h_mm) * 0.5).abs() < 0.5);
 
     assert!(t.click("sel_quality", |f| draw_app(f, &mut app)));
+    t.key(KEY_DOWN, 0, |f| draw_app(f, &mut app));
+    t.key(KEY_RETURN, 0, |f| draw_app(f, &mut app));
     assert_eq!(app.options.quality, PrintQuality::High);
 
     assert!(t.click("sel_paper", |f| draw_app(f, &mut app)));
+    t.key(KEY_DOWN, 0, |f| draw_app(f, &mut app));
+    t.key(KEY_RETURN, 0, |f| draw_app(f, &mut app));
     assert_eq!(app.options.paper, PaperSize::A5);
 
     assert!(t.click("sel_orient", |f| draw_app(f, &mut app)));
+    t.key(KEY_DOWN, 0, |f| draw_app(f, &mut app));
+    t.key(KEY_RETURN, 0, |f| draw_app(f, &mut app));
     assert_eq!(app.options.orientation, Orientation::Landscape);
 
     assert!(t.click("sel_color", |f| draw_app(f, &mut app)));
+    t.key(KEY_DOWN, 0, |f| draw_app(f, &mut app));
+    t.key(KEY_RETURN, 0, |f| draw_app(f, &mut app));
     assert_eq!(app.options.color_mode, ColorMode::Color);
 
     assert!(t.click("sel_sides", |f| draw_app(f, &mut app)));
+    t.key(KEY_DOWN, 0, |f| draw_app(f, &mut app));
+    t.key(KEY_RETURN, 0, |f| draw_app(f, &mut app));
     assert_eq!(app.options.sides, DuplexMode::TwoSidedLongEdge);
 
     assert!(t.click("sel_media", |f| draw_app(f, &mut app)));
+    t.key(KEY_DOWN, 0, |f| draw_app(f, &mut app));
+    t.key(KEY_RETURN, 0, |f| draw_app(f, &mut app));
     assert_eq!(app.options.media_type.as_deref(), Some("stationery"));
 
     assert!(t.click("chk_fit", |f| draw_app(f, &mut app)));
@@ -167,6 +179,13 @@ fn print_demo_tabs_hidpi_interactions_and_pdf() {
         draw_app(f, &mut app);
     });
     assert_eq!(app.options.copies, 2);
+
+    t.click_xy(stp.x + stp.w / 2, stp.y + stp.h / 2, |f| {
+        draw_app(f, &mut app);
+    });
+    t.type_text("15", |f| draw_app(f, &mut app));
+    t.key(KEY_RETURN, 0, |f| draw_app(f, &mut app));
+    assert_eq!(app.options.copies, 15);
 
     assert!(t.click("inp_pages", |f| draw_app(f, &mut app)));
     t.type_text("1-2", |f| draw_app(f, &mut app));
@@ -187,6 +206,8 @@ fn print_demo_tabs_hidpi_interactions_and_pdf() {
     t.assert_clean();
 
     assert!(t.click("ppd_opt_0", |f| draw_app(f, &mut app)));
+    t.key(KEY_DOWN, 0, |f| draw_app(f, &mut app));
+    t.key(KEY_RETURN, 0, |f| draw_app(f, &mut app));
     assert_eq!(
         app.options.extra_opts,
         vec![("ColorModel".to_string(), "Gray".to_string())]
@@ -248,7 +269,10 @@ fn ppd_options_windowed_over_64_choices() {
     t.assert_clean();
     assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "100");
 
-    assert!(t.click("ppd_opt_0", |f| draw_app(f, &mut app)));
+    let stp = t.find("ppd_opt_0").expect("ppd_opt_0").rect;
+    t.click_xy(stp.x + stp.w - 6, stp.y + stp.h / 2, |f| {
+        draw_app(f, &mut app);
+    });
     assert_eq!(app.ppd_selected[0], 91);
     assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "101");
     assert_eq!(
@@ -261,29 +285,16 @@ fn ppd_options_windowed_over_64_choices() {
     assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "100");
     assert!(app.options.extra_opts.is_empty());
 
-    t.key(KEY_RIGHT, 0, |f| draw_app(f, &mut app));
-    assert_eq!(app.ppd_selected[0], 91);
-    assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "101");
-
-    app.ppd_selected[0] = 390;
-    app.sync_extra_opts();
-    t.frame(|f| draw_app(f, &mut app));
-    assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "400");
-
-    assert!(t.click("ppd_opt_0", |f| draw_app(f, &mut app)));
-    assert_eq!(app.ppd_selected[0], 0);
-    assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "10");
+    t.click_xy(stp.x + stp.w / 2, stp.y + stp.h / 2, |f| {
+        draw_app(f, &mut app);
+    });
+    t.type_text("250", |f| draw_app(f, &mut app));
+    t.key(KEY_RETURN, 0, |f| draw_app(f, &mut app));
+    assert_eq!(app.ppd_selected[0], 240);
+    assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "250");
     assert_eq!(
         app.options.extra_opts,
-        vec![("ScaleRatio".to_string(), "10".to_string())]
-    );
-
-    t.key(KEY_LEFT, 0, |f| draw_app(f, &mut app));
-    assert_eq!(app.ppd_selected[0], 390);
-    assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "400");
-    assert_eq!(
-        app.options.extra_opts,
-        vec![("ScaleRatio".to_string(), "400".to_string())]
+        vec![("ScaleRatio".to_string(), "250".to_string())]
     );
     t.assert_clean();
 }

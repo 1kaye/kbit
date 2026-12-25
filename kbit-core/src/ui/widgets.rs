@@ -2,8 +2,8 @@ use crate::draw;
 use crate::font;
 use crate::types::{
     BtnStyle, ChipOutcome, CsdAction, Cursor, FONT_H, FONT_W, IdStr, Image, KEY_BACKSPACE,
-    KEY_DELETE, KEY_DOWN, KEY_END, KEY_HOME, KEY_LEFT, KEY_RIGHT, KEY_SPACE, KEY_UP, LayoutDir,
-    Rect, UI_MAX_STACK, ValueStr, WidgetKind, is_enter_key,
+    KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_LEFT, KEY_RIGHT, KEY_SPACE, KEY_UP,
+    LayoutDir, Rect, UI_MAX_STACK, ValueStr, WidgetKind, is_enter_key,
 };
 use crate::ui::UiFrame;
 use crate::ui::core::{fmt_f32_2, fmt_i32, fmt_id_trunc_suffix, push_i32, push_u64};
@@ -374,25 +374,53 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let hov_ctrl = self.hit_visible(ctrl);
         let hov_dec = can_dec && self.hit_visible(r_dec);
         let hov_inc = can_inc && self.hit_visible(r_inc);
+        let hov_val = self.hit_visible(r_val);
         if hov_dec || hov_inc {
             self.ui.cursor = Cursor::Pointer;
+        } else if hov_val {
+            self.ui.cursor = Cursor::Text;
         }
 
         let dec_id = fmt_id_trunc_suffix(nid.as_str(), 58, ":dec");
         let inc_id = fmt_id_trunc_suffix(nid.as_str(), 58, ":inc");
 
+        let mut editing = !nid.is_empty() && self.ui.core_rt.stepper_edit_id == nid;
         let mut next_v = *val as i64;
+
+        let commit_edit = |ui: &mut crate::ui::Ui, next_v: &mut i64, editing: &mut bool| {
+            if let Ok(parsed) = ui.core_rt.stepper_edit_buf.as_str().parse::<i64>() {
+                *next_v = parsed;
+            }
+            ui.core_rt.stepper_edit_id.clear();
+            ui.core_rt.stepper_edit_buf.clear();
+            ui.core_rt.stepper_edit_fresh = false;
+            *editing = false;
+        };
+
         if self.ui.mouse_pressed && hov_ctrl {
             self.ui.set_focus_id(nid.as_str());
             foc = true;
             if hov_dec || hov_inc {
+                if editing {
+                    commit_edit(self.ui, &mut next_v, &mut editing);
+                }
                 let aid = if hov_dec { dec_id } else { inc_id };
                 next_v += if hov_dec { -(step as i64) } else { step as i64 };
                 self.ui.active_id = aid;
                 self.ui.core_rt.stepper_rep_id = aid;
                 self.ui.core_rt.stepper_rep_next_ms = self.ui.now_ms.saturating_add(400);
                 self.ui.schedule_timer(400);
+            } else if hov_val && !nid.is_empty() {
+                let cur_s = fmt_i32::<24>(*val);
+                self.ui.core_rt.stepper_edit_id = nid;
+                self.ui.core_rt.stepper_edit_buf = cur_s;
+                self.ui.core_rt.stepper_edit_fresh = true;
+                editing = true;
+                self.ui.wants_redraw = true;
             }
+        } else if self.ui.mouse_pressed && editing {
+            commit_edit(self.ui, &mut next_v, &mut editing);
+            self.ui.wants_redraw = true;
         } else if self.ui.mouse_down && !self.ui.active_id.is_empty() {
             let dir = if can_dec
                 && hov_dec
@@ -430,16 +458,91 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             self.ui.core_rt.stepper_rep_next_ms = 0;
         }
 
+        if editing && !foc {
+            commit_edit(self.ui, &mut next_v, &mut editing);
+        }
+
         if foc && self.ui.has_key {
             let k = self.ui.key_sym;
+            let utf8_byte = self.ui.key_utf8.as_str().as_bytes().first().copied();
+            let digit_ch: Option<u8> = if let Some(b) = utf8_byte
+                && b.is_ascii_digit()
+            {
+                Some(b)
+            } else if (b'0' as u32..=b'9' as u32).contains(&k) {
+                Some(k as u8)
+            } else if (0xFFB0..=0xFFB9).contains(&k) {
+                Some(b'0' + (k - 0xFFB0) as u8)
+            } else {
+                None
+            };
+            let is_minus_sign = min_v < 0 && (utf8_byte == Some(b'-') || k == b'-' as u32);
             let mut ok = true;
-            if k == KEY_LEFT || k == KEY_DOWN || k == b'-' as u32 {
+
+            if let Some(d) = digit_ch
+                && !nid.is_empty()
+            {
+                if !editing {
+                    self.ui.core_rt.stepper_edit_id = nid;
+                    self.ui.core_rt.stepper_edit_buf.clear();
+                    self.ui.core_rt.stepper_edit_fresh = false;
+                    editing = true;
+                } else if self.ui.core_rt.stepper_edit_fresh {
+                    self.ui.core_rt.stepper_edit_buf.clear();
+                    self.ui.core_rt.stepper_edit_fresh = false;
+                }
+                if self.ui.core_rt.stepper_edit_buf.len() < 11 {
+                    let s = [d];
+                    if let Ok(ch_str) = core::str::from_utf8(&s) {
+                        self.ui.core_rt.stepper_edit_buf.push_str(ch_str);
+                    }
+                }
+            } else if editing && is_minus_sign {
+                if self.ui.core_rt.stepper_edit_fresh || self.ui.core_rt.stepper_edit_buf.is_empty()
+                {
+                    self.ui.core_rt.stepper_edit_buf.set("-");
+                    self.ui.core_rt.stepper_edit_fresh = false;
+                }
+            } else if (k == KEY_BACKSPACE || k == KEY_DELETE) && !nid.is_empty() {
+                if !editing {
+                    self.ui.core_rt.stepper_edit_id = nid;
+                    self.ui.core_rt.stepper_edit_buf = fmt_i32::<24>(*val);
+                    self.ui.core_rt.stepper_edit_fresh = false;
+                    editing = true;
+                }
+                self.ui.core_rt.stepper_edit_fresh = false;
+                let cur_len = self.ui.core_rt.stepper_edit_buf.len();
+                if cur_len > 0 {
+                    let mut tmp = crate::types::SmallStr::<24>::new();
+                    tmp.set(&self.ui.core_rt.stepper_edit_buf.as_str()[..cur_len - 1]);
+                    self.ui.core_rt.stepper_edit_buf = tmp;
+                }
+            } else if editing && is_enter_key(k) {
+                commit_edit(self.ui, &mut next_v, &mut editing);
+            } else if editing && k == KEY_ESCAPE {
+                self.ui.core_rt.stepper_edit_id.clear();
+                self.ui.core_rt.stepper_edit_buf.clear();
+                self.ui.core_rt.stepper_edit_fresh = false;
+                editing = false;
+            } else if k == KEY_LEFT || k == KEY_DOWN || (!editing && k == b'-' as u32) {
+                if editing {
+                    commit_edit(self.ui, &mut next_v, &mut editing);
+                }
                 next_v -= step as i64;
-            } else if k == KEY_RIGHT || k == KEY_UP || k == b'+' as u32 {
+            } else if k == KEY_RIGHT || k == KEY_UP || (!editing && k == b'+' as u32) {
+                if editing {
+                    commit_edit(self.ui, &mut next_v, &mut editing);
+                }
                 next_v += step as i64;
             } else if k == KEY_HOME {
+                if editing {
+                    commit_edit(self.ui, &mut next_v, &mut editing);
+                }
                 next_v = min_v as i64;
             } else if k == KEY_END {
+                if editing {
+                    commit_edit(self.ui, &mut next_v, &mut editing);
+                }
                 next_v = max_v as i64;
             } else {
                 ok = false;
@@ -447,25 +550,37 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             if ok {
                 self.ui.has_key = false;
                 self.ui.key_consumed = true;
+                self.ui.wants_redraw = true;
             }
         }
 
         *val = next_v.clamp(min_v as i64, max_v as i64) as i32;
         let changed = *val != old_val;
         let cur_s = fmt_i32::<64>(*val);
+        let edit_s = self.ui.core_rt.stepper_edit_buf;
+        let disp_s = if editing {
+            edit_s.as_str()
+        } else {
+            cur_s.as_str()
+        };
         let ty = ctrl.y + (ctrl.h - FONT_H * sc) / 2;
-        let vtw = font::text_width(cur_s.as_str(), sc);
+        let vtw = font::text_width(disp_s, sc);
         let t = self.ui.theme;
         self.with_canvas(|c| {
             draw::rect(c, r_val, t.input_bg);
-            draw::hline(c, r_val.x, r_val.y, r_val.w, t.pill_bdr, sc);
-            draw::hline(c, r_val.x, r_val.y + r_val.h - sc, r_val.w, t.pill_bdr, sc);
+            let vbdr = if editing { t.input_focus } else { t.pill_bdr };
+            draw::hline(c, r_val.x, r_val.y, r_val.w, vbdr, sc);
+            draw::hline(c, r_val.x, r_val.y + r_val.h - sc, r_val.w, vbdr, sc);
             let tx = if vtw < r_val.w {
                 r_val.x + (r_val.w - vtw) / 2
             } else {
                 r_val.x
             };
-            draw::text_clipped(c, tx, ty, r_val.w, cur_s.as_str(), t.text_pri);
+            draw::text_clipped(c, tx, ty, r_val.w, disp_s, t.text_pri);
+            if editing {
+                let cx = (tx + vtw).min(r_val.x + r_val.w - sc * 2);
+                draw::rect(c, Rect::new(cx, ty, sc.max(1), FONT_H * sc), t.accent);
+            }
         });
         self.draw_stepper_btn(r_dec, "-", *val > min_v, hov_dec, ty);
         self.draw_stepper_btn(r_inc, "+", *val < max_v, hov_inc, ty);
@@ -1544,5 +1659,74 @@ mod tests {
         });
         assert!(changed);
         assert_eq!(big, 1);
+    }
+
+    #[test]
+    fn stepper_inline_typing_commit_clamp_and_escape() {
+        let mut ui = Ui::new();
+        let mut fb = vec![0u32; 400 * 200];
+        let mut qty = 10i32;
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 0, |f| {
+            let _ = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        let r = ui.find_node("qty").unwrap().rect;
+        let mid_x = r.x + r.w / 2;
+        let mid_y = r.y + r.h / 2;
+        ui.mouse_move(mid_x, mid_y);
+        ui.mouse_button_time(mid_x, mid_y, BTN_LEFT, true, 10);
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 10, |f| {
+            let _ = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        assert_eq!(ui.cursor, Cursor::Text);
+        ui.mouse_button_time(mid_x, mid_y, BTN_LEFT, false, 20);
+        ui.key(b'4' as u32, 0, "4");
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 30, |f| {
+            let _ = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        ui.key(b'2' as u32, 0, "2");
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 40, |f| {
+            let _ = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        ui.key(KEY_RETURN, 0, "");
+        let mut changed = false;
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 50, |f| {
+            changed = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        assert!(changed);
+        assert_eq!(qty, 42);
+
+        ui.mouse_button_time(mid_x, mid_y, BTN_LEFT, true, 60);
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 60, |f| {
+            let _ = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        ui.mouse_button_time(mid_x, mid_y, BTN_LEFT, false, 70);
+        for d in ["9", "9", "9", "9"] {
+            ui.key(d.as_bytes()[0] as u32, 0, d);
+            ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 80, |f| {
+                let _ = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+            });
+        }
+        ui.mouse_button_time(390, 190, BTN_LEFT, true, 90);
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 90, |f| {
+            changed = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        assert!(changed);
+        assert_eq!(qty, 999);
+
+        ui.mouse_button_time(mid_x, mid_y, BTN_LEFT, true, 100);
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 100, |f| {
+            let _ = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        ui.mouse_button_time(mid_x, mid_y, BTN_LEFT, false, 110);
+        ui.key(b'7' as u32, 0, "7");
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 120, |f| {
+            let _ = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        ui.key(KEY_ESCAPE, 0, "");
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 130, |f| {
+            changed = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        assert!(!changed);
+        assert_eq!(qty, 999);
     }
 }

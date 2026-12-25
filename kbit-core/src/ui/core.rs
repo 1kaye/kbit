@@ -53,6 +53,9 @@ pub(crate) struct CoreRuntime {
     hit_items: Vec<HitEntry>,
     pub(crate) stepper_rep_id: IdStr,
     pub(crate) stepper_rep_next_ms: i64,
+    pub(crate) stepper_edit_id: IdStr,
+    pub(crate) stepper_edit_buf: SmallStr<24>,
+    pub(crate) stepper_edit_fresh: bool,
 }
 
 impl Default for CoreRuntime {
@@ -83,6 +86,9 @@ impl CoreRuntime {
             hit_items: Vec::with_capacity(UI_MAX_NODES),
             stepper_rep_id: IdStr::new(),
             stepper_rep_next_ms: 0,
+            stepper_edit_id: IdStr::new(),
+            stepper_edit_buf: SmallStr::new(),
+            stepper_edit_fresh: false,
         }
     }
 
@@ -746,7 +752,9 @@ impl Ui {
 
         if !self.focus_id.is_empty()
             && let Some(fn_node) = self.find_node(self.focus_id.as_str())
-            && matches!(fn_node.kind, WidgetKind::TextInput | WidgetKind::TextArea)
+            && (matches!(fn_node.kind, WidgetKind::TextInput | WidgetKind::TextArea)
+                || (fn_node.kind == WidgetKind::Stepper
+                    && self.core_rt.stepper_edit_id == self.focus_id))
         {
             let has_cmd = (cm & (MOD_CTRL | MOD_ALT | MOD_LOGO)) != 0;
             let is_fkey = (0xFFBE..=0xFFC9).contains(&keysym);

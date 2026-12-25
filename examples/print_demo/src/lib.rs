@@ -74,6 +74,7 @@ pub struct AppState {
     pub opts_scroll: ScrollAreaState,
     pub ppd_scroll: ScrollAreaState,
     pub job_scroll: ScrollState,
+    pub open_dd: Option<u16>,
 
     pub status: SmallStr<128>,
     pub pending_action: Option<AppAction>,
@@ -129,6 +130,7 @@ impl AppState {
             opts_scroll: ScrollAreaState::default(),
             ppd_scroll: ScrollAreaState::default(),
             job_scroll: ScrollState::default(),
+            open_dd: None,
             status,
             pending_action: None,
             pat_0,
@@ -684,8 +686,33 @@ fn draw_options_pane(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
                 }
                 n
             };
-            if f.select("sel_printer", "Printer", &p_buf[..p_cnt], &mut app.printer_idx)
-                && let Some(p) = app.printers.get(app.printer_idx)
+            let run_dd = |f: &mut UiFrame<'_, '_>,
+                              slot: u16,
+                              id: &str,
+                              label: &str,
+                              opts: &[&str],
+                              idx: &mut usize,
+                              open_dd: &mut Option<u16>|
+             -> bool {
+                let mut open = *open_dd == Some(slot);
+                let changed = f.dropdown(id, label, opts, idx, &mut open);
+                if open {
+                    *open_dd = Some(slot);
+                } else if *open_dd == Some(slot) {
+                    *open_dd = None;
+                }
+                changed
+            };
+
+            if run_dd(
+                f,
+                1,
+                "sel_printer",
+                "Printer",
+                &p_buf[..p_cnt],
+                &mut app.printer_idx,
+                &mut app.open_dd,
+            ) && let Some(p) = app.printers.get(app.printer_idx)
             {
                 app.options.printer.clear();
                 app.options.printer.push_str(&p.name);
@@ -698,34 +725,82 @@ fn draw_options_pane(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
             }
             f.spacer(5);
 
-            if f.select("sel_quality", "Quality", &QUALITY_LABELS, &mut app.quality_idx) {
+            if run_dd(
+                f,
+                2,
+                "sel_quality",
+                "Quality",
+                &QUALITY_LABELS,
+                &mut app.quality_idx,
+                &mut app.open_dd,
+            ) {
                 app.options.quality = PrintQuality::ALL[app.quality_idx.min(2)];
             }
             f.spacer(5);
 
-            if f.select("sel_paper", "Paper", &PAPER_LABELS, &mut app.paper_idx) {
+            if run_dd(
+                f,
+                3,
+                "sel_paper",
+                "Paper",
+                &PAPER_LABELS,
+                &mut app.paper_idx,
+                &mut app.open_dd,
+            ) {
                 app.options.paper = PaperSize::ALL_PRESETS[app.paper_idx.min(7)];
                 need_refit = true;
             }
             f.spacer(5);
 
-            if f.select("sel_orient", "Orient", &ORIENT_LABELS, &mut app.orient_idx) {
+            if run_dd(
+                f,
+                4,
+                "sel_orient",
+                "Orient",
+                &ORIENT_LABELS,
+                &mut app.orient_idx,
+                &mut app.open_dd,
+            ) {
                 app.options.orientation = Orientation::ALL[app.orient_idx.min(1)];
                 need_refit = true;
             }
             f.spacer(5);
 
-            if f.select("sel_color", "Color", &COLOR_LABELS, &mut app.color_idx) {
+            if run_dd(
+                f,
+                5,
+                "sel_color",
+                "Color",
+                &COLOR_LABELS,
+                &mut app.color_idx,
+                &mut app.open_dd,
+            ) {
                 app.options.color_mode = ColorMode::ALL[app.color_idx.min(2)];
             }
             f.spacer(5);
 
-            if f.select("sel_sides", "Sides", &SIDES_LABELS, &mut app.sides_idx) {
+            if run_dd(
+                f,
+                6,
+                "sel_sides",
+                "Sides",
+                &SIDES_LABELS,
+                &mut app.sides_idx,
+                &mut app.open_dd,
+            ) {
                 app.options.sides = DuplexMode::ALL[app.sides_idx.min(2)];
             }
             f.spacer(5);
 
-            if f.select("sel_media", "Media", &MEDIA_LABELS, &mut app.media_idx) {
+            if run_dd(
+                f,
+                7,
+                "sel_media",
+                "Media",
+                &MEDIA_LABELS,
+                &mut app.media_idx,
+                &mut app.open_dd,
+            ) {
                 app.options.media_type = MEDIA_CUPS[app.media_idx.min(4)].map(str::to_string);
             }
             f.spacer(5);
@@ -825,6 +900,23 @@ fn ppd_choice_window<'a>(
     }
 }
 
+fn contiguous_int_range(choices: &[String]) -> Option<(i32, i32)> {
+    if choices.len() <= 16 {
+        return None;
+    }
+    let first = choices.first()?.parse::<i32>().ok()?;
+    let last = choices.last()?.parse::<i32>().ok()?;
+    if last <= first || (last - first) as usize + 1 != choices.len() {
+        return None;
+    }
+    for (idx, s) in choices.iter().enumerate() {
+        if s.parse::<i32>().ok()? != first + idx as i32 {
+            return None;
+        }
+    }
+    Some((first, last))
+}
+
 fn draw_ppd_pane(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
     let theme = frame.theme;
 
@@ -868,17 +960,41 @@ fn draw_ppd_pane(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
                     }
                     let cur = app.ppd_selected[i].min(total - 1);
                     app.ppd_selected[i] = cur;
-                    let (n, start, mut local_idx) =
-                        ppd_choice_window(&opt.choices, cur, &mut choice_buf);
                     let sid = kfmt!("ppd_opt_{i}");
-                    if f.select(
-                        sid.as_str(),
-                        opt.label.as_str(),
-                        &choice_buf[..n],
-                        &mut local_idx,
-                    ) {
-                        app.ppd_selected[i] = (start + local_idx) % total;
-                        changed = true;
+                    if let Some((min_v, max_v)) = contiguous_int_range(&opt.choices) {
+                        let mut v = min_v + cur as i32;
+                        if f.stepper_i(sid.as_str(), opt.label.as_str(), &mut v, min_v, max_v, 1) {
+                            app.ppd_selected[i] = (v - min_v) as usize;
+                            changed = true;
+                        }
+                    } else if total <= 16 {
+                        for (j, ch) in opt.choices.iter().enumerate() {
+                            choice_buf[j] = ch.as_str();
+                        }
+                        let slot = 100u16 + i as u16;
+                        let mut open = app.open_dd == Some(slot);
+                        let mut idx = cur;
+                        if f.dropdown(sid.as_str(), opt.label.as_str(), &choice_buf[..total], &mut idx, &mut open) {
+                            app.ppd_selected[i] = idx;
+                            changed = true;
+                        }
+                        if open {
+                            app.open_dd = Some(slot);
+                        } else if app.open_dd == Some(slot) {
+                            app.open_dd = None;
+                        }
+                    } else {
+                        let (n, start, mut local_idx) =
+                            ppd_choice_window(&opt.choices, cur, &mut choice_buf);
+                        if f.select(
+                            sid.as_str(),
+                            opt.label.as_str(),
+                            &choice_buf[..n],
+                            &mut local_idx,
+                        ) {
+                            app.ppd_selected[i] = (start + local_idx) % total;
+                            changed = true;
+                        }
                     }
                     f.spacer(5);
                 }
