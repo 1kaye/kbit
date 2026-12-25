@@ -149,6 +149,20 @@ pub struct WlFrameMeta {
     pub ui_scale: i32,
 }
 
+fn effective_min_size(
+    min_w: i32,
+    min_h: i32,
+    tiled: bool,
+    fullscreen: bool,
+    maximized: bool,
+) -> (i32, i32) {
+    if tiled || fullscreen || maximized {
+        (0, 0)
+    } else {
+        (min_w.max(0), min_h.max(0))
+    }
+}
+
 fn clamp_dim(mut v: i32, fb: i32) -> i32 {
     if v <= 0 {
         v = fb;
@@ -533,6 +547,8 @@ struct WlInner {
     init_h: i32,
     min_w: i32,
     min_h: i32,
+    sent_min_w: i32,
+    sent_min_h: i32,
     max_w: i32,
     max_h: i32,
     logical_w: i32,
@@ -574,6 +590,8 @@ struct WlInner {
     pending_fs: bool,
     maximized: bool,
     pending_max: bool,
+    tiled: bool,
+    pending_tiled: bool,
 
     cbs: WlCallbacks,
 }
@@ -1204,6 +1222,26 @@ impl WlInner {
             self.ptr_px = self.ptr_lx as i32;
             self.ptr_py = self.ptr_ly as i32;
         }
+    }
+
+    fn sync_min_size(&mut self) -> bool {
+        let (w, h) = effective_min_size(
+            self.min_w,
+            self.min_h,
+            self.tiled,
+            self.fullscreen,
+            self.maximized,
+        );
+        if w == self.sent_min_w && h == self.sent_min_h {
+            return false;
+        }
+        if let Some(tl) = self.toplevel {
+            tl.marshal_void(8, &mut [WlArg::i(w), WlArg::i(h)]);
+            self.sent_min_w = w;
+            self.sent_min_h = h;
+            return true;
+        }
+        false
     }
 
     fn recompute_dims(&mut self) {
@@ -2215,6 +2253,8 @@ unsafe extern "C" fn cb_xdg_surf_configure(data: *mut c_void, sf: *mut WlProxyRa
     wl.logical_h = nh;
     wl.fullscreen = wl.pending_fs;
     wl.maximized = wl.pending_max;
+    wl.tiled = wl.pending_tiled;
+    wl.sync_min_size();
     wl.recompute_dims();
     if !wl.sub_mode {
         shm_reclaim_mismatched(&mut wl.parent_slots, wl.phys_w, wl.phys_h);
@@ -2236,6 +2276,7 @@ unsafe extern "C" fn cb_tl_configure(
     wl.pending_h = h;
     wl.pending_fs = false;
     wl.pending_max = false;
+    wl.pending_tiled = false;
     if !states.is_null() {
         let arr = unsafe { &*states };
         if !arr.data.is_null() && arr.size >= 4 {
@@ -2246,6 +2287,14 @@ unsafe extern "C" fn cb_tl_configure(
                     wl.pending_fs = true;
                 } else if s == wl_ffi::XDG_TOPLEVEL_STATE_MAXIMIZED {
                     wl.pending_max = true;
+                } else if matches!(
+                    s,
+                    wl_ffi::XDG_TOPLEVEL_STATE_TILED_LEFT
+                        | wl_ffi::XDG_TOPLEVEL_STATE_TILED_RIGHT
+                        | wl_ffi::XDG_TOPLEVEL_STATE_TILED_TOP
+                        | wl_ffi::XDG_TOPLEVEL_STATE_TILED_BOTTOM
+                ) {
+                    wl.pending_tiled = true;
                 }
             }
         }
@@ -3272,6 +3321,8 @@ impl WlWindow {
             init_h,
             min_w: cfg.min_w.max(0),
             min_h: cfg.min_h.max(0),
+            sent_min_w: 0,
+            sent_min_h: 0,
             max_w: 0,
             max_h: 0,
             logical_w: init_w,
@@ -3313,6 +3364,8 @@ impl WlWindow {
             pending_fs: false,
             maximized: false,
             pending_max: false,
+            tiled: false,
+            pending_tiled: false,
             cbs,
         });
 
@@ -3389,9 +3442,6 @@ impl WlWindow {
             let c_title = CString::new(title).unwrap_or_else(|_| c_app_id.clone());
             tl.marshal_void(3, &mut [WlArg::s(c_app_id.as_ptr())]);
             tl.marshal_void(2, &mut [WlArg::s(c_title.as_ptr())]);
-            if wl.min_w > 0 || wl.min_h > 0 {
-                tl.marshal_void(8, &mut [WlArg::i(wl.min_w), WlArg::i(wl.min_h)]);
-            }
 
             wl.uses_csd = true;
             if let Some(dm) = wl.deco_mgr
@@ -3661,8 +3711,7 @@ impl WlWindow {
         let wl = self.inner_mut();
         wl.min_w = w.max(0);
         wl.min_h = h.max(0);
-        if let Some(tl) = wl.toplevel {
-            tl.marshal_void(8, &mut [WlArg::i(wl.min_w), WlArg::i(wl.min_h)]);
+        if wl.configured && wl.sync_min_size() {
             wl.flush();
         }
     }
@@ -4555,6 +4604,15 @@ mod tests {
         let s = "café".as_bytes();
         assert_eq!(utf8_trunc_len(s, 4, s.len()), 3);
         assert_eq!(utf8_trunc_len(s, 5, s.len()), 5);
+    }
+
+    #[test]
+    fn effective_min_size_releases_when_tiled() {
+        assert_eq!(effective_min_size(820, 520, false, false, false), (820, 520));
+        assert_eq!(effective_min_size(820, 520, true, false, false), (0, 0));
+        assert_eq!(effective_min_size(820, 520, false, true, false), (0, 0));
+        assert_eq!(effective_min_size(820, 520, false, false, true), (0, 0));
+        assert_eq!(effective_min_size(-10, -5, false, false, false), (0, 0));
     }
 
     #[test]
