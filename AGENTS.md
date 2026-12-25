@@ -22,8 +22,8 @@ Zero-dependency, single-threaded (`Threads=1`), pure-software native Wayland UI 
 
 ## Architecture & Testing
 
-- `kbit-core` (`#![forbid(unsafe_code)]`): `Ui`, `UiFrame` (closure-scoped 100% logical-px API with `0` = fill-available: `topbar`, `statusbar`, `body`, `row`, `col`, `hbox`, `panel`, `split`/`split_drag`, `grid`, `scroll_list`, `scroll_area`, `table`, `modal`, `popover`, `context_menu`, `accordion`, `canvas`, `form_row`, `wrap_row`, `right`/`right_button`/`right_badge`, `frame.toast`, value-in/out typed outcomes `InputOutcome`/`ChipOutcome`/`TableNavOutcome`/`DndTargetOutcome`/`SplitOutcome`/`PopoverOutcome`/`MenuState`), `draw`, `font`, `toml`, `test_harness` (headless PNG + `assert_clean()`).
-- `kbit`: `app` (`AppConfig`, `run_app`), `wl` (`WlWindow`, `ShmBuffer`, `keysym_name`), `loop_ev` (`EventLoop` Mode 1 & Mode 2), `ipc`, `proc_sys`, `picker`, `watch` (`FileWatch`).
+- `kbit-core` (`#![forbid(unsafe_code)]`): `Ui`, `UiFrame` (closure-scoped 100% logical-px API with `0` = fill-available: `topbar`, `statusbar`, `body`, `row`, `col`, `hbox`, `panel`, `split`/`split_drag`, `grid`, `scroll_list`, `scroll_area`, `table`, `modal`, `popover`, `context_menu`, `accordion`, `canvas`, `form_row`, `wrap_row`, `right`/`right_button`/`right_badge`, `frame.toast`, value-in/out typed outcomes `InputOutcome`/`ChipOutcome`/`TableNavOutcome`/`DndTargetOutcome`/`SplitOutcome`/`PopoverOutcome`/`MenuState`), `draw`, `font`, `toml`, `print` (`PrintOptions`, `PagePlacement`, `compose_image_pdf`/`compose_jpeg_pdf`), `test_harness` (headless PNG + `assert_clean()`).
+- `kbit`: `app` (`AppConfig`, `run_app`), `wl` (`WlWindow`, `ShmBuffer`, `keysym_name`), `loop_ev` (`EventLoop` Mode 1 & Mode 2), `ipc`, `proc_sys`, `picker`, `watch` (`FileWatch`), `print` (`PrintTask`, `cups_available`, `launch_kprint`).
 - No `std::thread`, `tokio`, `rayon`, or `async_std` — stay `Threads=1` with `idle=0`.
 - Keep pure UI in `src/lib.rs` (zero Wayland imports), thin `run_app` / Wayland wiring in `src/main.rs`.
 - Formal safety invariants: `INVARIANTS.md`.

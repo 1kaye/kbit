@@ -13,6 +13,7 @@ A pure-Rust, zero-crates.io-dependency, single-threaded (`Threads=1`), ultra-low
   - Protocols: `xdg-shell`, `xdg-decoration-unstable-v1` (with automatic minimal CSD fallback via `handle_csd_control`), `viewporter`, `fractional-scale-v1`, `cursor-shape-v1`, `primary-selection-unstable-v1`, `text-input-unstable-v3` (IME preedit & commit), `xdg-foreign-unstable-v2`, native `xdg_popup`, clipboard, and drag-and-drop.
   - **Mode 1 (Standard SHM UI Canvas)**: 2-slot `memfd_create` `XRGB8888` SHM buffer ring for crisp software-rendered UIs.
   - **Mode 2 (Zero-CPU-Rasterize Subsurface/Viewporter)**: Synchronized `wl_subsurface` + `wp_viewporter` attach-once compositing with lazy `ARGB8888` overlay strips and `xdg-foreign` export for floating portals.
+- **Built-in zero-dep CUPS printing & 1-page PDF 1.4 (`+0` `ldd` deps)**: Pure `#![forbid(unsafe_code)]` print options, CUPS parsers/validators, WYSIWYG `PagePlacement` layout math, and 1-page PDF 1.4 composition (`compose_image_pdf`, `/DCTDecode` passthrough `compose_jpeg_pdf`) in `kbit_core::print`, paired with non-blocking `EventLoop`-friendly `PrintTask` execution (Architecture 1: embedded custom print UIs) and detached `launch_kprint` handoff to standalone `kprint` (Architecture 2) in `kbit::print`.
 
 ## Performance & Footprint
 
@@ -63,14 +64,15 @@ Install system packages:
 ```text
 .
 ├── Cargo.toml                 # Workspace root (kbit-core, kbit, kbit-bench) & release profile
-├── kbit-core/                 # #![forbid(unsafe_code)] UI, draw, font, toml, test_harness + parity/zero-alloc tests
-├── kbit/                      # Native Wayland (wl, ShmBuffer), EventLoop (loop_ev), app runner, ipc, proc_sys, picker, watch
+├── kbit-core/                 # #![forbid(unsafe_code)] UI, draw, font, toml, print, test_harness + parity/zero-alloc tests
+├── kbit/                      # Native Wayland (wl, ShmBuffer), EventLoop (loop_ev), app runner, ipc, proc_sys, picker, watch, print
 ├── kbit-bench/                # Zero-Wayland microbenchmark suite
 ├── examples/
 │   ├── counter/               # Minimal stateful counter app (AppConfig + run_app)
 │   ├── demo/                  # Full 34-widget showcase, overlays, tables, text_area, DnD, popovers
 │   ├── sysmon/                # Live Linux system monitor with charts, tables, timers, PNG snapshot
-│   └── logview/               # High-throughput log viewer with virtualized scroll list & file picker
+│   ├── logview/               # High-throughput log viewer with virtualized scroll list & file picker
+│   └── print_demo/            # WYSIWYG page canvas, CUPS options/queue, 1-page PDF 1.4 export & launch_kprint
 ├── tools/
 │   ├── kbit-info.py           # Live JSON manifest, --api extractor, --detect, --doctor, --invariants
 │   ├── kbit-new.py            # Zero-dep, zero-alloc Rust app scaffolder
@@ -88,7 +90,7 @@ cargo test --workspace
 cargo run --release -p kbit-bench
 ```
 
-### Run & Test the 4 Standalone Examples
+### Run & Test the 5 Standalone Examples
 
 Each example is a self-contained crate with its own headless integration tests (`tests/app_test.rs`) and zero-alloc frame proof (`tests/zero_alloc_frame.rs`):
 
@@ -98,12 +100,14 @@ cargo test --manifest-path examples/counter/Cargo.toml
 cargo test --manifest-path examples/demo/Cargo.toml
 cargo test --manifest-path examples/sysmon/Cargo.toml
 cargo test --manifest-path examples/logview/Cargo.toml
+cargo test --manifest-path examples/print_demo/Cargo.toml
 
 # Launch on Wayland
 cargo run --release --manifest-path examples/counter/Cargo.toml
 cargo run --release --manifest-path examples/demo/Cargo.toml
 cargo run --release --manifest-path examples/sysmon/Cargo.toml
 cargo run --release --manifest-path examples/logview/Cargo.toml
+cargo run --release --manifest-path examples/print_demo/Cargo.toml
 ```
 
 ### Scaffold, Inspect & Verify a New App
