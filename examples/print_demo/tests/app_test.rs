@@ -146,6 +146,11 @@ fn print_demo_tabs_hidpi_interactions_and_pdf() {
     t.key(KEY_RETURN, 0, |f| draw_app(f, &mut app));
     assert_eq!(app.options.paper, PaperSize::A5);
 
+    assert!(t.click("sel_paper", |f| draw_app(f, &mut app)));
+    t.key(KEY_DOWN, 0, |f| draw_app(f, &mut app));
+    t.key(KEY_RETURN, 0, |f| draw_app(f, &mut app));
+    assert_eq!(app.options.paper, PaperSize::A6);
+
     assert!(t.click("sel_orient", |f| draw_app(f, &mut app)));
     t.key(KEY_DOWN, 0, |f| draw_app(f, &mut app));
     t.key(KEY_RETURN, 0, |f| draw_app(f, &mut app));
@@ -255,13 +260,22 @@ fn ppd_options_windowed_over_64_choices() {
     let scale_choices: Vec<String> = (10..=400).map(|v| v.to_string()).collect();
     assert_eq!(scale_choices.len(), 391);
     assert_eq!(scale_choices[90], "100");
-    app.set_ppd_options(vec![PrinterOption {
-        key: "ScaleRatio".to_string(),
-        label: "Scale Ratio".to_string(),
-        default_val: "100".to_string(),
-        choices: scale_choices,
-    }]);
-    assert_eq!(app.ppd_selected, vec![90]);
+    let media_choices: Vec<String> = (0..24).map(|i| format!("Media_{i:02}")).collect();
+    app.set_ppd_options(vec![
+        PrinterOption {
+            key: "ScaleRatio".to_string(),
+            label: "Scale Ratio".to_string(),
+            default_val: "100".to_string(),
+            choices: scale_choices,
+        },
+        PrinterOption {
+            key: "MediaChoice".to_string(),
+            label: "Media Choice".to_string(),
+            default_val: "Media_00".to_string(),
+            choices: media_choices,
+        },
+    ]);
+    assert_eq!(app.ppd_selected, vec![90, 0]);
     assert!(app.options.extra_opts.is_empty());
 
     app.active_tab = 1;
@@ -295,6 +309,20 @@ fn ppd_options_windowed_over_64_choices() {
     assert_eq!(
         app.options.extra_opts,
         vec![("ScaleRatio".to_string(), "250".to_string())]
+    );
+
+    assert!(t.click("ppd_opt_1", |f| draw_app(f, &mut app)));
+    for _ in 0..14 {
+        t.key(KEY_DOWN, 0, |f| draw_app(f, &mut app));
+    }
+    t.key(KEY_RETURN, 0, |f| draw_app(f, &mut app));
+    assert_eq!(app.ppd_selected[1], 14);
+    assert_eq!(
+        app.options.extra_opts,
+        vec![
+            ("ScaleRatio".to_string(), "250".to_string()),
+            ("MediaChoice".to_string(), "Media_14".to_string()),
+        ]
     );
     t.assert_clean();
 }

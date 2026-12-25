@@ -3,8 +3,8 @@
 use core::cmp::Ordering;
 use core::fmt::Write as _;
 use kbit_core::{
-    BtnStyle, Canvas, FONT_H, Rect, SmallStr, TableCol, TableSort, Theme, UiFrame, VERSION_STR,
-    draw, font, kfmt,
+    BtnStyle, FONT_H, Rect, SmallStr, TableCol, TableSort, Theme, UiFrame, VERSION_STR, draw, font,
+    kfmt,
 };
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -919,19 +919,6 @@ fn draw_core_bars(frame: &mut UiFrame<'_, '_>, tel: &Telemetry) {
     });
 }
 
-fn draw_right_aligned_cell(
-    c: &mut Canvas<'_>,
-    r: Rect,
-    ty: i32,
-    text: &str,
-    color: u32,
-    sc: i32,
-) {
-    let tw = font::text_width(text, sc);
-    let x = if tw < r.w { r.x + r.w - tw } else { r.x };
-    draw::text_clipped(c, x, ty, r.w, text, color);
-}
-
 fn draw_overview(frame: &mut UiFrame<'_, '_>, app: &mut SysmonState) {
     let theme = frame.theme;
     let meta_h_log = frame.canvas_meta().h / frame.scale();
@@ -1051,12 +1038,10 @@ fn draw_overview(frame: &mut UiFrame<'_, '_>, app: &mut SysmonState) {
 }
 
 fn draw_processes(frame: &mut UiFrame<'_, '_>, app: &mut SysmonState) {
-    let sc = frame.scale();
     let theme = frame.theme;
-    let mut submitted = false;
 
     frame.row("proc_toolbar", 28, 8, |f| {
-        submitted = f
+        let submitted = f
             .text_input(
                 "proc_filter",
                 &mut app.filter,
@@ -1066,6 +1051,9 @@ fn draw_processes(frame: &mut UiFrame<'_, '_>, app: &mut SysmonState) {
             )
             .submitted;
         app.ensure_filtered_sorted();
+        if submitted && !app.filtered_order.is_empty() {
+            app.open_selected_detail();
+        }
         f.label(
             "proc_count",
             &kfmt!("{}/{}", app.filtered_order.len(), app.tel.procs.len()),
@@ -1087,10 +1075,6 @@ fn draw_processes(frame: &mut UiFrame<'_, '_>, app: &mut SysmonState) {
         });
     });
 
-    if submitted && !app.filtered_order.is_empty() {
-        app.open_selected_detail();
-    }
-
     let nrows = app.filtered_order.len();
     let row_h_log = 24;
     let mut open_detail = false;
@@ -1110,15 +1094,6 @@ fn draw_processes(frame: &mut UiFrame<'_, '_>, app: &mut SysmonState) {
             for (i, &proc_idx) in app.filtered_order.iter().enumerate() {
                 let p = &app.tel.procs[proc_idx];
                 if f.table_row(tb, i, row_h_log, i == app.selected_row, |f, row| {
-                    let (c0, c1, c2, c3, c4, c5) = (
-                        row.cell(0),
-                        row.cell(1),
-                        row.cell(2),
-                        row.cell(3),
-                        row.cell(4),
-                        row.cell(5),
-                    );
-                    let ty = c0.y + (c0.h - FONT_H * sc) / 2;
                     let pid_s = kfmt!(&mut pid_buf, "{}", p.pid);
                     let st_s = kfmt!(&mut st_buf, "{}", p.state);
                     let thr_s = kfmt!(&mut thr_buf, "{}", p.threads);
@@ -1132,14 +1107,12 @@ fn draw_processes(frame: &mut UiFrame<'_, '_>, app: &mut SysmonState) {
                         theme.text_sec
                     };
                     let c_col = cpu_color(p.cpu_pct, theme);
-                    f.cell_text(c1, &p.name, theme.text_pri);
-                    f.cell_text(c2, st_s, st_col);
-                    f.with_canvas(|c| {
-                        draw_right_aligned_cell(c, c0, ty, pid_s, theme.text_sec, sc);
-                        draw_right_aligned_cell(c, c3, ty, thr_s, theme.text_sec, sc);
-                        draw_right_aligned_cell(c, c4, ty, &rss_s, theme.text_pri, sc);
-                        draw_right_aligned_cell(c, c5, ty, cpu_s, c_col, sc);
-                    });
+                    f.cell_text_right(row.cell(0), pid_s, theme.text_sec);
+                    f.cell_text(row.cell(1), &p.name, theme.text_pri);
+                    f.cell_text(row.cell(2), st_s, st_col);
+                    f.cell_text_right(row.cell(3), thr_s, theme.text_sec);
+                    f.cell_text_right(row.cell(4), &rss_s, theme.text_pri);
+                    f.cell_text_right(row.cell(5), cpu_s, c_col);
                 }) {
                     app.selected_row = i;
                     open_detail = true;
@@ -1282,7 +1255,7 @@ pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut SysmonState) {
     if let Some(d) = app.detail.as_ref() {
         let mut close_modal = false;
         let mut detail_scroll = app.detail_scroll;
-        frame.modal("proc_modal", &kfmt!("Process {}", d.pid), 500, 396, true, |f| {
+        let out = frame.modal("proc_modal", &kfmt!("Process {}", d.pid), 500, 396, true, |f| {
             f.kv_row("md_pid", "PID", &kfmt!("{}", d.pid), theme.accent, false);
             f.kv_row("md_name", "Name", &d.name, theme.text_pri, false);
             f.kv_row("md_state", "State", state_desc(d.state), theme.text_pri, false);
@@ -1299,7 +1272,7 @@ pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut SysmonState) {
             });
         });
         app.detail_scroll = detail_scroll;
-        if close_modal {
+        if close_modal || out.dismissed {
             app.detail = None;
         }
     }

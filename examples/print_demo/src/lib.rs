@@ -15,13 +15,6 @@ pub const PAT_H: usize = 180;
 pub const EXPORT_PDF_PATH: &str = "/tmp/print_demo_out.pdf";
 
 const TABS: [&str; 2] = ["Layout & Print", "Queue & PPD"];
-const QUALITY_LABELS: [&str; 3] = ["Draft", "Normal", "High"];
-const PAPER_LABELS: [&str; 8] = [
-    "A4", "A5", "A3", "Letter", "Legal", "4R (4x6)", "5R (5x7)", "F4",
-];
-const ORIENT_LABELS: [&str; 2] = ["Portrait", "Landscape"];
-const COLOR_LABELS: [&str; 3] = ["Auto", "Color", "Mono"];
-const SIDES_LABELS: [&str; 3] = ["One-Sided", "Long Edge", "Short Edge"];
 const MEDIA_LABELS: [&str; 5] = ["Auto", "Plain", "Glossy", "Matte", "Heavy"];
 const MEDIA_CUPS: [Option<&str>; 5] = [
     None,
@@ -33,7 +26,6 @@ const MEDIA_CUPS: [Option<&str>; 5] = [
 
 const NO_PRINTER_LABEL: &str = "(No printer / PDF export only)";
 const MAX_PRINTER_CHOICES: usize = 32;
-const MAX_PPD_CHOICES: usize = 64;
 const DEFAULT_MARGIN_MM: f32 = 10.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,7 +66,6 @@ pub struct AppState {
     pub opts_scroll: ScrollAreaState,
     pub ppd_scroll: ScrollAreaState,
     pub job_scroll: ScrollState,
-    pub open_dd: Option<u16>,
 
     pub status: SmallStr<128>,
     pub pending_action: Option<AppAction>,
@@ -130,7 +121,6 @@ impl AppState {
             opts_scroll: ScrollAreaState::default(),
             ppd_scroll: ScrollAreaState::default(),
             job_scroll: ScrollState::default(),
-            open_dd: None,
             status,
             pending_action: None,
             pat_0,
@@ -455,13 +445,8 @@ pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
             app.options.quality.label(),
             app.placement.normalized_rotation()
         );
-        let tail_w = f.measure_badge_w(summary.as_str()) + 8;
-        f.right(tail_w, |f| {
-            f.label("sb_summary", summary.as_str(), theme.text_dim);
-        });
+        f.right_label("sb_summary", summary.as_str(), theme.text_dim);
     });
-
-    frame.toast_draw();
 }
 
 fn draw_tab_layout_print(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
@@ -673,8 +658,7 @@ fn draw_options_pane(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
         f.divider();
 
         let sa_h = (f.remaining_h() - 74).max(80);
-        let mut need_refit = false;
-        f.scroll_area("opts_scroll", &mut app.opts_scroll, 0, sa_h, 0, 0, |f| {
+        app.opts_scroll = f.scroll_area("opts_scroll", app.opts_scroll, 0, sa_h, 0, 0, |f| {
             let mut p_buf: [&str; MAX_PRINTER_CHOICES] = [""; MAX_PRINTER_CHOICES];
             let p_cnt = if app.printers.is_empty() {
                 p_buf[0] = NO_PRINTER_LABEL;
@@ -686,33 +670,9 @@ fn draw_options_pane(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
                 }
                 n
             };
-            let run_dd = |f: &mut UiFrame<'_, '_>,
-                              slot: u16,
-                              id: &str,
-                              label: &str,
-                              opts: &[&str],
-                              idx: &mut usize,
-                              open_dd: &mut Option<u16>|
-             -> bool {
-                let mut open = *open_dd == Some(slot);
-                let changed = f.dropdown(id, label, opts, idx, &mut open);
-                if open {
-                    *open_dd = Some(slot);
-                } else if *open_dd == Some(slot) {
-                    *open_dd = None;
-                }
-                changed
-            };
 
-            if run_dd(
-                f,
-                1,
-                "sel_printer",
-                "Printer",
-                &p_buf[..p_cnt],
-                &mut app.printer_idx,
-                &mut app.open_dd,
-            ) && let Some(p) = app.printers.get(app.printer_idx)
+            if f.dropdown("sel_printer", "Printer", &p_buf[..p_cnt], &mut app.printer_idx)
+                && let Some(p) = app.printers.get(app.printer_idx)
             {
                 app.options.printer.clear();
                 app.options.printer.push_str(&p.name);
@@ -725,82 +685,34 @@ fn draw_options_pane(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
             }
             f.spacer(5);
 
-            if run_dd(
-                f,
-                2,
-                "sel_quality",
-                "Quality",
-                &QUALITY_LABELS,
-                &mut app.quality_idx,
-                &mut app.open_dd,
-            ) {
-                app.options.quality = PrintQuality::ALL[app.quality_idx.min(2)];
+            if f.dropdown("sel_quality", "Quality", &PrintQuality::LABELS, &mut app.quality_idx) {
+                app.options.quality = PrintQuality::from_index(app.quality_idx).unwrap_or_default();
             }
             f.spacer(5);
 
-            if run_dd(
-                f,
-                3,
-                "sel_paper",
-                "Paper",
-                &PAPER_LABELS,
-                &mut app.paper_idx,
-                &mut app.open_dd,
-            ) {
-                app.options.paper = PaperSize::ALL_PRESETS[app.paper_idx.min(7)];
-                need_refit = true;
+            if f.dropdown("sel_paper", "Paper", &PaperSize::LABELS, &mut app.paper_idx) {
+                app.options.paper = PaperSize::from_index(app.paper_idx).unwrap_or_default();
+                app.refit_for_paper();
             }
             f.spacer(5);
 
-            if run_dd(
-                f,
-                4,
-                "sel_orient",
-                "Orient",
-                &ORIENT_LABELS,
-                &mut app.orient_idx,
-                &mut app.open_dd,
-            ) {
-                app.options.orientation = Orientation::ALL[app.orient_idx.min(1)];
-                need_refit = true;
+            if f.dropdown("sel_orient", "Orient", &Orientation::LABELS, &mut app.orient_idx) {
+                app.options.orientation = Orientation::from_index(app.orient_idx).unwrap_or_default();
+                app.refit_for_paper();
             }
             f.spacer(5);
 
-            if run_dd(
-                f,
-                5,
-                "sel_color",
-                "Color",
-                &COLOR_LABELS,
-                &mut app.color_idx,
-                &mut app.open_dd,
-            ) {
-                app.options.color_mode = ColorMode::ALL[app.color_idx.min(2)];
+            if f.dropdown("sel_color", "Color", &ColorMode::LABELS, &mut app.color_idx) {
+                app.options.color_mode = ColorMode::from_index(app.color_idx).unwrap_or_default();
             }
             f.spacer(5);
 
-            if run_dd(
-                f,
-                6,
-                "sel_sides",
-                "Sides",
-                &SIDES_LABELS,
-                &mut app.sides_idx,
-                &mut app.open_dd,
-            ) {
-                app.options.sides = DuplexMode::ALL[app.sides_idx.min(2)];
+            if f.dropdown("sel_sides", "Sides", &DuplexMode::LABELS, &mut app.sides_idx) {
+                app.options.sides = DuplexMode::from_index(app.sides_idx).unwrap_or_default();
             }
             f.spacer(5);
 
-            if run_dd(
-                f,
-                7,
-                "sel_media",
-                "Media",
-                &MEDIA_LABELS,
-                &mut app.media_idx,
-                &mut app.open_dd,
-            ) {
+            if f.dropdown("sel_media", "Media", &MEDIA_LABELS, &mut app.media_idx) {
                 app.options.media_type = MEDIA_CUPS[app.media_idx.min(4)].map(str::to_string);
             }
             f.spacer(5);
@@ -831,9 +743,6 @@ fn draw_options_pane(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
                 f.checkbox("chk_collate", "Collate", &mut app.options.collate);
             });
         });
-        if need_refit {
-            app.refit_for_paper();
-        }
 
         f.divider();
 
@@ -873,31 +782,6 @@ fn draw_tab_queue_ppd(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
             }
         })
         .ratio;
-}
-
-fn ppd_choice_window<'a>(
-    choices: &'a [String],
-    selected: usize,
-    buf: &mut [&'a str; MAX_PPD_CHOICES],
-) -> (usize, usize, usize) {
-    let total = choices.len();
-    if total == 0 {
-        return (0, 0, 0);
-    }
-    let cur = selected.min(total - 1);
-    if total <= MAX_PPD_CHOICES {
-        for (j, ch) in choices.iter().enumerate() {
-            buf[j] = ch.as_str();
-        }
-        (total, 0, cur)
-    } else {
-        let half = MAX_PPD_CHOICES / 2;
-        let start = (cur + (total - half)) % total;
-        for (j, slot) in buf.iter_mut().enumerate() {
-            *slot = choices[(start + j) % total].as_str();
-        }
-        (MAX_PPD_CHOICES, start, half)
-    }
 }
 
 fn contiguous_int_range(choices: &[String]) -> Option<(i32, i32)> {
@@ -948,60 +832,55 @@ fn draw_ppd_pane(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
                 theme.text_dim,
             );
         } else {
-            let mut changed = false;
             let opt_count = app.ppd_options.len().min(app.ppd_selected.len());
-            f.scroll_area("ppd_scroll", &mut app.ppd_scroll, 0, 0, 0, 0, |f| {
-                let mut choice_buf: [&str; MAX_PPD_CHOICES] = [""; MAX_PPD_CHOICES];
+            app.ppd_scroll = f.scroll_area("ppd_scroll", app.ppd_scroll, 0, 0, 0, 0, |f| {
                 for i in 0..opt_count {
-                    let opt = &app.ppd_options[i];
-                    let total = opt.choices.len();
+                    let total = app.ppd_options[i].choices.len();
                     if total == 0 {
                         continue;
                     }
                     let cur = app.ppd_selected[i].min(total - 1);
                     app.ppd_selected[i] = cur;
                     let sid = kfmt!("ppd_opt_{i}");
-                    if let Some((min_v, max_v)) = contiguous_int_range(&opt.choices) {
+                    if let Some((min_v, max_v)) = contiguous_int_range(&app.ppd_options[i].choices) {
                         let mut v = min_v + cur as i32;
-                        if f.stepper_i(sid.as_str(), opt.label.as_str(), &mut v, min_v, max_v, 1) {
+                        if f.stepper_i(
+                            sid.as_str(),
+                            app.ppd_options[i].label.as_str(),
+                            &mut v,
+                            min_v,
+                            max_v,
+                            1,
+                        ) {
                             app.ppd_selected[i] = (v - min_v) as usize;
-                            changed = true;
-                        }
-                    } else if total <= 16 {
-                        for (j, ch) in opt.choices.iter().enumerate() {
-                            choice_buf[j] = ch.as_str();
-                        }
-                        let slot = 100u16 + i as u16;
-                        let mut open = app.open_dd == Some(slot);
-                        let mut idx = cur;
-                        if f.dropdown(sid.as_str(), opt.label.as_str(), &choice_buf[..total], &mut idx, &mut open) {
-                            app.ppd_selected[i] = idx;
-                            changed = true;
-                        }
-                        if open {
-                            app.open_dd = Some(slot);
-                        } else if app.open_dd == Some(slot) {
-                            app.open_dd = None;
+                            app.sync_extra_opts();
                         }
                     } else {
-                        let (n, start, mut local_idx) =
-                            ppd_choice_window(&opt.choices, cur, &mut choice_buf);
-                        if f.select(
-                            sid.as_str(),
-                            opt.label.as_str(),
-                            &choice_buf[..n],
-                            &mut local_idx,
-                        ) {
-                            app.ppd_selected[i] = (start + local_idx) % total;
-                            changed = true;
+                        let n = total.min(128);
+                        let mut idx = cur.min(n - 1);
+                        let picked = {
+                            let mut choice_buf: [&str; 128] = [""; 128];
+                            for (dst, src) in choice_buf[..n]
+                                .iter_mut()
+                                .zip(&app.ppd_options[i].choices[..n])
+                            {
+                                *dst = src.as_str();
+                            }
+                            f.dropdown(
+                                sid.as_str(),
+                                app.ppd_options[i].label.as_str(),
+                                &choice_buf[..n],
+                                &mut idx,
+                            )
+                        };
+                        if picked {
+                            app.ppd_selected[i] = idx;
+                            app.sync_extra_opts();
                         }
                     }
                     f.spacer(5);
                 }
             });
-            if changed {
-                app.sync_extra_opts();
-            }
         }
     });
 }
@@ -1041,7 +920,7 @@ fn draw_queue_pane(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
         }
 
         let job_count = app.jobs.len();
-        f.scroll_list("job_list", &mut app.job_scroll, job_count, 28, 0, |f, idx, item| {
+        app.job_scroll = f.scroll_list("job_list", app.job_scroll, job_count, 28, 0, |f, idx, item| {
             if let Some(job) = app.jobs.get(idx) {
                 let sz_kb = job.size_bytes.div_ceil(1024);
                 let line = kfmt!(

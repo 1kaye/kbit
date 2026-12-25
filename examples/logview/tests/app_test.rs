@@ -1,6 +1,7 @@
+use kbit_core::decode_uri;
 use kbit_core::test_harness::TestHarness;
-use kbit_core::types::{KEY_RETURN, MemoryClipboard};
-use logview::{AppState, Level, classify_line, decode_drop_uri, draw_app};
+use kbit_core::types::{KEY_ESCAPE, KEY_RETURN, MemoryClipboard};
+use logview::{AppState, Level, classify_line, draw_app};
 use std::path::PathBuf;
 
 #[test]
@@ -14,15 +15,15 @@ fn classify_and_drop_uri_rules() {
     assert_eq!(classify_line("TRACE ping"), Level::Info);
     assert_eq!(classify_line("plain note"), Level::Other);
 
-    assert!(decode_drop_uri("-").is_none());
-    assert!(decode_drop_uri("   \r\n").is_none());
-    assert!(decode_drop_uri("file:///tmp/bad%00file.log").is_none());
+    assert!(decode_uri("-").is_none());
+    assert!(decode_uri("   \r\n").is_none());
+    assert!(decode_uri("file:///tmp/bad%00file.log").is_none());
     assert_eq!(
-        decode_drop_uri("file:///tmp/my%20app.log\r\n").as_deref(),
+        decode_uri("file:///tmp/my%20app.log\r\n").as_deref(),
         Some("/tmp/my app.log")
     );
     assert_eq!(
-        decode_drop_uri("file://localhost/var/log/test.log").as_deref(),
+        decode_uri("file://localhost/var/log/test.log").as_deref(),
         Some("/var/log/test.log")
     );
 }
@@ -87,7 +88,8 @@ fn full_flow_drop_clipboard_modal_and_responsive_sizes() {
     t.ui.set_focus("log_list");
     t.key(KEY_RETURN, 0, |f| draw_app(f, &mut st));
     assert!(st.show_detail);
-    st.show_detail = false;
+    t.key(KEY_ESCAPE, 0, |f| draw_app(f, &mut st));
+    assert!(!st.show_detail);
     t.frame(|f| draw_app(f, &mut st));
 
     assert!(t.click("nav_1", |f| draw_app(f, &mut st)));

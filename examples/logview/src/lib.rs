@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use kbit_core::decode_uri;
 use kbit_core::draw;
 use kbit_core::font;
 use kbit_core::kfmt;
@@ -311,7 +312,7 @@ impl AppState {
     pub fn handle_dropped_uris(&mut self, raw: &str) -> bool {
         let mut loaded = false;
         for line in raw.lines() {
-            let Some(path_str) = decode_drop_uri(line) else {
+            let Some(path_str) = decode_uri(line) else {
                 continue;
             };
             match self.load_file(Path::new(&path_str)) {
@@ -330,61 +331,6 @@ impl AppState {
             self.status.set("Ignored invalid drop");
         }
         loaded
-    }
-}
-
-pub fn decode_drop_uri(uri: &str) -> Option<String> {
-    let trimmed = uri.trim();
-    if trimmed.is_empty() || trimmed == "-" {
-        return None;
-    }
-    let is_uri = trimmed.starts_with("file://");
-    let raw = if is_uri {
-        let rest = &trimmed[7..];
-        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-        if !rest.starts_with('/') {
-            return None;
-        }
-        rest
-    } else {
-        trimmed
-    };
-
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if is_uri
-            && bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            let ch = (hi << 4) | lo;
-            if ch == 0 {
-                return None;
-            }
-            out.push(ch);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    while out.len() > 1 && out.last() == Some(&b'/') {
-        out.pop();
-    }
-    if out.is_empty() || out.as_slice() == b"-" {
-        return None;
-    }
-    String::from_utf8(out).ok()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
     }
 }
 
@@ -472,10 +418,6 @@ fn level_color(t: &kbit_core::Theme, level: Level) -> u32 {
     }
 }
 
-fn logical_text_w(text: &str, sc: i32) -> i32 {
-    (font::text_width(text, sc) + sc - 1) / sc
-}
-
 fn copy_line(frame: &mut UiFrame<'_, '_>, status: &mut LabelStr, line: &str) {
     let msg = if frame.ui.clipboard_write(line) {
         "Line copied"
@@ -488,7 +430,6 @@ fn copy_line(frame: &mut UiFrame<'_, '_>, status: &mut LabelStr, line: &str) {
 
 pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
     let t = frame.theme;
-    let sc = frame.scale();
 
     frame.topbar("topbar", 34, |f| {
         f.label("brand", "logview", t.accent);
@@ -526,9 +467,8 @@ pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
 
     frame.body("body", 24, 12, 6, |f| {
         let drop_rect = f.available_rect();
-        let mut dropped = String::new();
-        if f.take_drop(drop_rect, &mut dropped) {
-            let msg = if app.handle_dropped_uris(&dropped) {
+        if let Some(dropped) = f.take_drop_str(drop_rect) {
+            let msg = if app.handle_dropped_uris(dropped.as_str()) {
                 "File loaded"
             } else {
                 "Skipped invalid drop"
@@ -559,9 +499,7 @@ pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
             app.info_count
         );
         f.label("status_msg", truncate_str(app.status.as_str(), 44), t.text_sec);
-        f.right(logical_text_w(&stat_txt, sc) + 8, |f| {
-            f.label("status_stats", &stat_txt, t.text_dim);
-        });
+        f.right_label("status_stats", &stat_txt, t.text_dim);
     });
 }
 
@@ -634,9 +572,7 @@ fn draw_logs(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
             app.rebuild_filter();
         }
         let count_txt = kfmt!("{} / {} lines", app.filtered.len(), app.lines.len());
-        f.right(logical_text_w(&count_txt, sc) + 4, |f| {
-            f.label("match_count", &count_txt, t.text_sec);
-        });
+        f.right_label("match_count", &count_txt, t.text_sec);
     });
 
     frame.scroll_section("LOG LINES");
@@ -663,12 +599,10 @@ fn draw_logs(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
     let line_gap_y = frame.sc_px(1);
     let wrap_on = app.wrap;
     let mut gutter_buf = SmallStr::<12>::new();
-    let mut open_detail = false;
-    let mut clicked_status: Option<(usize, &'static str)> = None;
 
-    frame.scroll_list(
+    app.list = frame.scroll_list(
         "log_list",
-        &mut app.list,
+        app.list,
         app.filtered.len(),
         row_h_log,
         list_h,
@@ -731,22 +665,15 @@ fn draw_logs(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
             });
             if item.clicked {
                 if f.ui.click_count() >= 2 {
-                    open_detail = true;
+                    app.show_detail = true;
+                    app.detail_scroll = 0;
                 } else {
-                    clicked_status = Some((line_idx + 1, entry.level.name()));
+                    let msg = kfmt!("Line {} ({})", line_idx + 1, entry.level.name());
+                    app.status.set(&msg);
                 }
             }
         },
     );
-
-    if let Some((line_no, level_name)) = clicked_status {
-        let msg = kfmt!("Line {line_no} ({level_name})");
-        app.status.set(&msg);
-    }
-    if open_detail {
-        app.show_detail = true;
-        app.detail_scroll = 0;
-    }
 }
 
 fn draw_summary(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
@@ -854,27 +781,24 @@ fn draw_detail_modal(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
         entry.end.saturating_sub(entry.start)
     );
     let line_slice = &app.content[entry.start..entry.end];
-    let mut do_copy = false;
-    let mut do_close = false;
 
-    frame.modal("detail_modal", &title, 560, 300, true, |f| {
-        f.kv_row("detail_meta", "Metadata", &meta_txt, level_color(&t, entry.level), false);
-        let view_h = (f.remaining_h() - 40).max(48);
-        f.text_view("detail_text", line_slice, view_h, &mut app.detail_scroll);
-        f.row("modal_btns", 30, 8, |f| {
-            if f.button("modal_copy", "Copy Line", BtnStyle::Primary) {
-                do_copy = true;
-            }
-            if f.button("modal_close", "Close", BtnStyle::Normal) {
-                do_close = true;
-            }
-        });
-    });
-
-    if do_copy {
-        copy_line(frame, &mut app.status, &app.content[entry.start..entry.end]);
-    }
-    if do_close {
+    if frame
+        .modal("detail_modal", &title, 560, 300, true, |f| {
+            f.kv_row("detail_meta", "Metadata", &meta_txt, level_color(&t, entry.level), false);
+            let view_h = (f.remaining_h() - 40).max(48);
+            f.text_view("detail_text", line_slice, view_h, &mut app.detail_scroll);
+            f.row("modal_btns", 30, 8, |f| {
+                if f.button("modal_copy", "Copy Line", BtnStyle::Primary) {
+                    copy_line(f, &mut app.status, line_slice);
+                }
+                if f.button("modal_close", "Close", BtnStyle::Normal) {
+                    app.show_detail = false;
+                    app.detail_scroll = 0;
+                }
+            });
+        })
+        .dismissed
+    {
         app.show_detail = false;
         app.detail_scroll = 0;
     }

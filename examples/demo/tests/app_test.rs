@@ -1,4 +1,5 @@
 use demo::{DemoState, draw_demo};
+use kbit_core::KEY_ESCAPE;
 use kbit_core::test_harness::TestHarness;
 use std::path::PathBuf;
 
@@ -115,6 +116,7 @@ fn demo_default_size_overlays_and_all_34_widgets() {
     t.frame(|f| draw_demo(f, &mut d));
     record(&t, &mut seen);
     d.menu.close();
+    t.frame(|f| draw_demo(f, &mut d));
 
     assert!(t.click("btn_toast", |f| draw_demo(f, &mut d)));
     t.frame(|f| draw_demo(f, &mut d));
@@ -131,7 +133,8 @@ fn demo_default_size_overlays_and_all_34_widgets() {
     d.show_modal = true;
     t.frame(|f| draw_demo(f, &mut d));
     record(&t, &mut seen);
-    d.show_modal = false;
+    t.key(KEY_ESCAPE, 0, |f| draw_demo(f, &mut d));
+    assert!(!d.show_modal);
 
     for (i, &ok) in seen.iter().enumerate() {
         assert!(ok, "missing WidgetKind: {}", kbit_core::WIDGET_KIND_NAMES[i]);

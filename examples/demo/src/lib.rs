@@ -115,7 +115,6 @@ pub struct DemoState {
     pub pill_idx: usize,
     pub select_idx: usize,
     pub dd_idx: usize,
-    pub dd_open: bool,
 
     pub gain: f32,
     pub gain_anim: Anim,
@@ -130,7 +129,6 @@ pub struct DemoState {
 
     pub pop_open: bool,
     pub pop_dd_idx: usize,
-    pub pop_dd_open: bool,
     pub menu: MenuState,
     pub show_modal: bool,
 
@@ -209,7 +207,6 @@ impl DemoState {
             pill_idx: 0,
             select_idx: 1,
             dd_idx: 0,
-            dd_open: false,
             gain: 0.65,
             gain_anim: Anim::new(0.65),
             int_pct: 42,
@@ -221,7 +218,6 @@ impl DemoState {
             btn_clicks: 0,
             pop_open: false,
             pop_dd_idx: 0,
-            pop_dd_open: false,
             menu: MenuState::default(),
             show_modal: false,
             ease_target: 1.0,
@@ -360,7 +356,7 @@ pub fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
             .popover("info_pop", pop_anchor, 250, 128, d.pop_open, |f| {
                 f.label("pop_t", "Deferred Popover", theme.accent);
                 f.label("pop_b", "Supports nested dropdowns.", theme.text_sec);
-                f.dropdown("pop_dd", "Preset", &POP_OPTS, &mut d.pop_dd_idx, &mut d.pop_dd_open);
+                f.dropdown("pop_dd", "Preset", &POP_OPTS, &mut d.pop_dd_idx);
                 if f.button("btn_pop_close", "Dismiss", BtnStyle::Primary) {
                     d.pop_open = false;
                 }
@@ -388,16 +384,21 @@ pub fn draw_demo(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
         }
     });
 
-    frame.modal("demo_modal", "Modal Dialog", 360, 170, d.show_modal, |f| {
-        f.label("modal_msg", "Background input is isolated while open.", theme.text_pri);
-        f.label("modal_hint", "Press Escape or click Close to dismiss.", theme.text_sec);
-        f.spacer_flex(30);
-        f.row("modal_btns", 28, 8, |f| {
-            if f.right_button("btn_modal_close", "Close", BtnStyle::Primary) {
-                d.show_modal = false;
-            }
-        });
-    });
+    if frame
+        .modal("demo_modal", "Modal Dialog", 360, 170, d.show_modal, |f| {
+            f.label("modal_msg", "Background input is isolated while open.", theme.text_pri);
+            f.label("modal_hint", "Press Escape or click Close to dismiss.", theme.text_sec);
+            f.spacer_flex(30);
+            f.row("modal_btns", 28, 8, |f| {
+                if f.right_button("btn_modal_close", "Close", BtnStyle::Primary) {
+                    d.show_modal = false;
+                }
+            });
+        })
+        .dismissed
+    {
+        d.show_modal = false;
+    }
 }
 
 fn draw_tab_inputs(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
@@ -486,7 +487,7 @@ fn draw_tab_inputs(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
 
                     f.pills("inp_pills", &PILLS, &mut d.pill_idx);
                     f.select("inp_select", "Select", &SEL_OPTS, &mut d.select_idx);
-                    f.dropdown("inp_dd", "Dropdown", &DD_OPTS, &mut d.dd_idx, &mut d.dd_open);
+                    f.dropdown("inp_dd", "Dropdown", &DD_OPTS, &mut d.dd_idx);
                 });
             }
         })
@@ -640,7 +641,7 @@ fn draw_tab_text(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                     f.divider();
 
                     f.scroll_section("VIRTUALIZED SCROLL_LIST (200 ITEMS)");
-                    f.scroll_list("demo_list", &mut d.list, DEMO_LIST_ITEMS, 24, 0, |f, i, item| {
+                    d.list = f.scroll_list("demo_list", d.list, DEMO_LIST_ITEMS, 24, 0, |f, i, item| {
                         let tag = ["[Ready]", "[Queued]", "[Done]"][i % 3];
                         let lbl = kfmt!("Entry #{:03}  {tag}", i + 1);
                         let col = if item.selected { theme.accent } else { theme.text_pri };
@@ -671,7 +672,7 @@ fn draw_tab_text(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
 
                     f.divider();
                     f.label("sa_hdr", "2D SCROLL_AREA (AUTO-H + V/H BARS)", theme.text_sec);
-                    f.scroll_area("demo_sa", &mut d.sa, 0, 0, 560, 0, |f| {
+                    d.sa = f.scroll_area("demo_sa", d.sa, 0, 0, 560, 0, |f| {
                         for i in 0..16 {
                             let sid = kfmt!("sa_r_{i}");
                             let slbl = kfmt!(
@@ -762,9 +763,8 @@ fn draw_tab_data(frame: &mut UiFrame<'_, '_>, d: &mut DemoState) {
                         f.cell_text(Rect::new(dst_r.x + pad, dst_r.y, (dst_r.w - pad * 2).max(0), dst_r.h), dtxt, dfg);
 
                         let drop_r = f.alloc_rect(0, 30);
-                        let mut dropped = String::new();
-                        if f.take_drop(drop_r, &mut dropped) {
-                            d.last_drop.set(dropped.lines().next().unwrap_or(""));
+                        if let Some(dropped) = f.take_drop_str(drop_r) {
+                            d.last_drop.set(dropped.as_str().lines().next().unwrap_or(""));
                             f.toast("External file dropped", 1600);
                         }
                         let ext_buf = kfmt!("Dropped: {}", d.last_drop.as_str());

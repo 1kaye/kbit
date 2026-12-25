@@ -1,3 +1,4 @@
+use kbit_core::KEY_ESCAPE;
 use kbit_core::test_harness::TestHarness;
 use sysmon::{SysmonState, Telemetry, draw_app};
 
@@ -61,6 +62,11 @@ fn interactive_controls_and_tab_navigation() {
     assert!(app.detail.is_some());
     assert_clean(&th, "modal_open");
     assert!(th.click("btn_md_close", |f| draw_app(f, &mut app)));
+    assert!(app.detail.is_none());
+
+    assert!(th.click("btn_inspect", |f| draw_app(f, &mut app)));
+    assert!(app.detail.is_some());
+    th.key(KEY_ESCAPE, 0, |f| draw_app(f, &mut app));
     assert!(app.detail.is_none());
 
     assert!(th.click("main_tabs_2", |f| draw_app(f, &mut app)));
