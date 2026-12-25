@@ -78,11 +78,13 @@ pub fn decode_uri(uri: &str) -> Option<String> {
 
     let mut out = Vec::with_capacity(p.len());
     while !p.is_empty() {
-        if is_uri
-            && p[0] == b'%'
-            && p.len() >= 3
-            && let (Some(hi), Some(lo)) = (hex_val(p[1]), hex_val(p[2]))
-        {
+        if is_uri && p[0] == b'%' {
+            if p.len() < 3 {
+                return None;
+            }
+            let (Some(hi), Some(lo)) = (hex_val(p[1]), hex_val(p[2])) else {
+                return None;
+            };
             let ch = (hi << 4) | lo;
             if ch == 0 {
                 return None;
@@ -898,8 +900,24 @@ impl Picker {
             self.pipe_fd = -1;
         }
         if self.pid > 0 {
-            sys::kill_pid(self.pid, sys::SIGTERM);
-            let _ = sys::waitpid_eintr(self.pid, 0);
+            let mut reaped = false;
+            let deadline = sys::now_mono_ms().saturating_add(50);
+            loop {
+                let (r, _) = sys::waitpid_eintr(self.pid, sys::WNOHANG);
+                if r == self.pid || (r < 0 && sys::last_errno() == sys::ECHILD) {
+                    reaped = true;
+                    break;
+                }
+                let rem = deadline - sys::now_mono_ms();
+                if rem <= 0 {
+                    break;
+                }
+                sys::sleep_ms(rem.min(5));
+            }
+            if !reaped {
+                sys::kill_pid(self.pid, sys::SIGTERM);
+                let _ = sys::waitpid_eintr(self.pid, 0);
+            }
             self.pid = -1;
         }
         self.buf.clear();
@@ -931,6 +949,43 @@ mod tests {
     fn picker_uri_rejects_embedded_nul() {
         assert!(decode_uri("/tmp/a\0b").is_none());
         assert!(decode_uri("file:///tmp/a\0b").is_none());
+    }
+
+    #[test]
+    fn picker_uri_rejects_malformed_and_truncated_percent_escapes() {
+        assert!(decode_uri("file:///tmp/a%").is_none());
+        assert!(decode_uri("file:///tmp/a%2").is_none());
+        assert!(decode_uri("file:///tmp/a%2G").is_none());
+        assert!(decode_uri("file:///tmp/a%ZZ").is_none());
+        assert!(decode_uri("file:///tmp/%2").is_none());
+        assert_eq!(
+            decode_uri("file:///tmp/100%25.txt").as_deref(),
+            Some("/tmp/100%.txt")
+        );
+        assert_eq!(decode_uri("/tmp/100%.txt").as_deref(), Some("/tmp/100%.txt"));
+    }
+
+    #[test]
+    fn picker_cancel_allows_pollhup_graceful_exit() {
+        let (rfd, wfd) = sys::pipe2_cloexec_nonblock().expect("pipe");
+        let pid = sys::fork_raw();
+        assert!(pid >= 0);
+        if pid == 0 {
+            drop(rfd);
+            let _ = sys::poll_one(wfd.raw(), 0, 500);
+            drop(wfd);
+            sys::child_exit(0);
+        }
+        drop(wfd);
+        let mut p = Picker {
+            pipe_fd: rfd.into_raw(),
+            pid,
+            buf: Vec::new(),
+            multi: false,
+        };
+        p.cancel();
+        assert_eq!(p.pipe_fd, -1);
+        assert_eq!(p.pid, -1);
     }
 
     #[test]

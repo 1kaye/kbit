@@ -85,6 +85,9 @@ def live_fallback(binary: Path, idle_ms: int, check_tabs: bool) -> None:
         if not sock.exists():
             sys.exit("FAIL: inspect socket did not appear")
 
+        _ = send_inspect(sock, "INFO")
+        time.sleep(0.1)
+
         threads = read_proc_int(proc.pid, "Threads")
         vmrss_kb = read_proc_int(proc.pid, "VmRSS")
         t1 = read_cpu_ticks(proc.pid)

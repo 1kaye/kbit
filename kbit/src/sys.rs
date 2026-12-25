@@ -516,8 +516,8 @@ impl ReadOnlyMap {
     }
 
     #[inline(always)]
-    pub fn as_c_char_ptr(&self) -> *const c_char {
-        self.ptr.as_ptr().cast::<c_char>()
+    pub fn as_bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr().cast::<u8>(), self.byte_len) }
     }
 }
 

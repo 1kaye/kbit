@@ -1,15 +1,19 @@
 pub use kbit_core::print::*;
 
+use crate::loop_ev::{FdLoop, POLLIN};
 use crate::proc_sys::Subprocess;
 use crate::sys;
+use std::cell::Cell;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::fd::RawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const PRINT_TASK_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -117,29 +121,132 @@ pub fn query_printer_options(printer: &str) -> Result<Vec<PrinterOption>, String
     Ok(parse_lpoptions_l(&stdout))
 }
 
-pub fn list_jobs(printer: Option<&str>) -> Result<Vec<PrintJob>, String> {
-    let args: Vec<OsString> = match printer {
-        Some(p) => {
-            validate_printer_name(p)?;
-            vec![OsString::from("-P"), OsString::from(p)]
+fn parse_lpstat_o(output: &str) -> Vec<PrintJob> {
+    let mut jobs = Vec::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
         }
-        None => vec![OsString::from("-a")],
-    };
-    let (stdout, stderr, ok) = run_cups_cmd("lpq", &args)?;
-    if !ok {
-        if stdout.to_ascii_lowercase().contains("no entries")
-            || stderr.to_ascii_lowercase().contains("no entries")
-        {
-            return Ok(Vec::new());
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 3 {
+            continue;
         }
-        return Err(format_cmd_error(
-            "lpq",
-            stdout.as_bytes(),
-            stderr.as_bytes(),
-            None,
-        ));
+        let Some((printer, id)) = tokens[0].rsplit_once('-') else {
+            continue;
+        };
+        if printer.is_empty() || id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let size_bytes = tokens[2].parse::<u64>().unwrap_or(0);
+        jobs.push(PrintJob {
+            id: id.to_string(),
+            printer: printer.to_string(),
+            title: String::new(),
+            state: "queued".to_string(),
+            size_bytes,
+        });
     }
-    Ok(parse_lpq_output(&stdout, printer))
+    jobs
+}
+
+fn enrich_jobs_from_lpstat_o(jobs: &mut [PrintJob], lpstat_out: &str) {
+    let from_lpstat = parse_lpstat_o(lpstat_out);
+    for job in jobs.iter_mut() {
+        if job.printer.is_empty()
+            && let Some((p, id)) = job.id.rsplit_once('-')
+            && !p.is_empty()
+            && id.bytes().all(|b| b.is_ascii_digit())
+        {
+            job.printer = p.to_string();
+            job.id = id.to_string();
+        }
+        if job.printer.is_empty()
+            && let Some(matched) = from_lpstat.iter().find(|j| j.id == job.id)
+        {
+            job.printer = matched.printer.clone();
+        }
+    }
+}
+
+fn parse_jobs_auto(output: &str, printer_hint: Option<&str>) -> Vec<PrintJob> {
+    let mut jobs = parse_lpq_output(output, printer_hint);
+    if !jobs.is_empty() {
+        enrich_jobs_from_lpstat_o(&mut jobs, "");
+        return jobs;
+    }
+    let mut lpstat_jobs = parse_lpstat_o(output);
+    if let Some(p) = printer_hint {
+        lpstat_jobs.retain(|j| j.printer == p);
+    }
+    lpstat_jobs
+}
+
+pub fn list_jobs(printer: Option<&str>) -> Result<Vec<PrintJob>, String> {
+    if let Some(p) = printer {
+        validate_printer_name(p)?;
+        let args = [OsString::from("-P"), OsString::from(p)];
+        let (stdout, stderr, ok) = run_cups_cmd("lpq", &args)?;
+        if !ok {
+            if stdout.to_ascii_lowercase().contains("no entries")
+                || stderr.to_ascii_lowercase().contains("no entries")
+            {
+                return Ok(Vec::new());
+            }
+            return Err(format_cmd_error(
+                "lpq",
+                stdout.as_bytes(),
+                stderr.as_bytes(),
+                None,
+            ));
+        }
+        return Ok(parse_lpq_output(&stdout, Some(p)));
+    }
+
+    let lpq_args = [OsString::from("-a")];
+    match run_cups_cmd("lpq", &lpq_args) {
+        Ok((stdout, stderr, ok)) => {
+            if !ok {
+                if stdout.to_ascii_lowercase().contains("no entries")
+                    || stderr.to_ascii_lowercase().contains("no entries")
+                {
+                    return Ok(Vec::new());
+                }
+                return Err(format_cmd_error(
+                    "lpq",
+                    stdout.as_bytes(),
+                    stderr.as_bytes(),
+                    None,
+                ));
+            }
+            let mut jobs = parse_lpq_output(&stdout, None);
+            if jobs.iter().any(|j| j.printer.is_empty())
+                && let Ok((lpstat_out, _, lpstat_ok)) =
+                    run_cups_cmd("lpstat", &[OsString::from("-o")])
+                && lpstat_ok
+            {
+                enrich_jobs_from_lpstat_o(&mut jobs, &lpstat_out);
+            }
+            Ok(jobs)
+        }
+        Err(_) => {
+            let (stdout, stderr, ok) = run_cups_cmd("lpstat", &[OsString::from("-o")])?;
+            if !ok {
+                if stderr.contains("No destinations added")
+                    || stdout.contains("No destinations added")
+                {
+                    return Ok(Vec::new());
+                }
+                return Err(format_cmd_error(
+                    "lpstat",
+                    stdout.as_bytes(),
+                    stderr.as_bytes(),
+                    None,
+                ));
+            }
+            Ok(parse_lpstat_o(&stdout))
+        }
+    }
 }
 
 pub fn cancel_job(job_id: &str) -> Result<(), String> {
@@ -296,29 +403,58 @@ fn exit_status_ok(status: i32) -> bool {
     (status & 0x7F) == 0 && ((status >> 8) & 0xFF) == 0
 }
 
+fn build_submit_file_os_args(
+    path: &Path,
+    title: &str,
+    opts: &PrintOptions,
+) -> Result<Vec<OsString>, String> {
+    if path.as_os_str().is_empty() {
+        return Err("file path is empty".to_string());
+    }
+    if path.as_os_str().as_bytes().contains(&0) {
+        return Err("file path contains NUL byte".to_string());
+    }
+    let mut os_args = Vec::new();
+    match path.to_str() {
+        Some(s) => {
+            for a in build_lp_args(opts, title, Some(s))? {
+                os_args.push(OsString::from(a));
+            }
+        }
+        None => {
+            for a in build_lp_args(opts, title, None)? {
+                os_args.push(OsString::from(a));
+            }
+            os_args.push(OsString::from("--"));
+            os_args.push(path.as_os_str().to_os_string());
+        }
+    }
+    Ok(os_args)
+}
+
 impl PrintTask {
-    fn spawn_inner(
+    fn spawn_inner_os(
         kind: PrintTaskKind,
-        argv: &[&str],
+        argv: &[&OsStr],
         printer_hint: Option<String>,
         temp_file: Option<PathBuf>,
     ) -> Result<Self, String> {
-        let mut owned: Vec<String> = Vec::with_capacity(argv.len() + 2);
+        let mut owned: Vec<OsString> = Vec::with_capacity(argv.len() + 2);
         let use_env = find_executable_in_path("env").is_some();
         if use_env {
-            owned.push("env".to_string());
-            owned.push("LC_ALL=C".to_string());
+            owned.push(OsString::from("env"));
+            owned.push(OsString::from("LC_ALL=C"));
         }
         for &a in argv {
-            owned.push(a.to_string());
+            owned.push(a.to_os_string());
         }
-        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let refs: Vec<&OsStr> = owned.iter().map(OsString::as_os_str).collect();
         let mut proc = Subprocess::new();
-        if !proc.spawn(&refs, true, None) {
+        if !proc.spawn_os(&refs, true, None) {
             if let Some(ref p) = temp_file {
                 let _ = fs::remove_file(p);
             }
-            return Err(format!("failed to spawn {}", argv[0]));
+            return Err(format!("failed to spawn {}", argv[0].to_string_lossy()));
         }
         Ok(Self {
             kind,
@@ -327,6 +463,16 @@ impl PrintTask {
             printer_hint,
             temp_file,
         })
+    }
+
+    fn spawn_inner(
+        kind: PrintTaskKind,
+        argv: &[&str],
+        printer_hint: Option<String>,
+        temp_file: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let os_argv: Vec<&OsStr> = argv.iter().map(|&s| OsStr::new(s)).collect();
+        Self::spawn_inner_os(kind, &os_argv, printer_hint, temp_file)
     }
 
     pub fn list_printers() -> Result<Self, String> {
@@ -354,21 +500,18 @@ impl PrintTask {
                     None,
                 )
             }
-            None => Self::spawn_inner(PrintTaskKind::ListJobs, &["lpq", "-a"], None, None),
+            None => Self::spawn_inner(PrintTaskKind::ListJobs, &["lpstat", "-o"], None, None),
         }
     }
 
     pub fn submit_file(path: &Path, title: &str, opts: &PrintOptions) -> Result<Self, String> {
-        let path_str = path
-            .to_str()
-            .ok_or_else(|| "file path is not valid UTF-8".to_string())?;
-        let args = build_lp_args(opts, title, Some(path_str))?;
-        let mut argv: Vec<&str> = Vec::with_capacity(args.len() + 1);
-        argv.push("lp");
+        let args = build_submit_file_os_args(path, title, opts)?;
+        let mut argv: Vec<&OsStr> = Vec::with_capacity(args.len() + 1);
+        argv.push(OsStr::new("lp"));
         for a in &args {
-            argv.push(a.as_str());
+            argv.push(a.as_os_str());
         }
-        Self::spawn_inner(PrintTaskKind::Submit, &argv, None, None)
+        Self::spawn_inner_os(PrintTaskKind::Submit, &argv, None, None)
     }
 
     pub fn submit_pdf_bytes(pdf: &[u8], title: &str, opts: &PrintOptions) -> Result<Self, String> {
@@ -380,23 +523,19 @@ impl PrintTask {
             validate_title(title)?;
         }
         let temp_path = write_secure_temp_pdf(pdf)?;
-        let Some(path_str) = temp_path.to_str() else {
-            let _ = fs::remove_file(&temp_path);
-            return Err("temp PDF path is not valid UTF-8".to_string());
-        };
-        let args = match build_lp_args(opts, title, Some(path_str)) {
+        let args = match build_submit_file_os_args(&temp_path, title, opts) {
             Ok(a) => a,
             Err(e) => {
                 let _ = fs::remove_file(&temp_path);
                 return Err(e);
             }
         };
-        let mut argv: Vec<&str> = Vec::with_capacity(args.len() + 1);
-        argv.push("lp");
+        let mut argv: Vec<&OsStr> = Vec::with_capacity(args.len() + 1);
+        argv.push(OsStr::new("lp"));
         for a in &args {
-            argv.push(a.as_str());
+            argv.push(a.as_os_str());
         }
-        Self::spawn_inner(PrintTaskKind::Submit, &argv, None, Some(temp_path))
+        Self::spawn_inner_os(PrintTaskKind::Submit, &argv, None, Some(temp_path))
     }
 
     pub fn cancel_job(job_id: &str) -> Result<Self, String> {
@@ -448,13 +587,28 @@ impl PrintTask {
     }
 
     pub fn finish(mut self) -> PrintTaskResult {
-        let _ = self.read_chunk();
+        let read_deadline = sys::now_mono_ms().saturating_add(5000);
+        while !self.read_chunk() {
+            let rem = read_deadline - sys::now_mono_ms();
+            if rem <= 0 || self.proc.pipe_fd < 0 {
+                break;
+            }
+            let (pr, _) = sys::poll_one(self.proc.pipe_fd, sys::POLLIN, rem.min(200) as i32);
+            if pr < 0 && sys::last_errno() != sys::EINTR {
+                break;
+            }
+        }
         if !self.proc.exited {
-            for _ in 0..100 {
+            let exit_deadline = sys::now_mono_ms().saturating_add(2000);
+            loop {
                 if self.proc.poll_exit() {
                     break;
                 }
-                sys::sleep_ms(2);
+                let rem = exit_deadline - sys::now_mono_ms();
+                if rem <= 0 {
+                    break;
+                }
+                sys::sleep_ms(rem.min(5));
             }
             if !self.proc.exited {
                 self.proc.kill(50);
@@ -485,8 +639,13 @@ impl PrintTask {
             }
             PrintTaskKind::ListJobs => {
                 if ok {
-                    PrintTaskResult::Jobs(Ok(parse_lpq_output(&text, self.printer_hint.as_deref())))
-                } else if trimmed.to_ascii_lowercase().contains("no entries") {
+                    PrintTaskResult::Jobs(Ok(parse_jobs_auto(
+                        &text,
+                        self.printer_hint.as_deref(),
+                    )))
+                } else if trimmed.to_ascii_lowercase().contains("no entries")
+                    || trimmed.contains("No destinations added")
+                {
                     PrintTaskResult::Jobs(Ok(Vec::new()))
                 } else {
                     PrintTaskResult::Jobs(Err(if trimmed.is_empty() {
@@ -520,6 +679,95 @@ impl PrintTask {
                 }
             }
         }
+    }
+}
+
+struct QueuedPrintTask {
+    task: PrintTask,
+    fd: RawFd,
+    ready: Rc<Cell<bool>>,
+}
+
+#[derive(Default)]
+pub struct PrintTaskQueue {
+    tasks: Vec<QueuedPrintTask>,
+}
+
+impl PrintTaskQueue {
+    pub fn new() -> Self {
+        Self { tasks: Vec::new() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.tasks.len()
+    }
+
+    pub fn is_busy(&self) -> bool {
+        !self.tasks.is_empty()
+    }
+
+    pub fn push(&mut self, task: PrintTask, ev: &mut impl FdLoop) -> bool {
+        let fd = task.fd();
+        let ready = Rc::new(Cell::new(fd < 0));
+        if fd >= 0 {
+            let flag = ready.clone();
+            let ctrl = ev.fd_control();
+            if !ev.fd_watch(
+                fd,
+                POLLIN,
+                Box::new(move |_fd, _rev| {
+                    flag.set(true);
+                    ctrl.mark_dirty();
+                }),
+            ) {
+                return false;
+            }
+        }
+        self.tasks.push(QueuedPrintTask { task, fd, ready });
+        true
+    }
+
+    pub fn poll_ready(&mut self, ev: &mut impl FdLoop) -> Vec<PrintTaskResult> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.tasks.len() {
+            if !self.tasks[i].ready.replace(false) && self.tasks[i].fd >= 0 {
+                i += 1;
+                continue;
+            }
+            if self.tasks[i].task.read_chunk() {
+                let entry = self.tasks.remove(i);
+                if entry.fd >= 0 {
+                    ev.fd_unwatch(entry.fd);
+                }
+                out.push(entry.task.finish());
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    pub fn cancel_all(&mut self, ev: &mut impl FdLoop) {
+        for mut entry in self.tasks.drain(..) {
+            if entry.fd >= 0 {
+                ev.fd_unwatch(entry.fd);
+            }
+            entry.task.cancel();
+        }
+    }
+}
+
+impl Drop for PrintTaskQueue {
+    fn drop(&mut self) {
+        for entry in &mut self.tasks {
+            entry.task.cancel();
+        }
+        self.tasks.clear();
     }
 }
 
@@ -665,5 +913,88 @@ mod tests {
             submit_task.finish(),
             PrintTaskResult::Submitted(Ok("TestP-99".to_string()))
         );
+    }
+
+    #[test]
+    fn lpstat_o_parses_and_enriches_hyphenated_printers() {
+        let lpstat = "\
+HP-LaserJet-Pro-42      ikaye    102400   Fri 25 Dec 2026 06:00:00 PM UTC
+Canon_TS-108            root      65536   Fri 25 Dec 2026 06:01:00 PM UTC
+";
+        let jobs = parse_lpstat_o(lpstat);
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].printer, "HP-LaserJet-Pro");
+        assert_eq!(jobs[0].id, "42");
+        assert_eq!(jobs[0].size_bytes, 102400);
+        assert_eq!(jobs[1].printer, "Canon_TS");
+        assert_eq!(jobs[1].id, "108");
+
+        let lpq_all = "\
+Rank    Owner   Job     File(s)                         Total Size
+active  ikaye   42      report.pdf                      102400 bytes
+1st     root    108     invoice.pdf                     65536 bytes
+";
+        let mut lpq_jobs = parse_lpq_output(lpq_all, None);
+        assert_eq!(lpq_jobs.len(), 2);
+        assert!(lpq_jobs[0].printer.is_empty());
+        enrich_jobs_from_lpstat_o(&mut lpq_jobs, lpstat);
+        assert_eq!(lpq_jobs[0].printer, "HP-LaserJet-Pro");
+        assert_eq!(lpq_jobs[1].printer, "Canon_TS");
+    }
+
+    #[test]
+    fn submit_file_args_support_non_utf8_paths() {
+        let p = Path::new(OsStr::from_bytes(b"/tmp/doc-\xff.pdf"));
+        let args = build_submit_file_os_args(p, "Doc", &PrintOptions::default())
+            .expect("build non-utf8 submit args");
+        assert_eq!(args[args.len() - 2], OsStr::new("--"));
+        assert_eq!(args[args.len() - 1].as_bytes(), b"/tmp/doc-\xff.pdf");
+
+        let nul_p = Path::new(OsStr::from_bytes(b"/tmp/bad\0.pdf"));
+        assert!(build_submit_file_os_args(nul_p, "Doc", &PrintOptions::default()).is_err());
+    }
+
+    #[test]
+    fn print_task_queue_pumps_and_cancels_with_event_loop() {
+        let mut ev = crate::loop_ev::EventLoop::new(None);
+        let mut q = PrintTaskQueue::new();
+        assert!(q.is_empty());
+
+        let t1 = PrintTask::spawn_inner(
+            PrintTaskKind::ListJobs,
+            &["printf", "HP-Office-77 ikaye 4096 Fri 25 Dec 2026\n"],
+            None,
+            None,
+        )
+        .expect("spawn jobs task");
+        assert!(q.push(t1, &mut ev));
+        assert!(q.is_busy());
+
+        let mut results = Vec::new();
+        for _ in 0..50 {
+            let _ = ev.step(20);
+            results.extend(q.poll_ready(&mut ev));
+            if !results.is_empty() {
+                break;
+            }
+        }
+        assert!(q.is_empty());
+        assert_eq!(results.len(), 1);
+        match &results[0] {
+            PrintTaskResult::Jobs(Ok(jobs)) => {
+                assert_eq!(jobs.len(), 1);
+                assert_eq!(jobs[0].printer, "HP-Office");
+                assert_eq!(jobs[0].id, "77");
+                assert_eq!(jobs[0].size_bytes, 4096);
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+
+        let sleepy = PrintTask::spawn_inner(PrintTaskKind::Cancel, &["sleep", "30"], None, None)
+            .expect("spawn sleepy task");
+        assert!(q.push(sleepy, &mut ev));
+        assert_eq!(q.len(), 1);
+        q.cancel_all(&mut ev);
+        assert!(q.is_empty());
     }
 }

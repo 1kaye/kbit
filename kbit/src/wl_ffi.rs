@@ -264,9 +264,10 @@ unsafe extern "C" {
 
     fn xkb_context_new(flags: u32) -> *mut XkbContextRaw;
     fn xkb_context_unref(ctx: *mut XkbContextRaw);
-    fn xkb_keymap_new_from_string(
+    fn xkb_keymap_new_from_buffer(
         ctx: *mut XkbContextRaw,
-        string: *const c_char,
+        buffer: *const c_char,
+        length: usize,
         format: u32,
         flags: u32,
     ) -> *mut XkbKeymapRaw;
@@ -540,14 +541,16 @@ impl XkbContext {
         NonNull::new(unsafe { xkb_context_new(XKB_CONTEXT_NO_FLAGS) }).map(Self)
     }
 
-    pub fn keymap_from_c_ptr(&self, ptr: *const c_char) -> Option<XkbKeymap> {
-        if ptr.is_null() {
+    pub fn keymap_from_bytes(&self, bytes: &[u8]) -> Option<XkbKeymap> {
+        let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        if len == 0 {
             return None;
         }
         let km = unsafe {
-            xkb_keymap_new_from_string(
+            xkb_keymap_new_from_buffer(
                 self.0.as_ptr(),
-                ptr,
+                bytes.as_ptr().cast::<c_char>(),
+                len,
                 XKB_KEYMAP_FORMAT_TEXT_V1,
                 XKB_KEYMAP_COMPILE_NO_FLAGS,
             )

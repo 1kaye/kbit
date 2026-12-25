@@ -1,7 +1,11 @@
-use crate::loop_ev::{EventLoop, LoopControl, handle_csd_control};
+use crate::loop_ev::{
+    EventLoop, FdCallback, FdLoop, LoopControl, POLLIN, TimerCallback, handle_csd_control,
+};
+use crate::picker::{Picker, PickerOpts};
 use crate::wl::{WlCallbacks, WlConfig, WlWindow};
-use kbit_core::{KEY_ESCAPE, Theme, Ui, UiFrame};
-use std::cell::RefCell;
+use kbit_core::{KEY_ESCAPE, Theme, Ui, UiFrame, now_ms};
+use std::cell::{Cell, RefCell};
+use std::os::fd::RawFd;
 use std::process::ExitCode;
 use std::rc::Rc;
 
@@ -57,7 +61,11 @@ impl AppConfig {
     }
 }
 
-fn build_callbacks(ui: Rc<RefCell<Ui>>, ctrl: LoopControl, esc_quits: bool) -> WlCallbacks {
+pub fn default_callbacks(
+    ui: Rc<RefCell<Ui>>,
+    ctrl: LoopControl,
+    esc_quits: bool,
+) -> WlCallbacks {
     WlCallbacks {
         on_key: Some({
             let ui = ui.clone();
@@ -151,10 +159,179 @@ fn build_callbacks(ui: Rc<RefCell<Ui>>, ctrl: LoopControl, esc_quits: bool) -> W
     }
 }
 
-pub fn run_app<S, F>(cfg: AppConfig, state: S, mut draw: F) -> ExitCode
+struct PickerState {
+    picker: Picker,
+    watched_fd: Option<RawFd>,
+    ready: Rc<Cell<bool>>,
+    exported: bool,
+}
+
+impl PickerState {
+    fn new() -> Self {
+        Self {
+            picker: Picker::new(),
+            watched_fd: None,
+            ready: Rc::new(Cell::new(false)),
+            exported: false,
+        }
+    }
+
+    fn shutdown(&mut self, ev_loop: &mut EventLoop, wl: &Rc<RefCell<WlWindow>>) {
+        if let Some(fd) = self.watched_fd.take() {
+            ev_loop.unwatch_fd(fd);
+        }
+        self.picker.cancel();
+        if self.exported {
+            wl.borrow_mut().unexport_toplevel();
+            self.exported = false;
+        }
+    }
+}
+
+pub struct AppCtx<'a> {
+    ev_loop: &'a mut EventLoop,
+    wl: &'a Rc<RefCell<WlWindow>>,
+    ui: &'a Rc<RefCell<Ui>>,
+    ctrl: &'a LoopControl,
+    picker: &'a mut PickerState,
+}
+
+impl<'a> AppCtx<'a> {
+    pub fn quit(&self) {
+        self.ctrl.quit();
+    }
+
+    pub fn mark_dirty(&self) {
+        self.ctrl.mark_dirty();
+    }
+
+    pub fn toast(&self, msg: &str, dur_ms: i32) {
+        let mut u = self.ui.borrow_mut();
+        u.set_time(now_ms());
+        u.toast(msg, dur_ms as i64);
+        self.ctrl.mark_dirty();
+    }
+
+    pub fn add_timer(&mut self, delay_ms: i64, interval_ms: i64, cb: TimerCallback) -> i32 {
+        self.ev_loop.add_timer(delay_ms, interval_ms, cb)
+    }
+
+    pub fn cancel_timer(&mut self, id: i32) {
+        self.ev_loop.cancel_timer(id);
+    }
+
+    pub fn watch_fd(&mut self, fd: RawFd, events: i16, cb: FdCallback) -> bool {
+        self.ev_loop.watch_fd(fd, events, cb)
+    }
+
+    pub fn unwatch_fd(&mut self, fd: RawFd) {
+        self.ev_loop.unwatch_fd(fd);
+    }
+
+    pub fn open_picker(&mut self, opts: &PickerOpts<'_>) -> bool {
+        if let Some(old_fd) = self.picker.watched_fd.take() {
+            self.ev_loop.unwatch_fd(old_fd);
+        }
+        self.picker.picker.cancel();
+        let exported_parent = if opts.parent_win.is_none() {
+            let handle = self.wl.borrow_mut().export_toplevel();
+            self.picker.exported = handle.is_some();
+            handle
+        } else {
+            if self.picker.exported {
+                self.wl.borrow_mut().unexport_toplevel();
+                self.picker.exported = false;
+            }
+            None
+        };
+        let mut effective = opts.clone();
+        if effective.parent_win.is_none() {
+            effective.parent_win = exported_parent.as_deref();
+        }
+        if self.picker.picker.open(&effective) && self.picker.picker.pipe_fd >= 0 {
+            let fd = self.picker.picker.pipe_fd;
+            self.picker.watched_fd = Some(fd);
+            self.picker.ready.set(false);
+            let flag = self.picker.ready.clone();
+            let ctrl = self.ctrl.clone();
+            self.ev_loop.watch_fd(
+                fd,
+                POLLIN,
+                Box::new(move |_fd, _rev| {
+                    flag.set(true);
+                    ctrl.mark_dirty();
+                }),
+            );
+            true
+        } else {
+            if self.picker.exported {
+                self.wl.borrow_mut().unexport_toplevel();
+                self.picker.exported = false;
+            }
+            false
+        }
+    }
+
+    pub fn poll_picker(&mut self, out: &mut String) -> bool {
+        out.clear();
+        if self.picker.picker.pipe_fd < 0 || !self.picker.ready.replace(false) {
+            return false;
+        }
+        if self.picker.picker.poll(out) {
+            if let Some(fd) = self.picker.watched_fd.take() {
+                self.ev_loop.unwatch_fd(fd);
+            }
+            if self.picker.exported {
+                self.wl.borrow_mut().unexport_toplevel();
+                self.picker.exported = false;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn wl(&self) -> &Rc<RefCell<WlWindow>> {
+        self.wl
+    }
+
+    pub fn ctrl(&self) -> &LoopControl {
+        self.ctrl
+    }
+
+    pub fn ui(&self) -> &Rc<RefCell<Ui>> {
+        self.ui
+    }
+
+    pub fn event_loop(&mut self) -> &mut EventLoop {
+        self.ev_loop
+    }
+}
+
+impl FdLoop for AppCtx<'_> {
+    fn fd_watch(&mut self, fd: RawFd, events: i16, cb: FdCallback) -> bool {
+        self.watch_fd(fd, events, cb)
+    }
+
+    fn fd_unwatch(&mut self, fd: RawFd) {
+        self.unwatch_fd(fd);
+    }
+
+    fn fd_control(&self) -> LoopControl {
+        self.ctrl.clone()
+    }
+}
+
+pub fn run_app_with<S, D, Step>(
+    cfg: AppConfig,
+    state: S,
+    mut draw: D,
+    mut on_step: Step,
+) -> ExitCode
 where
     S: 'static,
-    F: FnMut(&mut UiFrame<'_, '_>, &mut S) + 'static,
+    D: FnMut(&mut UiFrame<'_, '_>, &mut S) + 'static,
+    Step: FnMut(&mut S, &mut AppCtx<'_>, bool),
 {
     let mut initial_ui = Ui::new();
     if let Some(theme) = cfg.theme {
@@ -165,7 +342,7 @@ where
     let state = Rc::new(RefCell::new(state));
 
     let wl_cfg = cfg.to_wl_config();
-    let cbs = build_callbacks(ui.clone(), ctrl.clone(), cfg.esc_quits);
+    let cbs = default_callbacks(ui.clone(), ctrl.clone(), cfg.esc_quits);
     let Some(wl) = WlWindow::create(&wl_cfg, cbs) else {
         eprintln!("{}: failed to connect to Wayland display", cfg.app_id);
         return ExitCode::FAILURE;
@@ -176,18 +353,56 @@ where
 
     let mut ev_loop = EventLoop::with_shared(Some(wl.clone()), ctrl.clone());
     ev_loop.set_ui_shared(
-        ui,
-        Box::new(move |frame| {
-            if use_csd {
-                handle_csd_control(frame, &mut wl.borrow_mut(), &ctrl, &title);
+        ui.clone(),
+        Box::new({
+            let wl = wl.clone();
+            let ctrl = ctrl.clone();
+            let state = state.clone();
+            move |frame| {
+                if use_csd {
+                    handle_csd_control(frame, &mut wl.borrow_mut(), &ctrl, &title);
+                }
+                let mut app = state.borrow_mut();
+                draw(frame, &mut app);
             }
-            let mut app = state.borrow_mut();
-            draw(frame, &mut app);
         }),
     );
 
-    ev_loop.run();
+    let mut picker = PickerState::new();
+    {
+        let mut ctx = AppCtx {
+            ev_loop: &mut ev_loop,
+            wl: &wl,
+            ui: &ui,
+            ctrl: &ctrl,
+            picker: &mut picker,
+        };
+        let mut app = state.borrow_mut();
+        on_step(&mut app, &mut ctx, true);
+    }
+
+    ev_loop.run_with(|ev| {
+        let mut ctx = AppCtx {
+            ev_loop: ev,
+            wl: &wl,
+            ui: &ui,
+            ctrl: &ctrl,
+            picker: &mut picker,
+        };
+        let mut app = state.borrow_mut();
+        on_step(&mut app, &mut ctx, false);
+    });
+
+    picker.shutdown(&mut ev_loop, &wl);
     ExitCode::SUCCESS
+}
+
+pub fn run_app<S, F>(cfg: AppConfig, state: S, draw: F) -> ExitCode
+where
+    S: 'static,
+    F: FnMut(&mut UiFrame<'_, '_>, &mut S) + 'static,
+{
+    run_app_with(cfg, state, draw, |_, _, _| {})
 }
 
 #[cfg(test)]
@@ -224,7 +439,7 @@ mod tests {
     fn callbacks_wire_input_and_respect_esc_quits() {
         let ui = Rc::new(RefCell::new(Ui::new()));
         let ctrl = LoopControl::new();
-        let mut cbs = build_callbacks(ui.clone(), ctrl.clone(), true);
+        let mut cbs = default_callbacks(ui.clone(), ctrl.clone(), true);
 
         cbs.on_pointer_move.as_mut().unwrap()(20, 30);
         assert_eq!(ui.borrow().mouse_x, 20);
@@ -264,7 +479,7 @@ mod tests {
 
         let ui2 = Rc::new(RefCell::new(Ui::new()));
         let ctrl2 = LoopControl::new();
-        let mut cbs2 = build_callbacks(ui2, ctrl2.clone(), false);
+        let mut cbs2 = default_callbacks(ui2, ctrl2.clone(), false);
         cbs2.on_key.as_mut().unwrap()(KEY_ESCAPE, 0, 0, "");
         assert!(ctrl2.running());
         cbs2.on_close.as_mut().unwrap()();

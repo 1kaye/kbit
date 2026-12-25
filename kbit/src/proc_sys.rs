@@ -1,6 +1,7 @@
 use crate::sys;
-use std::ffi::{CString, c_char};
+use std::ffi::{CString, OsStr, c_char};
 use std::os::fd::RawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
 
@@ -65,6 +66,11 @@ impl Subprocess {
     }
 
     pub fn spawn(&mut self, argv: &[&str], merge_stderr: bool, cwd: Option<&Path>) -> bool {
+        let os_argv: Vec<&OsStr> = argv.iter().map(|&s| OsStr::new(s)).collect();
+        self.spawn_os(&os_argv, merge_stderr, cwd)
+    }
+
+    pub fn spawn_os(&mut self, argv: &[&OsStr], merge_stderr: bool, cwd: Option<&Path>) -> bool {
         if argv.is_empty() || argv[0].is_empty() {
             return false;
         }
@@ -82,7 +88,7 @@ impl Subprocess {
 
         let mut c_args = Vec::with_capacity(argv.len());
         for &arg in argv {
-            let Ok(cs) = CString::new(arg) else {
+            let Ok(cs) = CString::new(arg.as_bytes()) else {
                 return false;
             };
             c_args.push(cs);

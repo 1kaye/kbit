@@ -4,5 +4,9 @@ version = "0.5.0"
 edition = "2024"
 build = "build.rs"
 
+[features]
+default = ["inspect"]
+inspect = []
+
 [dependencies]
 kbit-core = { path = "../kbit-core" }

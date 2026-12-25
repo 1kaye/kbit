@@ -220,6 +220,41 @@ def find_sig_end(text: str) -> int:
     return -1
 
 
+def find_const_end(text: str) -> int:
+    depth_paren = 0
+    depth_brack = 0
+    depth_brace = 0
+    in_str = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "(":
+            depth_paren += 1
+        elif ch == ")" and depth_paren > 0:
+            depth_paren -= 1
+        elif ch == "[":
+            depth_brack += 1
+        elif ch == "]" and depth_brack > 0:
+            depth_brack -= 1
+        elif ch == "{":
+            depth_brace += 1
+        elif ch == "}" and depth_brace > 0:
+            depth_brace -= 1
+        elif depth_paren == 0 and depth_brack == 0 and depth_brace == 0 and ch == ";":
+            return i
+        i += 1
+    return -1
+
+
 def extract_signatures(path: Path) -> list[tuple[str, str]]:
     text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
@@ -259,6 +294,62 @@ def extract_signatures(path: Path) -> list[tuple[str, str]]:
                 more = f", ...+{len(fields) - 14}" if len(fields) > 14 else ""
                 sig += " { " + ", ".join(shown) + more + " }"
             out.append(("", sig))
+        elif indent == 0 and re.match(r"pub\s+enum\s+[A-Za-z0-9_]+", stripped):
+            name = re.match(r"pub\s+enum\s+([A-Za-z0-9_]+)", stripped).group(1)
+            variants: list[str] = []
+            if "{" in stripped and "}" not in stripped:
+                j = i + 1
+                while j < n and not lines[j].startswith("}"):
+                    vl = lines[j].strip()
+                    if not vl or vl.startswith("#") or vl.startswith("//"):
+                        j += 1
+                        continue
+                    vm = re.match(r"([A-Za-z_][A-Za-z0-9_]*)", vl)
+                    if vm:
+                        vname = vm.group(1)
+                        rest = vl[vm.end():].lstrip()
+                        if rest.startswith("("):
+                            depth = 0
+                            end_idx = -1
+                            for k, ch in enumerate(rest):
+                                if ch == "(":
+                                    depth += 1
+                                elif ch == ")":
+                                    depth -= 1
+                                    if depth == 0:
+                                        end_idx = k
+                                        break
+                            if end_idx != -1:
+                                vname += rest[: end_idx + 1]
+                        variants.append(vname)
+                    if "{" in vl and "}" not in vl:
+                        depth = vl.count("{") - vl.count("}")
+                        while j + 1 < n and depth > 0:
+                            j += 1
+                            depth += lines[j].count("{") - lines[j].count("}")
+                    j += 1
+                i = j
+            sig = f"pub enum {name}"
+            if variants:
+                shown = variants[:16]
+                more = f", ...+{len(variants) - 16}" if len(variants) > 16 else ""
+                sig += " { " + ", ".join(shown) + more + " }"
+            out.append(("", sig))
+        elif re.match(r"pub\s+const\s+[A-Z0-9_]+\s*:", stripped):
+            buf = [stripped]
+            while find_const_end(" ".join(buf)) == -1 and i + 1 < n:
+                i += 1
+                buf.append(lines[i].strip())
+            joined = " ".join(buf)
+            end = find_const_end(joined)
+            head = joined[:end] if end != -1 else joined
+            sig = compact_sig(head)
+            if len(sig) > 120:
+                eq = sig.find("=")
+                if eq != -1:
+                    sig = sig[:eq].rstrip() + " = ..."
+            scope = cur_scope if indent > 0 else ""
+            out.append((scope, sig))
         elif indent == 0 and re.match(r"pub\s+type\s+[A-Za-z0-9_]+", stripped):
             buf = [stripped]
             while find_sig_end(" ".join(buf)) == -1 and i + 1 < n:

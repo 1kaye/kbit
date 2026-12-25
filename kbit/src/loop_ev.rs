@@ -1,17 +1,28 @@
 use crate::sys;
-use crate::wl::WlWindow;
+use crate::wl::{WlWindow, csd_resize_cursor, csd_resize_edge};
+#[cfg(feature = "inspect")]
 use kbit_core::test_harness;
+#[cfg(feature = "inspect")]
+use kbit_core::{BTN_RIGHT, CanvasMeta, LintIssue, UI_MAX_NODES, VERSION_STR};
 use kbit_core::{
-    BTN_LEFT, BTN_RIGHT, Canvas, CanvasMeta, Clipboard, CsdAction, LOOP_MAX_FDS, LOOP_MAX_TIMERS,
-    LintIssue, UI_MAX_NODES, Ui, UiFrame, VERSION_STR, now_ms,
+    BTN_LEFT, Canvas, Clipboard, CsdAction, LOOP_MAX_FDS, LOOP_MAX_TIMERS, ResizeEdge, Ui,
+    UiFrame, btn_bit, now_ms,
 };
 use std::cell::{Cell, RefCell};
+#[cfg(feature = "inspect")]
 use std::env;
+#[cfg(feature = "inspect")]
 use std::fmt::Write as _;
 use std::os::fd::RawFd;
+#[cfg(feature = "inspect")]
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const POLLIN: i16 = sys::POLLIN;
+pub const POLLOUT: i16 = sys::POLLOUT;
+pub const POLLHUP: i16 = sys::POLLHUP;
+pub const POLLERR: i16 = sys::POLLERR;
 
 pub type FdCallback = Box<dyn FnMut(RawFd, i16)>;
 pub type TimerCallback = Box<dyn FnMut(i32)>;
@@ -19,6 +30,12 @@ pub type SigchldCallback = Box<dyn FnMut()>;
 pub type DrawCallback = Box<dyn FnMut(&mut UiFrame<'_, '_>)>;
 pub type RenderCallback = Box<dyn FnMut()>;
 pub type BeforePollCallback = Box<dyn FnMut(&mut EventLoop)>;
+
+pub trait FdLoop {
+    fn fd_watch(&mut self, fd: RawFd, events: i16, cb: FdCallback) -> bool;
+    fn fd_unwatch(&mut self, fd: RawFd);
+    fn fd_control(&self) -> LoopControl;
+}
 
 static QUIT_FLAG: AtomicBool = AtomicBool::new(false);
 static SIGCHLD_FLAG: AtomicBool = AtomicBool::new(false);
@@ -121,19 +138,24 @@ pub struct EventLoop {
     next_timer_id: i32,
 
     ctrl: LoopControl,
+    #[cfg(feature = "inspect")]
     inspect_fd: RawFd,
+    #[cfg(feature = "inspect")]
     inspect_path: PathBuf,
+    #[cfg(feature = "inspect")]
     last_canvas_meta: CanvasMeta,
     last_frame_us: i64,
     frame_count: u64,
 }
 
+#[cfg(feature = "inspect")]
 impl Drop for EventLoop {
     fn drop(&mut self) {
         self.close_inspect();
     }
 }
 
+#[cfg(feature = "inspect")]
 fn parse_hex_u32(s: &str) -> Option<u32> {
     let hex = s
         .strip_prefix("0x")
@@ -142,6 +164,7 @@ fn parse_hex_u32(s: &str) -> Option<u32> {
     u32::from_str_radix(hex, 16).ok()
 }
 
+#[cfg(feature = "inspect")]
 fn json_escape_into(out: &mut String, s: &str) {
     let bytes = s.as_bytes();
     let mut start = 0usize;
@@ -172,6 +195,7 @@ fn json_escape_into(out: &mut String, s: &str) {
     }
 }
 
+#[cfg(feature = "inspect")]
 fn poll_wait_ms(fd: RawFd, ev: i16, deadline: i64) -> i32 {
     loop {
         let rem = deadline - now_ms();
@@ -186,6 +210,7 @@ fn poll_wait_ms(fd: RawFd, ev: i16, deadline: i64) -> i32 {
     }
 }
 
+#[cfg(feature = "inspect")]
 fn write_all_fd(fd: RawFd, data: &[u8]) {
     let mut off = 0usize;
     let deadline = now_ms().saturating_add(250);
@@ -210,6 +235,7 @@ fn write_all_fd(fd: RawFd, data: &[u8]) {
     }
 }
 
+#[cfg(feature = "inspect")]
 fn read_inspect_cmd(cfd: RawFd) -> Option<String> {
     let mut buf = Vec::with_capacity(128);
     let mut tmp = [0u8; 512];
@@ -249,6 +275,7 @@ impl EventLoop {
     }
 
     pub fn with_shared(wl: Option<Rc<RefCell<WlWindow>>>, ctrl: LoopControl) -> Self {
+        #[allow(unused_mut)]
         let mut ev = Self {
             wl,
             ui: None,
@@ -261,12 +288,16 @@ impl EventLoop {
             timers: core::array::from_fn(|_| None),
             next_timer_id: 1,
             ctrl,
+            #[cfg(feature = "inspect")]
             inspect_fd: -1,
+            #[cfg(feature = "inspect")]
             inspect_path: PathBuf::new(),
+            #[cfg(feature = "inspect")]
             last_canvas_meta: CanvasMeta::default(),
             last_frame_us: 0,
             frame_count: 0,
         };
+        #[cfg(feature = "inspect")]
         ev.inspect_open();
         ev
     }
@@ -275,6 +306,7 @@ impl EventLoop {
         self.ctrl.clone()
     }
 
+    #[cfg(feature = "inspect")]
     fn inspect_open(&mut self) {
         if env::var("KBIT_INSPECT").as_deref() != Ok("1") {
             return;
@@ -294,6 +326,7 @@ impl EventLoop {
         self.inspect_path = path;
     }
 
+    #[cfg(feature = "inspect")]
     fn close_inspect(&mut self) {
         if self.inspect_fd >= 0 {
             sys::close_raw_fd(self.inspect_fd);
@@ -442,6 +475,7 @@ impl EventLoop {
         self.frame_count
     }
 
+    #[cfg(feature = "inspect")]
     fn inspect_dummy_frame(&mut self) {
         let (Some(ui_rc), Some(draw_cb)) = (self.ui.as_ref(), self.draw_cb.as_mut()) else {
             return;
@@ -455,6 +489,7 @@ impl EventLoop {
         frame.end();
     }
 
+    #[cfg(feature = "inspect")]
     fn inspect_resolve_xy(&self, arg: &str) -> Option<(i32, i32)> {
         let mut parts = arg.split_whitespace();
         if let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next())
@@ -468,6 +503,7 @@ impl EventLoop {
         Some((node.rect.x + node.rect.w / 2, node.rect.y + node.rect.h / 2))
     }
 
+    #[cfg(feature = "inspect")]
     fn inspect_click(&mut self, x: i32, y: i32, btn: u32, count: i32) {
         let Some(ui_rc) = self.ui.clone() else {
             return;
@@ -490,6 +526,7 @@ impl EventLoop {
         self.ctrl.mark_dirty();
     }
 
+    #[cfg(feature = "inspect")]
     fn inspect_send_info(&self, cfd: RawFd) {
         let (pw, ph, s120, sc, lw, lh, uses_csd) = if let Some(ref wl_rc) = self.wl {
             let wl = wl_rc.borrow();
@@ -549,6 +586,7 @@ impl EventLoop {
         write_all_fd(cfd, out.as_bytes());
     }
 
+    #[cfg(feature = "inspect")]
     fn inspect_send_lint(&self, cfd: RawFd) {
         let Some(ref ui_rc) = self.ui else {
             return;
@@ -579,6 +617,7 @@ impl EventLoop {
         write_all_fd(cfd, out.as_bytes());
     }
 
+    #[cfg(feature = "inspect")]
     fn handle_inspect_client(&mut self, cfd: sys::OwnedFd) {
         let fd = cfd.raw();
         let Some(cmd) = read_inspect_cmd(fd) else {
@@ -813,7 +852,10 @@ impl EventLoop {
                 meta.stride_px,
                 meta.ui_scale,
             );
-            self.last_canvas_meta = canvas.meta();
+            #[cfg(feature = "inspect")]
+            {
+                self.last_canvas_meta = canvas.meta();
+            }
             let mut ui = ui_rc.borrow_mut();
             let mut frame = ui.begin(canvas, now_ms());
             draw_cb(&mut frame);
@@ -864,13 +906,16 @@ impl EventLoop {
 
     fn compute_timeout(&self, mut timeout: i32, now: i64) -> (i32, Option<i64>) {
         let mut ui_wake: Option<i64> = None;
+        let can_draw_ui = self.wl.as_ref().is_none_or(|w| w.borrow().can_draw());
         if let Some(ref wl_rc) = self.wl {
             let rep = wl_rc.borrow().repeat_timeout_ms();
             if rep >= 0 && (timeout < 0 || rep < timeout) {
                 timeout = rep;
             }
         }
-        if let Some(ref ui_rc) = self.ui {
+        if can_draw_ui
+            && let Some(ref ui_rc) = self.ui
+        {
             let ut = ui_rc.borrow().next_timer_ms();
             if ut >= 0 {
                 ui_wake = Some(now.saturating_add(ut));
@@ -897,8 +942,10 @@ impl EventLoop {
     fn fire_timers(&mut self) {
         let now = now_ms();
         if let Some(ref ui_rc) = self.ui {
-            let ui = ui_rc.borrow();
+            let mut ui = ui_rc.borrow_mut();
             if !ui.toast_msg.is_empty() && ui.toast_until_ms > 0 && now >= ui.toast_until_ms {
+                ui.toast_msg.clear();
+                ui.toast_until_ms = 0;
                 self.ctrl.mark_dirty();
             }
         }
@@ -957,17 +1004,26 @@ impl EventLoop {
         self.render_cb = Some(cb);
     }
 
-    pub fn step(&mut self, max_timeout_ms: i32) -> i32 {
+    fn step_inner(
+        &mut self,
+        max_timeout_ms: i32,
+        after_draw: Option<&mut dyn FnMut(&mut Self)>,
+    ) -> i32 {
         if !self.running() {
             return 0;
         }
         self.dispatch_sigchld();
+        let mut drew = false;
         if self.loop_needs_draw() {
             if self.ui.is_some() && self.draw_cb.is_some() {
                 self.render_ui_frame();
             } else {
                 self.render_custom_frame();
             }
+            drew = true;
+        }
+        if drew && let Some(cb) = after_draw {
+            cb(self);
         }
         if let Some(mut cb) = self.before_poll_cb.take() {
             cb(self);
@@ -986,13 +1042,14 @@ impl EventLoop {
                     self.ctrl.quit();
                     return -1;
                 }
-                return 1;
+                return 2;
             }
         }
 
         let mut pfds = [sys::PollFd::default(); LOOP_MAX_FDS + 2];
         let mut nfds = 0usize;
         let mut wl_idx: Option<usize> = None;
+        #[cfg(feature = "inspect")]
         let mut insp_idx: Option<usize> = None;
 
         if let Some(ref wl_rc) = self.wl {
@@ -1005,6 +1062,7 @@ impl EventLoop {
             };
             nfds += 1;
         }
+        #[cfg(feature = "inspect")]
         if self.inspect_fd >= 0 {
             insp_idx = Some(nfds);
             pfds[nfds] = sys::PollFd {
@@ -1066,6 +1124,7 @@ impl EventLoop {
             }
             wl_rc.borrow_mut().repeat_tick();
         }
+        #[cfg(feature = "inspect")]
         if pr > 0
             && let Some(idx) = insp_idx
             && (pfds[idx].revents & sys::POLLIN) != 0
@@ -1094,7 +1153,11 @@ impl EventLoop {
         if self.running() { 1 } else { 0 }
     }
 
-    pub fn run(&mut self) -> i32 {
+    pub fn step(&mut self, max_timeout_ms: i32) -> i32 {
+        self.step_inner(max_timeout_ms, None).min(1)
+    }
+
+    pub fn run_with<F: FnMut(&mut Self)>(&mut self, mut on_step: F) -> i32 {
         QUIT_FLAG.store(false, Ordering::Relaxed);
         SIGCHLD_FLAG.store(false, Ordering::Relaxed);
 
@@ -1112,12 +1175,15 @@ impl EventLoop {
 
         let mut rc = 0;
         while self.running() {
-            let s = self.step(-1);
+            let s = self.step_inner(-1, Some(&mut on_step));
             if s <= 0 {
                 if s < 0 {
                     rc = -1;
                 }
                 break;
+            }
+            if s == 1 {
+                on_step(self);
             }
         }
 
@@ -1128,6 +1194,52 @@ impl EventLoop {
         }
         rc
     }
+
+    pub fn run(&mut self) -> i32 {
+        self.run_with(|_| {})
+    }
+}
+
+impl FdLoop for EventLoop {
+    fn fd_watch(&mut self, fd: RawFd, events: i16, cb: FdCallback) -> bool {
+        self.watch_fd(fd, events, cb)
+    }
+
+    fn fd_unwatch(&mut self, fd: RawFd) {
+        self.unwatch_fd(fd);
+    }
+
+    fn fd_control(&self) -> LoopControl {
+        self.control()
+    }
+}
+
+pub fn handle_csd_resize(frame: &mut UiFrame<'_, '_>, wl: &mut WlWindow) -> ResizeEdge {
+    if !wl.uses_csd() || wl.is_fullscreen() || wl.is_maximized() {
+        return ResizeEdge::None;
+    }
+    if !frame.ui.mouse_in
+        || !frame.ui.active_id.is_empty()
+        || !frame.ui.scroll_drag_id.is_empty()
+        || !frame.ui.resize_id.is_empty()
+        || frame.ui.dnd_active
+        || frame.ui.prev_modal_active
+        || frame.ui.prev_overlay_active
+    {
+        return ResizeEdge::None;
+    }
+    let meta = frame.canvas_meta();
+    let border = frame.sc_px(5);
+    let edge = csd_resize_edge(frame.ui.mouse_x, frame.ui.mouse_y, meta.w, meta.h, border);
+    if edge != ResizeEdge::None {
+        frame.ui.cursor = csd_resize_cursor(edge);
+        if frame.ui.mouse_pressed {
+            wl.start_resize(edge);
+            frame.ui.mouse_pressed = false;
+            frame.ui.mouse_pressed_mask &= !btn_bit(BTN_LEFT);
+        }
+    }
+    edge
 }
 
 pub fn handle_csd_control(
@@ -1136,15 +1248,19 @@ pub fn handle_csd_control(
     ctrl: &LoopControl,
     title: &str,
 ) {
-    if !wl.uses_csd() {
+    if !wl.uses_csd() || wl.is_fullscreen() {
         return;
     }
+    let edge = handle_csd_resize(frame, wl);
     match frame.csd_titlebar(title, wl.is_maximized()) {
         CsdAction::Close => ctrl.quit(),
         CsdAction::Maximize => wl.toggle_maximize(),
         CsdAction::Minimize => wl.minimize(),
         CsdAction::Move => wl.start_move(),
         CsdAction::None => {}
+    }
+    if edge != ResizeEdge::None {
+        frame.ui.cursor = csd_resize_cursor(edge);
     }
 }
 
@@ -1221,6 +1337,24 @@ mod tests {
     }
 
     #[test]
+    fn expired_toast_clears_without_rendered_frame() {
+        let mut ev = EventLoop::new(None);
+        let ui = Rc::new(RefCell::new(Ui::new()));
+        {
+            let mut u = ui.borrow_mut();
+            u.set_time(now_ms());
+            u.toast("expired", 5);
+        }
+        ev.set_ui_shared(ui.clone(), Box::new(|_| {}));
+        sys::sleep_ms(12);
+        assert_eq!(ev.step(0), 1);
+        assert!(ui.borrow().toast_msg.is_empty());
+        assert_eq!(ui.borrow().toast_until_ms, 0);
+        assert_eq!(ui.borrow().next_timer_ms(), -1);
+    }
+
+    #[cfg(feature = "inspect")]
+    #[test]
     fn inspect_socket_info_and_quit() {
         let mut ev = EventLoop::new(None);
         let spath = PathBuf::from(format!("/tmp/kbit-rs-inspect-test-{}.sock", sys::pid()));
@@ -1245,6 +1379,7 @@ mod tests {
         assert!(!ev.running());
     }
 
+    #[cfg(feature = "inspect")]
     #[test]
     fn json_escape_preserves_utf8_and_escapes_control_chars() {
         let mut out = String::new();
@@ -1252,6 +1387,7 @@ mod tests {
         assert_eq!(out, "café 日本語 🚀 \\\"a\\\\b\\\"\\n\\t\\u0001");
     }
 
+    #[cfg(feature = "inspect")]
     #[test]
     fn inspect_key_accepts_0x_prefix_and_mods() {
         let mut ev = EventLoop::new(None);
@@ -1274,6 +1410,7 @@ mod tests {
         assert_eq!(ui.borrow().key_mods, 0x4);
     }
 
+    #[cfg(feature = "inspect")]
     #[test]
     fn inspect_lint_without_ui_returns_zero_issues() {
         let mut ev = EventLoop::new(None);

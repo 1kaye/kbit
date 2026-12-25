@@ -247,21 +247,32 @@ fn compute_dirty_bbox(
     for y in y0..=y1 {
         let a = &cur_px[y * w..(y + 1) * w];
         let b = &prev_px[y * w..(y + 1) * w];
-        let mut lx = 0usize;
-        while lx < x0 && a[lx] == b[lx] {
-            lx += 1;
+        if x0 > 0 && a[..x0] != b[..x0] {
+            let mut lx = 0usize;
+            while lx + 8 <= x0 && a[lx..lx + 8] == b[lx..lx + 8] {
+                lx += 8;
+            }
+            while lx < x0 && a[lx] == b[lx] {
+                lx += 1;
+            }
+            if lx < x0 {
+                x0 = lx;
+                any = true;
+            }
         }
-        if lx < x0 {
-            x0 = lx;
-            any = true;
-        }
-        let mut rx = w - 1;
-        while rx > x1 && a[rx] == b[rx] {
-            rx -= 1;
-        }
-        if a[rx] != b[rx] && (!any || rx >= x1) {
-            x1 = rx;
-            any = true;
+        let rstart = if any { (x1 + 1).max(x0) } else { 0 };
+        if rstart < w && a[rstart..w] != b[rstart..w] {
+            let mut rx = w;
+            while rx >= rstart + 8 && a[rx - 8..rx] == b[rx - 8..rx] {
+                rx -= 8;
+            }
+            while rx > rstart && a[rx - 1] == b[rx - 1] {
+                rx -= 1;
+            }
+            if rx > rstart {
+                x1 = rx - 1;
+                any = true;
+            }
         }
         if x0 == 0 && x1 == w - 1 {
             break;
@@ -271,6 +282,97 @@ fn compute_dirty_bbox(
         return None;
     }
     Some((x0 as i32, y0 as i32, (x1 - x0 + 1) as i32, (y1 - y0 + 1) as i32))
+}
+
+pub fn csd_resize_edge(x: i32, y: i32, w: i32, h: i32, border: i32) -> ResizeEdge {
+    if w <= 0 || h <= 0 || border <= 0 || x < 0 || y < 0 || x >= w || y >= h {
+        return ResizeEdge::None;
+    }
+    let bx = border.min(w / 4);
+    let by = border.min(h / 4);
+    if bx <= 0 || by <= 0 {
+        return ResizeEdge::None;
+    }
+    let on_l = x < bx;
+    let on_r = x >= w - bx;
+    let on_t = y < by;
+    let on_b = y >= h - by;
+    if !(on_l || on_r || on_t || on_b) {
+        return ResizeEdge::None;
+    }
+    let cx = (bx * 2).min(w / 3);
+    let cy = (by * 2).min(h / 3);
+    let l = on_l || ((on_t || on_b) && x < cx);
+    let r = on_r || ((on_t || on_b) && x >= w - cx);
+    let t = on_t || ((on_l || on_r) && y < cy);
+    let b = on_b || ((on_l || on_r) && y >= h - cy);
+    match (l, r, t, b) {
+        (true, _, true, _) => ResizeEdge::TopLeft,
+        (_, true, true, _) => ResizeEdge::TopRight,
+        (true, _, _, true) => ResizeEdge::BottomLeft,
+        (_, true, _, true) => ResizeEdge::BottomRight,
+        (true, _, _, _) => ResizeEdge::Left,
+        (_, true, _, _) => ResizeEdge::Right,
+        (_, _, true, _) => ResizeEdge::Top,
+        (_, _, _, true) => ResizeEdge::Bottom,
+        _ => ResizeEdge::None,
+    }
+}
+
+pub fn csd_resize_cursor(edge: ResizeEdge) -> Cursor {
+    match edge {
+        ResizeEdge::Left | ResizeEdge::Right => Cursor::EwResize,
+        ResizeEdge::Top | ResizeEdge::Bottom => Cursor::NsResize,
+        ResizeEdge::TopLeft | ResizeEdge::BottomRight => Cursor::NwseResize,
+        ResizeEdge::TopRight | ResizeEdge::BottomLeft => Cursor::NeswResize,
+        ResizeEdge::None => Cursor::Default,
+    }
+}
+
+fn fallback_cursor_scale(sc: i32, cw: u32, ch: u32) -> i32 {
+    if sc > 1 && cw > 0 && ch > 0 && cw.is_multiple_of(sc as u32) && ch.is_multiple_of(sc as u32) {
+        sc
+    } else {
+        1
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_configure_size(
+    pending_w: i32,
+    pending_h: i32,
+    cur_w: i32,
+    cur_h: i32,
+    init_w: i32,
+    init_h: i32,
+    saved_w: &mut i32,
+    saved_h: &mut i32,
+    was_max_or_fs: bool,
+    now_max_or_fs: bool,
+    configured: bool,
+) -> (i32, i32) {
+    if !was_max_or_fs && now_max_or_fs && configured {
+        *saved_w = cur_w;
+        *saved_h = cur_h;
+    }
+    let leaving = was_max_or_fs && !now_max_or_fs;
+    let fallback_w = if leaving && *saved_w > 0 { *saved_w } else { cur_w };
+    let fallback_h = if leaving && *saved_h > 0 { *saved_h } else { cur_h };
+    let nw = clamp_dim(if pending_w > 0 { pending_w } else { fallback_w }, init_w);
+    let nh = clamp_dim(if pending_h > 0 { pending_h } else { fallback_h }, init_h);
+    if !now_max_or_fs {
+        *saved_w = nw;
+        *saved_h = nh;
+    }
+    (nw, nh)
+}
+
+fn ptr_phys_coord(logical: f64, phys_dim: i32, logical_dim: i32) -> i32 {
+    if logical_dim > 0 {
+        (logical * (phys_dim as f64 / logical_dim as f64)).round() as i32
+    } else {
+        logical.round() as i32
+    }
 }
 
 struct ShmSlot {
@@ -496,6 +598,8 @@ struct WlInner {
     export_handle: String,
     layers: [SubLayer; WL_SUB_LAYERS],
     parent_slots: [Box<ShmSlot>; WL_SHM_SLOTS],
+    #[allow(clippy::vec_box)]
+    retired_slots: Vec<Box<ShmSlot>>,
     parent_cache: SurfCache,
     clip: SelState,
     prim: SelState,
@@ -553,6 +657,8 @@ struct WlInner {
     max_h: i32,
     logical_w: i32,
     logical_h: i32,
+    saved_floating_w: i32,
+    saved_floating_h: i32,
     pending_w: i32,
     pending_h: i32,
     phys_w: i32,
@@ -974,7 +1080,32 @@ fn shm_wrap_fd(
     buf
 }
 
+const WL_MAX_RETIRED_SLOTS: usize = 16;
+
+#[allow(clippy::vec_box)]
+fn sweep_retired_slots(retired: &mut Vec<Box<ShmSlot>>) {
+    retired.retain(|s| s.buf.is_some());
+}
+
+#[allow(clippy::vec_box)]
+fn retire_busy_slot(slot: &mut Box<ShmSlot>, retired: &mut Vec<Box<ShmSlot>>) -> bool {
+    sweep_retired_slots(retired);
+    if !slot.busy {
+        return true;
+    }
+    if retired.len() >= WL_MAX_RETIRED_SLOTS {
+        return false;
+    }
+    slot.destroy_on_release = true;
+    let old = std::mem::replace(slot, ShmSlot::new());
+    retired.push(old);
+    true
+}
+
 fn shm_alloc_slot(shm: WlProxy, s: &mut Box<ShmSlot>, w: i32, h: i32, fmt: u32) -> bool {
+    if s.busy {
+        return false;
+    }
     s.destroy();
     if !(WL_MIN_DIM..=WL_MAX_DIM).contains(&w) || !(WL_MIN_DIM..=WL_MAX_DIM).contains(&h) {
         return false;
@@ -1012,9 +1143,11 @@ fn shm_alloc_slot(shm: WlProxy, s: &mut Box<ShmSlot>, w: i32, h: i32, fmt: u32) 
     true
 }
 
+#[allow(clippy::too_many_arguments, clippy::vec_box)]
 fn shm_pick(
     shm: WlProxy,
     sl: &mut [Box<ShmSlot>; WL_SHM_SLOTS],
+    retired: Option<&mut Vec<Box<ShmSlot>>>,
     w: i32,
     h: i32,
     fmt: u32,
@@ -1023,6 +1156,10 @@ fn shm_pick(
 ) -> Option<usize> {
     if !(WL_MIN_DIM..=WL_MAX_DIM).contains(&w) || !(WL_MIN_DIM..=WL_MAX_DIM).contains(&h) {
         return None;
+    }
+    let mut retired = retired;
+    if let Some(ref mut r) = retired {
+        sweep_retired_slots(r);
     }
     let mut chosen: Option<usize> = None;
     if let Some(p) = prefer
@@ -1061,6 +1198,12 @@ fn shm_pick(
     }
     let idx = chosen?;
     let s = &mut sl[idx];
+    if s.busy {
+        let r = retired?;
+        if !retire_busy_slot(s, r) {
+            return None;
+        }
+    }
     if (s.buf.is_none() || s.w != w || s.h != h || s.fmt != fmt)
         && !shm_alloc_slot(shm, s, w, h, fmt)
     {
@@ -1213,15 +1356,8 @@ impl WlInner {
     }
 
     fn update_ptr_phys(&mut self) {
-        if self.logical_w > 0 && self.logical_h > 0 {
-            self.ptr_px =
-                (self.ptr_lx * (self.phys_w as f64 / self.logical_w as f64) + 0.5) as i32;
-            self.ptr_py =
-                (self.ptr_ly * (self.phys_h as f64 / self.logical_h as f64) + 0.5) as i32;
-        } else {
-            self.ptr_px = self.ptr_lx as i32;
-            self.ptr_py = self.ptr_ly as i32;
-        }
+        self.ptr_px = ptr_phys_coord(self.ptr_lx, self.phys_w, self.logical_w);
+        self.ptr_py = ptr_phys_coord(self.ptr_ly, self.phys_h, self.logical_h);
     }
 
     fn sync_min_size(&mut self) -> bool {
@@ -1381,14 +1517,15 @@ impl WlInner {
         let Some((cbuf, cw, ch, hx, hy)) = found else {
             return;
         };
-        csurf.marshal_void(8, &mut [WlArg::i(sc)]);
+        let buf_sc = fallback_cursor_scale(sc, cw, ch);
+        csurf.marshal_void(8, &mut [WlArg::i(buf_sc)]);
         pointer.marshal_void(
             0,
             &mut [
                 WlArg::u(self.ptr_enter_serial),
                 WlArg::o(csurf.as_ptr()),
-                WlArg::i((hx / sc as u32) as i32),
-                WlArg::i((hy / sc as u32) as i32),
+                WlArg::i((hx / buf_sc as u32) as i32),
+                WlArg::i((hy / buf_sc as u32) as i32),
             ],
         );
         csurf.marshal_void(1, &mut [WlArg::o(cbuf.as_ptr()), WlArg::i(0), WlArg::i(0)]);
@@ -1819,7 +1956,7 @@ impl WlInner {
         lw: i32,
         lh: i32,
         sc: &mut SurfCache,
-        prev_info: Option<(&[u32], i32, i32, u32)>,
+        dirty: Option<(i32, i32, i32, i32)>,
     ) {
         let Some(buf) = s.buf else {
             return;
@@ -1844,9 +1981,7 @@ impl WlInner {
                 sc.buf_scale = bsc;
             }
         }
-        if let Some(ref map) = s.map
-            && let Some((dx, dy, dw, dh)) =
-                compute_dirty_bbox(map.as_slice(), s.w, s.h, s.fmt, prev_info)
+        if let Some((dx, dy, dw, dh)) = dirty
             && dw > 0
             && dh > 0
         {
@@ -1893,6 +2028,7 @@ impl WlInner {
         let idx = shm_pick(
             shm,
             &mut self.parent_slots,
+            Some(&mut self.retired_slots),
             self.phys_w,
             self.phys_h,
             wl_ffi::WL_SHM_FORMAT_XRGB8888,
@@ -1934,7 +2070,6 @@ impl WlInner {
         } else {
             None
         };
-        self.configure_pending = false;
 
         let compositor = self.compositor;
         let int_scale = self.int_scale;
@@ -1955,6 +2090,14 @@ impl WlInner {
                 None
             }
         });
+        let dirty = cur
+            .map
+            .as_ref()
+            .and_then(|m| compute_dirty_bbox(m.as_slice(), cur.w, cur.h, cur.fmt, prev_info));
+        if use_prev && prev_info.is_some() && dirty.is_none() {
+            return if self.needs_flush { self.flush() } else { true };
+        }
+        self.configure_pending = false;
 
         Self::attach_shm_surface(
             compositor,
@@ -1965,7 +2108,7 @@ impl WlInner {
             lw,
             lh,
             &mut self.parent_cache,
-            prev_info,
+            dirty,
         );
         self.parent_last_slot = Some(slot_idx);
         self.arm_frame(sf);
@@ -1991,6 +2134,10 @@ impl WlInner {
             b.marshal_destroy(0);
         }
         shm_free_pair(&mut self.parent_slots, true);
+        for s in &mut self.retired_slots {
+            s.destroy();
+        }
+        self.retired_slots.clear();
         for l in self.layers.iter_mut().rev() {
             shm_free_pair(&mut l.slots, true);
             if let Some(vp) = l.vp.take() {
@@ -2139,6 +2286,7 @@ impl PopupInner {
         }
         self.pending_present = false;
         self.attached = true;
+        let dirty = Some((0, 0, s.w, s.h));
         WlInner::attach_shm_surface(
             wl.compositor,
             wl.int_scale,
@@ -2148,7 +2296,7 @@ impl PopupInner {
             self.logical_w,
             self.logical_h,
             &mut self.scache,
-            None,
+            dirty,
         );
         xs.marshal_void(
             3,
@@ -2231,21 +2379,20 @@ unsafe extern "C" fn cb_xdg_surf_configure(data: *mut c_void, sf: *mut WlProxyRa
     if let Some(p) = WlProxy::from_raw(sf) {
         p.marshal_void(4, &mut [WlArg::u(serial)]);
     }
-    let nw = clamp_dim(
-        if wl.pending_w > 0 {
-            wl.pending_w
-        } else {
-            wl.logical_w
-        },
+    let was_max_or_fs = wl.fullscreen || wl.maximized;
+    let now_max_or_fs = wl.pending_fs || wl.pending_max;
+    let (nw, nh) = resolve_configure_size(
+        wl.pending_w,
+        wl.pending_h,
+        wl.logical_w,
+        wl.logical_h,
         wl.init_w,
-    );
-    let nh = clamp_dim(
-        if wl.pending_h > 0 {
-            wl.pending_h
-        } else {
-            wl.logical_h
-        },
         wl.init_h,
+        &mut wl.saved_floating_w,
+        &mut wl.saved_floating_h,
+        was_max_or_fs,
+        now_max_or_fs,
+        wl.configured,
     );
     let first = !wl.configured;
     let chg = nw != wl.logical_w || nh != wl.logical_h;
@@ -2256,6 +2403,7 @@ unsafe extern "C" fn cb_xdg_surf_configure(data: *mut c_void, sf: *mut WlProxyRa
     wl.tiled = wl.pending_tiled;
     wl.sync_min_size();
     wl.recompute_dims();
+    sweep_retired_slots(&mut wl.retired_slots);
     if !wl.sub_mode {
         shm_reclaim_mismatched(&mut wl.parent_slots, wl.phys_w, wl.phys_h);
     }
@@ -2380,7 +2528,7 @@ unsafe extern "C" fn cb_kbd_keymap(
     let Some(ref ctx) = wl.xkb_ctx else {
         return;
     };
-    let Some(km) = ctx.keymap_from_c_ptr(map.as_c_char_ptr()) else {
+    let Some(km) = ctx.keymap_from_bytes(map.as_bytes()) else {
         return;
     };
     drop(map);
@@ -2758,11 +2906,14 @@ unsafe extern "C" fn cb_dd_enter(
     _dev: *mut WlProxyRaw,
     serial: u32,
     _sf: *mut WlProxyRaw,
-    _x: WlFixed,
-    _y: WlFixed,
+    x: WlFixed,
+    y: WlFixed,
     id: *mut WlProxyRaw,
 ) {
     let wl = unsafe { &mut *data.cast::<WlInner>() };
+    wl.ptr_lx = wl_fixed_to_double(x);
+    wl.ptr_ly = wl_fixed_to_double(y);
+    wl.update_ptr_phys();
     let next = WlProxy::from_raw(id);
     if let Some(old) = wl.dnd_offer
         && Some(old) != next
@@ -2792,16 +2943,23 @@ unsafe extern "C" fn cb_dd_enter(
             off.marshal_void(4, &mut [WlArg::u(act), WlArg::u(act)]);
         }
     }
+    let (px, py) = (wl.ptr_px, wl.ptr_py);
+    if let Some(ref mut cb) = wl.cbs.on_pointer_move {
+        cb(px, py);
+    }
 }
 
 unsafe extern "C" fn cb_dd_motion(
     data: *mut c_void,
     _dev: *mut WlProxyRaw,
     _t: u32,
-    _x: WlFixed,
-    _y: WlFixed,
+    x: WlFixed,
+    y: WlFixed,
 ) {
     let wl = unsafe { &mut *data.cast::<WlInner>() };
+    wl.ptr_lx = wl_fixed_to_double(x);
+    wl.ptr_ly = wl_fixed_to_double(y);
+    wl.update_ptr_phys();
     if let Some(off) = wl.dnd_offer {
         let mime = if wl.enable_dnd {
             wl.clip
@@ -2814,6 +2972,10 @@ unsafe extern "C" fn cb_dd_motion(
         };
         let mptr = mime.map_or(ptr::null(), CStr::as_ptr);
         off.marshal_void(0, &mut [WlArg::u(wl.dnd_serial), WlArg::s(mptr)]);
+    }
+    let (px, py) = (wl.ptr_px, wl.ptr_py);
+    if let Some(ref mut cb) = wl.cbs.on_pointer_move {
+        cb(px, py);
     }
 }
 
@@ -3271,6 +3433,7 @@ impl WlWindow {
             export_handle: String::new(),
             layers: [SubLayer::new(), SubLayer::new(), SubLayer::new()],
             parent_slots: [ShmSlot::new(), ShmSlot::new()],
+            retired_slots: Vec::new(),
             parent_cache: SurfCache::reset(),
             clip: SelState::default(),
             prim: SelState::default(),
@@ -3327,6 +3490,8 @@ impl WlWindow {
             max_h: 0,
             logical_w: init_w,
             logical_h: init_h,
+            saved_floating_w: init_w,
+            saved_floating_h: init_h,
             pending_w: init_w,
             pending_h: init_h,
             phys_w: init_w,
@@ -3545,6 +3710,8 @@ impl WlWindow {
 
             if cfg.fullscreen {
                 tl.marshal_void(11, &mut [WlArg::o(ptr::null_mut())]);
+            } else {
+                wl.sync_min_size();
             }
             wl.recompute_dims();
             sf.marshal_void(6, &mut []);
@@ -4060,6 +4227,7 @@ impl WlWindow {
         let idx = shm_pick(
             shm,
             &mut p.slots,
+            None,
             p.phys_w,
             p.phys_h,
             wl_ffi::WL_SHM_FORMAT_XRGB8888,
@@ -4146,6 +4314,7 @@ impl WlWindow {
             if let Some(idx) = shm_pick(
                 shm,
                 &mut p.slots,
+                None,
                 p.phys_w,
                 p.phys_h,
                 wl_ffi::WL_SHM_FORMAT_XRGB8888,
@@ -4251,6 +4420,7 @@ impl WlWindow {
         let Some(idx) = shm_pick(
             shm,
             &mut wl.parent_slots,
+            None,
             bw,
             bh,
             wl_ffi::WL_SHM_FORMAT_XRGB8888,
@@ -4286,6 +4456,7 @@ impl WlWindow {
         let parent_vp = wl.parent_vp;
         let lw = wl.logical_w;
         let lh = wl.logical_h;
+        let dirty = Some((0, 0, wl.parent_slots[idx].w, wl.parent_slots[idx].h));
         WlInner::attach_shm_surface(
             compositor,
             int_scale,
@@ -4295,7 +4466,7 @@ impl WlWindow {
             lw,
             lh,
             &mut wl.parent_cache,
-            None,
+            dirty,
         );
         wl.bg_valid = true;
         wl.last_bg_checks = checks;
@@ -4327,6 +4498,7 @@ impl WlWindow {
         let sidx = shm_pick(
             shm,
             &mut l.slots,
+            None,
             pw,
             ph,
             wl_ffi::WL_SHM_FORMAT_ARGB8888,
@@ -4468,6 +4640,7 @@ impl WlWindow {
                 let Some(sidx) = shm_pick(
                     shm,
                     &mut wl.layers[0].slots,
+                    None,
                     c.buf_w,
                     c.buf_h,
                     fmt,
@@ -4632,5 +4805,146 @@ mod tests {
         assert_eq!(map.byte_len(), 64);
         map.as_mut_slice().fill(0x1234_5678);
         assert_eq!(map.as_slice()[15], 0x1234_5678);
+    }
+
+    #[test]
+    fn dirty_bbox_matches_naive_reference() {
+        fn naive(cur: &[u32], prev: &[u32], w: usize, h: usize) -> Option<(i32, i32, i32, i32)> {
+            let mut x0 = w;
+            let mut y0 = h;
+            let mut x1 = 0usize;
+            let mut y1 = 0usize;
+            let mut any = false;
+            for y in 0..h {
+                for x in 0..w {
+                    if cur[y * w + x] != prev[y * w + x] {
+                        x0 = x0.min(x);
+                        y0 = y0.min(y);
+                        x1 = x1.max(x);
+                        y1 = y1.max(y);
+                        any = true;
+                    }
+                }
+            }
+            if !any {
+                None
+            } else {
+                Some((x0 as i32, y0 as i32, (x1 - x0 + 1) as i32, (y1 - y0 + 1) as i32))
+            }
+        }
+
+        let mut rng: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            rng
+        };
+        for w in [1usize, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64] {
+            for h in [1usize, 2, 5, 12] {
+                let base = vec![0xFF10_2030u32; w * h];
+                assert_eq!(
+                    compute_dirty_bbox(&base, w as i32, h as i32, 1, Some((&base, w as i32, h as i32, 1))),
+                    None
+                );
+                for _ in 0..24 {
+                    let mut cur = base.clone();
+                    let diffs = (next() % 6) as usize;
+                    for _ in 0..diffs {
+                        let x = (next() as usize) % w;
+                        let y = (next() as usize) % h;
+                        cur[y * w + x] ^= 0x00FF_00FF;
+                    }
+                    let got = compute_dirty_bbox(&cur, w as i32, h as i32, 1, Some((&base, w as i32, h as i32, 1)));
+                    let exp = naive(&cur, &base, w, h);
+                    assert_eq!(got, exp, "mismatch for {w}x{h}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn busy_slot_retirement_preserves_stable_address_and_sweeps() {
+        let mut slot = ShmSlot::new();
+        slot.busy = true;
+        slot.w = 100;
+        slot.h = 80;
+        let fd = sys::memfd_create_sized(c"kbit-retire-test", 16 * 4).expect("memfd");
+        slot.map = ShmMap::map_rw(fd.raw(), 16);
+        let stable_ptr = &*slot as *const ShmSlot;
+
+        let mut retired = Vec::new();
+        assert!(retire_busy_slot(&mut slot, &mut retired));
+        assert!(!slot.busy);
+        assert!(slot.map.is_none());
+        assert_eq!(retired.len(), 1);
+        assert_eq!(&*retired[0] as *const ShmSlot, stable_ptr);
+        assert!(retired[0].busy);
+        assert!(retired[0].destroy_on_release);
+        assert!(retired[0].map.is_some());
+
+        retired[0].busy = false;
+        retired[0].destroy();
+        sweep_retired_slots(&mut retired);
+        assert!(retired.is_empty());
+    }
+
+    #[test]
+    fn fallback_cursor_scale_requires_exact_divisibility() {
+        assert_eq!(fallback_cursor_scale(1, 24, 24), 1);
+        assert_eq!(fallback_cursor_scale(2, 48, 48), 2);
+        assert_eq!(fallback_cursor_scale(3, 64, 64), 1);
+        assert_eq!(fallback_cursor_scale(2, 25, 24), 1);
+        assert_eq!(fallback_cursor_scale(3, 72, 72), 3);
+    }
+
+    #[test]
+    fn ptr_phys_coord_rounds_negatives_symmetrically() {
+        assert_eq!(ptr_phys_coord(-0.6, 200, 100), -1);
+        assert_eq!(ptr_phys_coord(-1.4, 200, 100), -3);
+        assert_eq!(ptr_phys_coord(0.6, 200, 100), 1);
+        assert_eq!(ptr_phys_coord(-10.5, 100, 100), -11);
+    }
+
+    #[test]
+    fn resolve_configure_size_restores_floating_dims_on_zero_configure() {
+        let mut sw = 800;
+        let mut sh = 600;
+        let (w, h) = resolve_configure_size(1024, 720, 800, 600, 800, 600, &mut sw, &mut sh, false, false, true);
+        assert_eq!((w, h), (1024, 720));
+        assert_eq!((sw, sh), (1024, 720));
+
+        let (w, h) = resolve_configure_size(1920, 1080, 1024, 720, 800, 600, &mut sw, &mut sh, false, true, true);
+        assert_eq!((w, h), (1920, 1080));
+        assert_eq!((sw, sh), (1024, 720));
+
+        let (w, h) = resolve_configure_size(0, 0, 1920, 1080, 800, 600, &mut sw, &mut sh, true, false, true);
+        assert_eq!((w, h), (1024, 720));
+        assert_eq!((sw, sh), (1024, 720));
+
+        let mut sw2 = 800;
+        let mut sh2 = 600;
+        let (w, h) = resolve_configure_size(1920, 1080, 800, 600, 800, 600, &mut sw2, &mut sh2, false, true, false);
+        assert_eq!((w, h), (1920, 1080));
+        let (w, h) = resolve_configure_size(0, 0, 1920, 1080, 800, 600, &mut sw2, &mut sh2, true, false, true);
+        assert_eq!((w, h), (800, 600));
+    }
+
+    #[test]
+    fn csd_resize_edge_and_cursor_cover_all_zones() {
+        assert_eq!(csd_resize_edge(2, 2, 800, 600, 6), ResizeEdge::TopLeft);
+        assert_eq!(csd_resize_edge(798, 2, 800, 600, 6), ResizeEdge::TopRight);
+        assert_eq!(csd_resize_edge(2, 598, 800, 600, 6), ResizeEdge::BottomLeft);
+        assert_eq!(csd_resize_edge(798, 598, 800, 600, 6), ResizeEdge::BottomRight);
+        assert_eq!(csd_resize_edge(400, 2, 800, 600, 6), ResizeEdge::Top);
+        assert_eq!(csd_resize_edge(400, 598, 800, 600, 6), ResizeEdge::Bottom);
+        assert_eq!(csd_resize_edge(2, 300, 800, 600, 6), ResizeEdge::Left);
+        assert_eq!(csd_resize_edge(798, 300, 800, 600, 6), ResizeEdge::Right);
+        assert_eq!(csd_resize_edge(400, 300, 800, 600, 6), ResizeEdge::None);
+        assert_eq!(csd_resize_edge(-1, 10, 800, 600, 6), ResizeEdge::None);
+
+        assert_eq!(csd_resize_cursor(ResizeEdge::Left), Cursor::EwResize);
+        assert_eq!(csd_resize_cursor(ResizeEdge::Top), Cursor::NsResize);
+        assert_eq!(csd_resize_cursor(ResizeEdge::TopLeft), Cursor::NwseResize);
+        assert_eq!(csd_resize_cursor(ResizeEdge::TopRight), Cursor::NeswResize);
+        assert_eq!(csd_resize_cursor(ResizeEdge::None), Cursor::Default);
     }
 }
