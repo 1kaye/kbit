@@ -6,10 +6,11 @@ use kbit_core::test_harness::{
 use kbit_core::toml;
 use kbit_core::types::{
     Anim, BTN_LEFT, BtnStyle, Canvas, Cursor, Ease, FONT_H, FONT_W, FontBackend, Image, ImgFmt,
-    KEY_BACKSPACE, KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_KP_ENTER, KEY_LEFT,
-    KEY_PAGE_DOWN, KEY_PAGE_UP, KEY_RETURN, KEY_RIGHT, KEY_TAB, KEY_UP, LintIssue, LintKind,
-    MOD_CTRL, MOD_SHIFT, MemoryClipboard, MenuState, Rect, ScrollAreaState, ScrollState, TableCol, TableSort,
-    TextAreaOpts, TextInputOpts, TextStyle, UI_MAX_NODES, UI_OVERLAY_STACK_MAX, WidgetKind,
+    KEY_BACKSPACE, KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_ISO_LEFT_TAB,
+    KEY_KP_ENTER, KEY_LEFT, KEY_PAGE_DOWN, KEY_PAGE_UP, KEY_RETURN, KEY_RIGHT, KEY_SPACE, KEY_TAB,
+    KEY_UP, LintIssue, LintKind, MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT, MemoryClipboard,
+    MenuState, Rect, ScrollAreaState, ScrollState, TableCol, TableSort, TextAreaOpts,
+    TextInputOpts, TextStyle, UI_MAX_NODES, UI_OVERLAY_STACK_MAX, WidgetKind,
 };
 use kbit_core::{Ui, UiFrame, VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, VERSION_STR, version_string};
 use std::cell::Cell;
@@ -372,7 +373,7 @@ fn parity_scroll_list_overflow_and_tab_focus() {
     let draw_list = |f: &mut UiFrame<'_, '_>, st: &mut ScrollState, count: usize| {
         f.col("root", 400, 260, 8, 6, |f| {
             let _ = f.button("b_top", "Top", BtnStyle::Normal);
-            f.scroll_list("sl", st, count, 24, 140, |f, _idx, item| {
+            *st = f.scroll_list("sl", *st, count, 24, 140, |f, _idx, item| {
                 f.list_item_text(&item, "Item", 0);
             });
             let _ = f.button("b_bot", "Bottom", BtnStyle::Normal);
@@ -427,7 +428,7 @@ fn parity_ergonomics_modal_and_hidpi_resize() {
             let _ = f.select("sel", "Mode", &["Alpha", "Beta"], sel_idx);
             let _ = f.kv_row("kv", "Key", "Val", th.text_pri, false);
         });
-        f.modal("mdl", "Confirm", 240, 140, modal, |f| {
+        let _ = f.modal("mdl", "Confirm", 240, 140, modal, |f| {
             if f.button("mdl_ok", "Confirm", BtnStyle::Primary) {
                 *modal_clicks += 1;
             }
@@ -839,7 +840,8 @@ fn parity_widgets_and_overlays() {
             if f.button("bg_b", "Bg", BtnStyle::Normal) {
                 *bg_hits += 1;
             }
-            let _ = f.dropdown("dd", "Choice", &["A", "B", "C"], dd_idx, dd_open);
+            let _ = dd_open;
+            let _ = f.dropdown("dd", "Choice", &["A", "B", "C"], dd_idx);
         });
 
         let anchor = Rect::new(200, 40, 80, 24);
@@ -1037,17 +1039,17 @@ fn parity_input_dirty_leave_multiclick_shortcut() {
 #[test]
 fn parity_overlay_z_order() {
     let mut h = TestHarness::new(400, 260, 1).unwrap();
-    let mut dd_open = true;
     let mut dd_idx = 0usize;
     let mut buf = String::from("underneath");
 
-    let draw_s = |f: &mut UiFrame<'_, '_>, dd_open: &mut bool, dd_idx: &mut usize, buf: &mut String| {
+    let draw_s = |f: &mut UiFrame<'_, '_>, dd_idx: &mut usize, buf: &mut String| {
         f.col("root", 400, 260, 12, 8, |f| {
-            let _ = f.dropdown("dd", "Pick", &["Alpha", "Beta", "Gamma"], dd_idx, dd_open);
+            let _ = f.dropdown("dd", "Pick", &["Alpha", "Beta", "Gamma"], dd_idx);
             let _ = f.text_input("ti", buf, 64, None, 376);
         });
     };
-    h.frame(|f| draw_s(f, &mut dd_open, &mut dd_idx, &mut buf));
+    h.frame(|f| draw_s(f, &mut dd_idx, &mut buf));
+    assert!(h.click("dd", |f| draw_s(f, &mut dd_idx, &mut buf)));
     let pop_r = h.find("dd_menu").unwrap().rect;
     let ti_r = h.find("ti").unwrap().rect;
     let inter = pop_r.intersect(ti_r);
@@ -1055,14 +1057,14 @@ fn parity_overlay_z_order() {
     let ox = inter.x + inter.w / 2;
     let oy = inter.y + inter.h / 2;
     h.move_to(ox, oy, |f| {
-        draw_s(f, &mut dd_open, &mut dd_idx, &mut buf)
+        draw_s(f, &mut dd_idx, &mut buf)
     });
     assert_eq!(h.ui.cursor(), Cursor::Pointer);
     assert!(!h.find("ti").unwrap().hovered);
     h.click_xy(ox, oy, |f| {
-        draw_s(f, &mut dd_open, &mut dd_idx, &mut buf)
+        draw_s(f, &mut dd_idx, &mut buf)
     });
-    assert!(!dd_open);
+    assert!(h.find("dd_menu").is_none());
     assert_ne!(h.ui.focused_id(), "ti");
 }
 
@@ -1214,13 +1216,11 @@ fn parity_anim_step_and_timer() {
 fn parity_deferred_popover_and_nested_dropdown() {
     let mut h = TestHarness::new(500, 320, 1).unwrap();
     let mut pop_open = true;
-    let mut dd_open = true;
     let mut dd_idx = 0usize;
     let mut pop_clicks = 0i32;
 
     let draw_s = |f: &mut UiFrame<'_, '_>,
                   pop_open: &mut bool,
-                  dd_open: &mut bool,
                   dd_idx: &mut usize,
                   pop_clicks: &mut i32| {
         f.col("root", 500, 320, 8, 6, |f| {
@@ -1229,7 +1229,7 @@ fn parity_deferred_popover_and_nested_dropdown() {
                 if f.button("pop_btn", "Inside", BtnStyle::Normal) {
                     *pop_clicks += 1;
                 }
-                let _ = f.dropdown("nest_dd", "Pick", &["X", "Y", "Z"], dd_idx, dd_open);
+                let _ = f.dropdown("nest_dd", "Pick", &["X", "Y", "Z"], dd_idx);
             })
             .dismissed
             {
@@ -1241,25 +1241,27 @@ fn parity_deferred_popover_and_nested_dropdown() {
         });
     };
 
-    h.frame(|f| draw_s(f, &mut pop_open, &mut dd_open, &mut dd_idx, &mut pop_clicks));
+    h.frame(|f| draw_s(f, &mut pop_open, &mut dd_idx, &mut pop_clicks));
+    assert!(h.click("nest_dd", |f| draw_s(f, &mut pop_open, &mut dd_idx, &mut pop_clicks)));
+    assert!(h.find("nest_dd_menu").is_some());
     let pop_r = h.find("pop").unwrap().rect;
     let center_px = h.px[(pop_r.y + 4) as usize * 500 + (pop_r.x + 4) as usize];
     assert_ne!(center_px, 0xFFFF_00FF);
 
     h.key(KEY_ESCAPE, 0, |f| {
-        draw_s(f, &mut pop_open, &mut dd_open, &mut dd_idx, &mut pop_clicks)
+        draw_s(f, &mut pop_open, &mut dd_idx, &mut pop_clicks)
     });
-    assert!(!dd_open);
+    assert!(h.find("nest_dd_menu").is_none());
     assert!(pop_open);
 
     assert!(h.click("pop_btn", |f| {
-        draw_s(f, &mut pop_open, &mut dd_open, &mut dd_idx, &mut pop_clicks)
+        draw_s(f, &mut pop_open, &mut dd_idx, &mut pop_clicks)
     }));
     assert_eq!(pop_clicks, 1);
     assert!(pop_open);
 
     h.key(KEY_ESCAPE, 0, |f| {
-        draw_s(f, &mut pop_open, &mut dd_open, &mut dd_idx, &mut pop_clicks)
+        draw_s(f, &mut pop_open, &mut dd_idx, &mut pop_clicks)
     });
     assert!(!pop_open);
 }
@@ -1498,7 +1500,7 @@ fn parity_scroll_area_and_table_nav_hscroll() {
                   activated: &mut bool| {
         let th = f.ui.theme;
         f.col("root", 420, 320, 8, 8, |f| {
-            f.scroll_area("sa", sa, 240, 80, 400, 0, |f| {
+            *sa = f.scroll_area("sa", *sa, 240, 80, 400, 0, |f| {
                 for i in 0..8 {
                     let id = format!("l{i}");
                     f.label(&id, "Wide content line inside scroll area", th.text_pri);
@@ -1680,13 +1682,13 @@ fn parity_historical_regressions_section_a() {
                 let _ = f.button("hb_b", "Btn", BtnStyle::Normal);
             });
             *acc_open = f.accordion("acc", "Open", *acc_open, |f| {
-                f.scroll_area("sa", sa, 240, 64, 0, 0, |f| {
+                *sa = f.scroll_area("sa", *sa, 240, 64, 0, 0, |f| {
                     f.label("sa0", "Row 0", th.text_pri);
                     f.label("sa1", "Row 1", th.text_pri);
                 });
             });
         });
-        f.modal("mdl", "Dialog", 240, 120, modal, |f| {
+        let _ = f.modal("mdl", "Dialog", 240, 120, modal, |f| {
             let _ = f.button("m1", "One", BtnStyle::Primary);
             let _ = f.button("m2", "Two", BtnStyle::Normal);
         });
@@ -1743,7 +1745,8 @@ fn parity_historical_regressions_section_a() {
             let _ = f.checkbox("kp_chk", "C", chk);
             let _ = f.radio("kp_rad", "R", rad, 1);
             let _ = f.select("kp_sel", "S", &["A", "B"], sel_idx);
-            let _ = f.dropdown("kp_dd", "D", &["X", "Y"], dd_idx, dd_open);
+            let _ = dd_open;
+            let _ = f.dropdown("kp_dd", "D", &["X", "Y"], dd_idx);
             *acc2 = f.accordion("kp_acc", "A", *acc2, |_f| {});
             if f.chip("kp_chp", "Ch", false, false).clicked {
                 *chp_hits += 1;
@@ -1784,8 +1787,21 @@ fn parity_historical_regressions_section_a() {
             )
         });
         if id == "kp_dd" {
-            dd_opened_via_kp = dd_open;
-            dd_open = false;
+            dd_opened_via_kp = h.find("kp_dd_menu").is_some();
+            h.key(KEY_ESCAPE, 0, |f| {
+                draw_kp(
+                    f,
+                    &mut tog,
+                    &mut chk,
+                    &mut rad,
+                    &mut btn_hits,
+                    &mut sel_idx,
+                    &mut dd_idx,
+                    &mut dd_open,
+                    &mut acc2,
+                    &mut chp_hits,
+                )
+            });
         }
     }
     assert_eq!(btn_hits, 1);
@@ -1859,13 +1875,14 @@ fn parity_counterexamples_ui_overlay_input() {
 
     let opts80: Vec<&str> = (0..80).map(|_| "opt").collect();
     let mut dd_idx = 0usize;
-    let mut dd_open = true;
-    h.frame(|f| {
+    let draw_dd80 = |f: &mut UiFrame<'_, '_>, dd_idx: &mut usize| {
         f.col("root", 500, 360, 8, 8, |f| {
-            let _ = f.dropdown("dd80", "Many", &opts80, &mut dd_idx, &mut dd_open);
+            let _ = f.dropdown("dd80", "Many", &opts80, dd_idx);
         });
-    });
-    assert!(dd_open);
+    };
+    h.frame(|f| draw_dd80(f, &mut dd_idx));
+    assert!(h.click("dd80", |f| draw_dd80(f, &mut dd_idx)));
+    assert!(h.find("dd80_menu").is_some());
 
     let mut u_buf = String::new();
     let draw_u = |f: &mut UiFrame<'_, '_>, u_buf: &mut String| {
@@ -2229,7 +2246,8 @@ fn prop_ui_v3_fuzz() {
                             *acc = f.accordion("ac", "Sec", *acc, |f| {
                                 f.label("al", "In", th.text_pri);
                             });
-                            let _ = f.dropdown("dd", "Opt", &["X", "Y", "Z"], dd_idx, dd_open);
+                            let _ = dd_open;
+                            let _ = f.dropdown("dd", "Opt", &["X", "Y", "Z"], dd_idx);
                         });
                     } else {
                         f.table("tb", cols, tbl_scroll, None, 240, None, 200, |f, tb| {
@@ -2357,7 +2375,7 @@ fn prop_ui_v4_fuzz() {
         let th = f.ui.theme;
         f.col("root", 560, 380, 8, 6, |f| {
             let _ = f.text_area("ta", ta, 256, 80, ta_scroll, &TextAreaOpts::default());
-            f.scroll_area("sa", sa, 300, 100, 0, 0, |f| {
+            *sa = f.scroll_area("sa", *sa, 300, 100, 0, 0, |f| {
                 for i in 0..6 {
                     let id = format!("s{i}");
                     f.label(&id, "Scroll item", th.text_pri);
@@ -2423,7 +2441,7 @@ fn prop_scroll_list_extremes() {
         h.frame(|f| {
             f.col("root", 400, 240, 4, 4, |f| {
                 let mut drawn = 0usize;
-                f.scroll_list("sl", &mut st, count, ih, hp, |f, _idx, item| {
+                st = f.scroll_list("sl", st, count, ih, hp, |f, _idx, item| {
                     f.list_item_text(&item, "X", 0);
                     drawn += 1;
                     assert!(drawn <= 256);
@@ -2449,9 +2467,10 @@ fn prop_scroll_area_stack_clip() {
                 h.frame(|f| {
                     f.col("root", 320, 240, 4, 4, |f| {
                         let before_clip = f.canvas_meta().clip;
-                        f.scroll_area("sa", &mut sa, w_log, h_log, 100, 100, |f| {
+                        sa = f.scroll_area("sa", sa, w_log, h_log, 100, 100, |f| {
                             f.label("in", "x", f.ui.theme.text_pri);
                         });
+                        let _ = sa;
                         let after_clip = f.canvas_meta().clip;
                         assert_eq!(before_clip, after_clip);
                     });
@@ -2573,4 +2592,631 @@ fn prop_utf8_text_invariants() {
         assert!(ml.len() <= 160);
         assert!(!sl.contains('\n') && !sl.contains('\r'));
     }
+}
+
+#[test]
+fn regression_tab_with_utf8_cycles_focus_without_inserting_space() {
+    let mut h = TestHarness::new_logical(420, 240, 1).unwrap();
+    let mut ti = String::from("abc");
+    let mut ta = String::from("def");
+    let mut ta_scroll = 0i32;
+
+    let draw = |f: &mut UiFrame<'_, '_>, ti: &mut String, ta: &mut String, ta_scroll: &mut i32| {
+        f.col("root", 420, 240, 8, 8, |f| {
+            let _ = f.text_input("ti", ti, 64, None, 200);
+            let _ = f.text_area("ta", ta, 128, 60, ta_scroll, &TextAreaOpts::default());
+            let _ = f.button("btn", "Next", BtnStyle::Normal);
+        });
+    };
+
+    h.frame(|f| draw(f, &mut ti, &mut ta, &mut ta_scroll));
+    assert!(h.click("ti", |f| draw(f, &mut ti, &mut ta, &mut ta_scroll)));
+    assert_eq!(h.ui.focused_id(), "ti");
+
+    h.ui.key(KEY_TAB, 0, "\t");
+    h.frame(|f| draw(f, &mut ti, &mut ta, &mut ta_scroll));
+    assert_eq!(ti, "abc");
+    assert_eq!(h.ui.focused_id(), "ta");
+
+    h.ui.key(KEY_TAB, 0, "\t");
+    h.frame(|f| draw(f, &mut ti, &mut ta, &mut ta_scroll));
+    assert_eq!(ta, "def");
+    assert_eq!(h.ui.focused_id(), "btn");
+
+    h.ui.key(KEY_ISO_LEFT_TAB, MOD_SHIFT, "\t");
+    h.frame(|f| draw(f, &mut ti, &mut ta, &mut ta_scroll));
+    assert_eq!(ta, "def");
+    assert_eq!(h.ui.focused_id(), "ta");
+}
+
+#[test]
+fn regression_shortcut_inside_frame_protects_editor_and_stepper() {
+    let mut h = TestHarness::new_logical(440, 260, 1).unwrap();
+    let mut buf = String::from("hello");
+    let mut step = 5i32;
+    let mut bare_fired = 0i32;
+    let mut ctrl_c_fired = 0i32;
+    let mut ctrl_s_fired = 0i32;
+    let mut digit_fired = 0i32;
+    let mut plus_fired = 0i32;
+
+    let draw = |f: &mut UiFrame<'_, '_>,
+                buf: &mut String,
+                step: &mut i32,
+                bare_fired: &mut i32,
+                ctrl_c_fired: &mut i32,
+                ctrl_s_fired: &mut i32,
+                digit_fired: &mut i32,
+                plus_fired: &mut i32| {
+        if f.shortcut(b'a' as u32, 0) {
+            *bare_fired += 1;
+        }
+        if f.shortcut(b'1' as u32, 0) {
+            *digit_fired += 1;
+        }
+        if f.shortcut(b'+' as u32, 0) {
+            *plus_fired += 1;
+        }
+        if f.shortcut(b'c' as u32, MOD_CTRL) {
+            *ctrl_c_fired += 1;
+        }
+        if f.shortcut(b's' as u32, MOD_CTRL) {
+            *ctrl_s_fired += 1;
+        }
+        f.col("root", 440, 260, 8, 8, |f| {
+            let _ = f.text_input("ti", buf, 64, None, 200);
+            let _ = f.stepper_i("stp", "Count", step, -10, 100, 1);
+        });
+    };
+
+    h.frame(|f| {
+        draw(
+            f,
+            &mut buf,
+            &mut step,
+            &mut bare_fired,
+            &mut ctrl_c_fired,
+            &mut ctrl_s_fired,
+            &mut digit_fired,
+            &mut plus_fired,
+        )
+    });
+    assert!(h.click("ti", |f| {
+        draw(
+            f,
+            &mut buf,
+            &mut step,
+            &mut bare_fired,
+            &mut ctrl_c_fired,
+            &mut ctrl_s_fired,
+            &mut digit_fired,
+            &mut plus_fired,
+        )
+    }));
+
+    h.ui.key(b'a' as u32, 0, "a");
+    h.frame(|f| {
+        draw(
+            f,
+            &mut buf,
+            &mut step,
+            &mut bare_fired,
+            &mut ctrl_c_fired,
+            &mut ctrl_s_fired,
+            &mut digit_fired,
+            &mut plus_fired,
+        )
+    });
+    assert_eq!(bare_fired, 0);
+    assert_eq!(buf, "helloa");
+
+    h.ui.key(b'c' as u32, MOD_CTRL, "");
+    h.frame(|f| {
+        draw(
+            f,
+            &mut buf,
+            &mut step,
+            &mut bare_fired,
+            &mut ctrl_c_fired,
+            &mut ctrl_s_fired,
+            &mut digit_fired,
+            &mut plus_fired,
+        )
+    });
+    assert_eq!(ctrl_c_fired, 0);
+
+    h.ui.key(b's' as u32, MOD_CTRL, "");
+    h.frame(|f| {
+        draw(
+            f,
+            &mut buf,
+            &mut step,
+            &mut bare_fired,
+            &mut ctrl_c_fired,
+            &mut ctrl_s_fired,
+            &mut digit_fired,
+            &mut plus_fired,
+        )
+    });
+    assert_eq!(ctrl_s_fired, 1);
+
+    h.ui.set_focus("stp");
+    h.frame(|f| {
+        draw(
+            f,
+            &mut buf,
+            &mut step,
+            &mut bare_fired,
+            &mut ctrl_c_fired,
+            &mut ctrl_s_fired,
+            &mut digit_fired,
+            &mut plus_fired,
+        )
+    });
+    h.ui.key(b'+' as u32, 0, "+");
+    h.frame(|f| {
+        draw(
+            f,
+            &mut buf,
+            &mut step,
+            &mut bare_fired,
+            &mut ctrl_c_fired,
+            &mut ctrl_s_fired,
+            &mut digit_fired,
+            &mut plus_fired,
+        )
+    });
+    assert_eq!(plus_fired, 0);
+    assert_eq!(step, 6);
+
+    h.ui.key(b'1' as u32, 0, "1");
+    h.frame(|f| {
+        draw(
+            f,
+            &mut buf,
+            &mut step,
+            &mut bare_fired,
+            &mut ctrl_c_fired,
+            &mut ctrl_s_fired,
+            &mut digit_fired,
+            &mut plus_fired,
+        )
+    });
+    assert_eq!(digit_fired, 0);
+    h.ui.key(KEY_RETURN, 0, "\r");
+    h.frame(|f| {
+        draw(
+            f,
+            &mut buf,
+            &mut step,
+            &mut bare_fired,
+            &mut ctrl_c_fired,
+            &mut ctrl_s_fired,
+            &mut digit_fired,
+            &mut plus_fired,
+        )
+    });
+    assert_eq!(step, 1);
+}
+
+#[test]
+fn regression_overlay_clickthrough_toggle_and_outside_dismiss() {
+    let mut h = TestHarness::new_logical(500, 340, 1).unwrap();
+    let mut pop_open = true;
+    let mut dd_idx = 0usize;
+    let mut sib_before = 0i32;
+    let mut sib_after = 0i32;
+
+    let draw_nested = |f: &mut UiFrame<'_, '_>,
+                       pop_open: &mut bool,
+                       dd_idx: &mut usize,
+                       sib_before: &mut i32,
+                       sib_after: &mut i32| {
+        f.col("root", 500, 340, 8, 8, |f| {
+            let anchor = Rect::new(20, 10, 80, 24);
+            let res = f.popover("pop", anchor, 220, 180, *pop_open, |f| {
+                if f.button("sib_before", "SiblingBeforeWide", BtnStyle::Normal) {
+                    *sib_before += 1;
+                }
+                let _ = f.dropdown("nest_dd", "", &["AlphaOption", "BetaOption", "GammaOption", "DeltaOption"], dd_idx);
+                if f.button("sib_after", "SiblingAfterWide", BtnStyle::Normal) {
+                    *sib_after += 1;
+                }
+            });
+            *pop_open = res.open;
+        });
+    };
+
+    h.frame(|f| draw_nested(f, &mut pop_open, &mut dd_idx, &mut sib_before, &mut sib_after));
+    assert!(h.click("nest_dd", |f| {
+        draw_nested(f, &mut pop_open, &mut dd_idx, &mut sib_before, &mut sib_after)
+    }));
+    let menu_r = h.find("nest_dd_menu").unwrap().rect;
+    let sib_r = h.find("sib_after").unwrap().rect;
+    let overlap = menu_r.intersect(sib_r);
+    assert!(!overlap.is_empty());
+    h.click_xy(overlap.x + overlap.w / 2, overlap.y + overlap.h / 2, |f| {
+        draw_nested(f, &mut pop_open, &mut dd_idx, &mut sib_before, &mut sib_after)
+    });
+    assert_eq!(sib_after, 0, "clicking child dropdown item must not click through to sibling");
+    assert_eq!(sib_before, 0);
+    assert!(pop_open);
+    assert!(h.find("nest_dd_menu").is_none());
+
+    assert!(h.click("nest_dd", |f| {
+        draw_nested(f, &mut pop_open, &mut dd_idx, &mut sib_before, &mut sib_after)
+    }));
+    assert!(h.find("nest_dd_menu").is_some());
+    let sb_r = h.find("sib_before").unwrap().rect;
+    h.click_xy(sb_r.x + 8, sb_r.y + 8, |f| {
+        draw_nested(f, &mut pop_open, &mut dd_idx, &mut sib_before, &mut sib_after)
+    });
+    assert_eq!(sib_before, 0, "outside click dismissing child dropdown must not fire earlier popover sibling");
+    assert!(h.find("nest_dd_menu").is_none());
+    assert!(pop_open);
+
+    let mut h2 = TestHarness::new_logical(480, 300, 1).unwrap();
+    let mut bg_early = 0i32;
+    let mut dd2_idx = 0usize;
+    let mut pop2_open = false;
+    let mut ctx2 = MenuState::default();
+
+    let draw_main = |f: &mut UiFrame<'_, '_>,
+                     bg_early: &mut i32,
+                     dd2_idx: &mut usize,
+                     pop2_open: &mut bool,
+                     ctx2: &mut MenuState| {
+        f.col("root", 480, 300, 8, 8, |f| {
+            if f.button("bg_early", "EarlyBG", BtnStyle::Normal) {
+                *bg_early += 1;
+            }
+            let _ = f.dropdown("dd2", "Mode", &["One", "Two", "Three"], dd2_idx);
+            let anc = f.available_rect();
+            let toggle_r = Rect::new(anc.x, anc.y, f.sc_px(f.measure_button_w("TogglePop")), f.sc_px(24));
+            if f.button("pop_tog", "TogglePop", BtnStyle::Normal) {
+                *pop2_open = !*pop2_open;
+            }
+            let res = f.popover("pop2", toggle_r, 150, 80, *pop2_open, |f| {
+                let _ = f.button("in_pop2", "InPop", BtnStyle::Normal);
+            });
+            *pop2_open = res.open;
+            *ctx2 = f.context_menu("ctx2", *ctx2, 120, |f| {
+                let _ = f.context_menu_item("Do", None, false);
+            });
+        });
+    };
+
+    h2.frame(|f| draw_main(f, &mut bg_early, &mut dd2_idx, &mut pop2_open, &mut ctx2));
+    assert!(h2.click("dd2", |f| draw_main(f, &mut bg_early, &mut dd2_idx, &mut pop2_open, &mut ctx2)));
+    assert!(h2.find("dd2_menu").is_some());
+    let dd2_menu = h2.find("dd2_menu").unwrap().rect;
+    h2.move_to(dd2_menu.x + 10, dd2_menu.y + 10, |f| {
+        draw_main(f, &mut bg_early, &mut dd2_idx, &mut pop2_open, &mut ctx2)
+    });
+    assert!(h2.click("dd2", |f| draw_main(f, &mut bg_early, &mut dd2_idx, &mut pop2_open, &mut ctx2)));
+    assert!(h2.find("dd2_menu").is_none(), "clicking open dropdown button must toggle it closed");
+
+    assert!(h2.click("dd2", |f| draw_main(f, &mut bg_early, &mut dd2_idx, &mut pop2_open, &mut ctx2)));
+    assert!(h2.find("dd2_menu").is_some());
+    let bg_r = h2.find("bg_early").unwrap().rect;
+    h2.click_xy(bg_r.x + 5, bg_r.y + 5, |f| {
+        draw_main(f, &mut bg_early, &mut dd2_idx, &mut pop2_open, &mut ctx2)
+    });
+    assert!(h2.find("dd2_menu").is_none());
+    assert_eq!(bg_early, 0, "outside click dismissing dropdown must not activate earlier button");
+
+    assert!(h2.click("pop_tog", |f| draw_main(f, &mut bg_early, &mut dd2_idx, &mut pop2_open, &mut ctx2)));
+    assert!(pop2_open);
+    let pop2_r = h2.find("pop2").unwrap().rect;
+    h2.move_to(pop2_r.x + 10, pop2_r.y + 10, |f| {
+        draw_main(f, &mut bg_early, &mut dd2_idx, &mut pop2_open, &mut ctx2)
+    });
+    assert!(h2.click("pop_tog", |f| draw_main(f, &mut bg_early, &mut dd2_idx, &mut pop2_open, &mut ctx2)));
+    assert!(!pop2_open, "clicking open popover anchor toggle must close popover");
+
+    assert!(h2.click("pop_tog", |f| draw_main(f, &mut bg_early, &mut dd2_idx, &mut pop2_open, &mut ctx2)));
+    assert!(pop2_open);
+    h2.click_xy(bg_r.x + 5, bg_r.y + 5, |f| {
+        draw_main(f, &mut bg_early, &mut dd2_idx, &mut pop2_open, &mut ctx2)
+    });
+    assert!(!pop2_open);
+    assert_eq!(bg_early, 0, "outside click dismissing popover must not activate earlier button");
+
+    ctx2.open_at(220, 120);
+    h2.frame(|f| draw_main(f, &mut bg_early, &mut dd2_idx, &mut pop2_open, &mut ctx2));
+    assert!(ctx2.open);
+    h2.click_xy(bg_r.x + 5, bg_r.y + 5, |f| {
+        draw_main(f, &mut bg_early, &mut dd2_idx, &mut pop2_open, &mut ctx2)
+    });
+    assert!(!ctx2.open);
+    assert_eq!(bg_early, 0, "outside click dismissing context_menu must not activate earlier button");
+}
+
+#[test]
+fn regression_dropdown_internal_state_scroll_clip_and_sibling_close() {
+    let mut h = TestHarness::new_logical(480, 360, 1).unwrap();
+    let opts: Vec<String> = (0..100).map(|i| format!("Option {i:02}")).collect();
+    let opt_refs: Vec<&str> = opts.iter().map(|s| s.as_str()).collect();
+    let mut idx1 = 0usize;
+    let mut idx2 = 0usize;
+    let mut sa = ScrollAreaState::default();
+
+    let draw = |f: &mut UiFrame<'_, '_>,
+                idx1: &mut usize,
+                idx2: &mut usize,
+                sa: &mut ScrollAreaState| {
+        f.col("root", 480, 360, 8, 8, |f| {
+            let _ = f.dropdown("dd_a", "Big", &opt_refs, idx1);
+            let _ = f.dropdown("dd_b", "Sib", &["X", "Y"], idx2);
+            *sa = f.scroll_area("sa", *sa, 300, 60, 0, 260, |f| {
+                let _ = f.dropdown("dd_in_sa", "InSA", &["P", "Q"], &mut 0usize);
+                for i in 0..8 {
+                    let id = kbit_core::kfmt!("pad_{i}");
+                    f.label(id.as_str(), "Spacer line", f.ui.theme.text_sec);
+                }
+            });
+        });
+    };
+
+    h.frame(|f| draw(f, &mut idx1, &mut idx2, &mut sa));
+    assert!(h.click("dd_a", |f| draw(f, &mut idx1, &mut idx2, &mut sa)));
+    assert!(h.find("dd_a_menu").is_some());
+
+    h.key(KEY_END, 0, |f| draw(f, &mut idx1, &mut idx2, &mut sa));
+    h.key(KEY_RETURN, 0, |f| draw(f, &mut idx1, &mut idx2, &mut sa));
+    assert_eq!(idx1, 99, "dropdown must support >64 options");
+    assert!(h.find("dd_a_menu").is_none());
+
+    assert!(h.click("dd_a", |f| draw(f, &mut idx1, &mut idx2, &mut sa)));
+    assert!(h.find("dd_a_menu").is_some());
+    h.key(KEY_PAGE_UP, 0, |f| draw(f, &mut idx1, &mut idx2, &mut sa));
+    h.key(KEY_RETURN, 0, |f| draw(f, &mut idx1, &mut idx2, &mut sa));
+    assert!(idx1 < 99);
+
+    assert!(h.click("dd_b", |f| draw(f, &mut idx1, &mut idx2, &mut sa)));
+    assert!(h.find("dd_b_menu").is_some());
+    h.ui.set_focus("dd_a");
+    h.key(KEY_SPACE, 0, |f| draw(f, &mut idx1, &mut idx2, &mut sa));
+    assert!(h.find("dd_b_menu").is_none(), "opening sibling dropdown closes previous");
+    assert!(h.find("dd_a_menu").is_some());
+
+    h.key(KEY_ESCAPE, 0, |f| draw(f, &mut idx1, &mut idx2, &mut sa));
+    assert!(h.click("dd_in_sa", |f| draw(f, &mut idx1, &mut idx2, &mut sa)));
+    assert!(h.find("dd_in_sa_menu").is_some());
+    sa.scroll_y = 180;
+    h.frame(|f| draw(f, &mut idx1, &mut idx2, &mut sa));
+    assert!(h.find("dd_in_sa_menu").is_none(), "clipped dropdown anchor must auto-close");
+}
+
+#[test]
+fn regression_modal_escape_outcome_and_child_overlay_priority() {
+    let mut h = TestHarness::new_logical(420, 260, 1).unwrap();
+    let mut open = true;
+    let mut dd_idx = 0usize;
+
+    let draw = |f: &mut UiFrame<'_, '_>, open: &mut bool, dd_idx: &mut usize| {
+        f.col("root", 420, 260, 8, 8, |f| {
+            let _ = f.button("bg", "BG", BtnStyle::Normal);
+        });
+        let res = f.modal("mdl", "Dialog", 260, 160, *open, |f| {
+            let _ = f.dropdown("m_dd", "Pick", &["A", "B"], dd_idx);
+        });
+        *open = res.open;
+    };
+
+    h.frame(|f| draw(f, &mut open, &mut dd_idx));
+    assert!(h.click("m_dd", |f| draw(f, &mut open, &mut dd_idx)));
+    assert!(h.find("m_dd_menu").is_some());
+
+    h.key(KEY_ESCAPE, 0, |f| draw(f, &mut open, &mut dd_idx));
+    assert!(h.find("m_dd_menu").is_none());
+    assert!(open, "first Escape closes child dropdown, not parent modal");
+
+    h.key(KEY_ESCAPE, 0, |f| draw(f, &mut open, &mut dd_idx));
+    assert!(!open, "second Escape dismisses modal");
+}
+
+#[test]
+fn regression_tooltip_schedules_wakeup_timer() {
+    let mut h = TestHarness::new_logical(320, 200, 1).unwrap();
+    let target = Rect::new(40, 40, 80, 24);
+    let draw = |f: &mut UiFrame<'_, '_>| {
+        f.tooltip(target, "Helpful tip");
+    };
+
+    h.move_to(50, 50, draw);
+    assert_eq!(h.ui.next_timer_ms(), 400);
+    assert!(h.find_by_kind(WidgetKind::Tooltip).next().is_none());
+
+    h.advance_ms(150);
+    h.frame(draw);
+    assert_eq!(h.ui.next_timer_ms(), 250);
+    assert!(h.find_by_kind(WidgetKind::Tooltip).next().is_none());
+
+    h.advance_ms(260);
+    h.frame(draw);
+    assert!(h.find_by_kind(WidgetKind::Tooltip).next().is_some());
+    assert_eq!(h.ui.next_timer_ms(), -1);
+}
+
+#[test]
+fn regression_nested_scroll_no_double_scroll() {
+    let mut h = TestHarness::new_logical(420, 360, 1).unwrap();
+    let mut outer = ScrollAreaState::default();
+    let mut inner_sa = ScrollAreaState::default();
+    let mut inner_sl = ScrollState::default();
+    let mut tv_scroll = 0i32;
+
+    let long_tv = "Line of wrapped text content.\n".repeat(20);
+    let draw = |f: &mut UiFrame<'_, '_>,
+                outer: &mut ScrollAreaState,
+                inner_sa: &mut ScrollAreaState,
+                inner_sl: &mut ScrollState,
+                tv_scroll: &mut i32| {
+        f.col("root", 420, 360, 8, 8, |f| {
+            *outer = f.scroll_area("outer_sa", *outer, 360, 200, 0, 500, |f| {
+                *inner_sa = f.scroll_area("inner_sa", *inner_sa, 300, 60, 0, 240, |f| {
+                    for i in 0..8 {
+                        let id = kbit_core::kfmt!("isa_{i}");
+                        f.label(id.as_str(), "Inner SA row", f.ui.theme.text_pri);
+                    }
+                });
+                *inner_sl = f.scroll_list("inner_sl", *inner_sl, 20, 22, 60, |f, i, item| {
+                    let lbl = kbit_core::kfmt!("Row {i}");
+                    f.list_item_text(&item, lbl.as_str(), f.ui.theme.text_pri);
+                });
+                let _ = f.text_view("inner_tv", &long_tv, 60, tv_scroll);
+            });
+        });
+    };
+
+    h.frame(|f| draw(f, &mut outer, &mut inner_sa, &mut inner_sl, &mut tv_scroll));
+    h.frame(|f| draw(f, &mut outer, &mut inner_sa, &mut inner_sl, &mut tv_scroll));
+    assert!(h.scroll(Some("inner_sa"), 2.0, |f| {
+        draw(f, &mut outer, &mut inner_sa, &mut inner_sl, &mut tv_scroll)
+    }));
+    assert!(inner_sa.scroll_y > 0);
+    assert_eq!(outer.scroll_y, 0, "inner scroll_area must prevent outer scroll_area double-scroll");
+
+    assert!(h.scroll(Some("inner_sl"), 2.0, |f| {
+        draw(f, &mut outer, &mut inner_sa, &mut inner_sl, &mut tv_scroll)
+    }));
+    assert!(inner_sl.scroll_px > 0);
+    assert_eq!(outer.scroll_y, 0, "inner scroll_list must prevent outer scroll_area double-scroll");
+
+    assert!(h.scroll(Some("inner_tv"), 2.0, |f| {
+        draw(f, &mut outer, &mut inner_sa, &mut inner_sl, &mut tv_scroll)
+    }));
+    assert!(tv_scroll > 0);
+    assert_eq!(outer.scroll_y, 0, "inner text_view must prevent outer scroll_area double-scroll");
+}
+
+#[test]
+fn regression_ime_commit_long_cjk_and_batched_key() {
+    let mut h = TestHarness::new_logical(420, 160, 1).unwrap();
+    let mut buf = String::new();
+    let long_cjk = "日本語の長い変換確定テスト文字列二十文字以上です";
+    assert!(long_cjk.len() > 32);
+
+    let draw = |f: &mut UiFrame<'_, '_>, buf: &mut String| {
+        f.col("root", 420, 160, 8, 8, |f| {
+            let _ = f.text_input("ti", buf, 256, None, 380);
+        });
+    };
+
+    h.frame(|f| draw(f, &mut buf));
+    assert!(h.click("ti", |f| draw(f, &mut buf)));
+    h.ime_commit(long_cjk);
+    h.ui.key(b'!' as u32, 0, "!");
+    h.frame(|f| draw(f, &mut buf));
+    assert_eq!(buf, format!("{long_cjk}!"));
+}
+
+#[test]
+fn regression_stepper_minus_paste_and_alt_logo_mods() {
+    let mut h = TestHarness::new_logical(360, 160, 1).unwrap();
+    h.ui.set_clipboard(Some(Box::new(MemoryClipboard {
+        text: "-3".to_string(),
+    })));
+    let mut val = -5i32;
+
+    let draw = |f: &mut UiFrame<'_, '_>, val: &mut i32| {
+        f.col("root", 360, 160, 8, 8, |f| {
+            let _ = f.stepper_i("stp", "Offset", val, -100, 100, 1);
+        });
+    };
+
+    h.frame(|f| draw(f, &mut val));
+    h.ui.set_focus("stp");
+
+    h.ui.key(b'1' as u32, MOD_ALT, "1");
+    h.frame(|f| draw(f, &mut val));
+    assert_eq!(val, -5);
+    h.ui.key(KEY_LEFT, MOD_ALT, "");
+    h.frame(|f| draw(f, &mut val));
+    assert_eq!(val, -5);
+    h.ui.key(KEY_UP, MOD_LOGO, "");
+    h.frame(|f| draw(f, &mut val));
+    assert_eq!(val, -5);
+
+    let stp_r = h.find("stp").unwrap().rect;
+    h.click_xy(stp_r.x + stp_r.w / 2, stp_r.y + stp_r.h / 2, |f| draw(f, &mut val));
+    h.key(KEY_HOME, 0, |f| draw(f, &mut val));
+    h.ui.key(b'-' as u32, 0, "-");
+    h.frame(|f| draw(f, &mut val));
+    h.key(b'v' as u32, MOD_CTRL, |f| draw(f, &mut val));
+    h.key(KEY_RETURN, 0, |f| draw(f, &mut val));
+    assert_eq!(val, -5, "typing '-' or pasting '-3' before '-' must not corrupt buffer");
+}
+
+#[test]
+fn regression_canvas_delta_toast_dedup_and_convenience_helpers() {
+    let mut h = TestHarness::new_logical(360, 200, 2).unwrap();
+    assert_eq!(h.w, 720);
+    assert_eq!(h.h, 400);
+    assert_eq!(h.scale, 2);
+
+    let mut deltas = Vec::new();
+    let mut dropped = None;
+    let mut measured_w = 0;
+
+    let draw = |f: &mut UiFrame<'_, '_>,
+                deltas: &mut Vec<(i32, i32, i32, i32)>,
+                dropped: &mut Option<String>,
+                measured_w: &mut i32| {
+        let th = f.ui.theme;
+        f.topbar("tb", 32, |f| {
+            *measured_w = f.measure_text_w("Status");
+            f.right_label("rl", "Status", th.text_sec);
+        });
+        f.body("body", 0, 8, 8, |f| {
+            f.canvas("cv", 200, 100, |f, cs| {
+                deltas.push((cs.delta_x, cs.delta_y, cs.drag_dx, cs.drag_dy));
+                f.cell_text_right(cs.rect, "Right", th.text_pri);
+                if let Some(d) = f.take_drop_str(cs.rect) {
+                    *dropped = Some(d.as_str().to_string());
+                }
+            });
+        });
+        f.toast_draw();
+        f.toast_draw();
+    };
+
+    h.ui.set_time(1000);
+    h.ui.toast("Saved", 5000);
+    h.frame(|f| draw(f, &mut deltas, &mut dropped, &mut measured_w));
+    assert!(measured_w > 0);
+    assert_eq!(
+        h.ui.nodes().iter().filter(|n| n.id == "_toast").count(),
+        1,
+        "duplicate toast_draw calls must not emit duplicate _toast nodes"
+    );
+    h.assert_clean();
+
+    let cv_r = h.find("cv").unwrap().rect;
+    deltas.clear();
+    h.ui.mouse_button(cv_r.x + 20, cv_r.y + 20, BTN_LEFT, true);
+    h.frame(|f| draw(f, &mut deltas, &mut dropped, &mut measured_w));
+    assert_eq!(deltas.last().copied(), Some((0, 0, 0, 0)));
+
+    h.ui.mouse_move(cv_r.x + 30, cv_r.y + 24);
+    h.ui.mouse_move(cv_r.x + 35, cv_r.y + 30);
+    h.frame(|f| draw(f, &mut deltas, &mut dropped, &mut measured_w));
+    assert_eq!(deltas.last().copied(), Some((15, 10, 15, 10)));
+
+    h.frame(|f| draw(f, &mut deltas, &mut dropped, &mut measured_w));
+    assert_eq!(deltas.last().copied(), Some((0, 0, 15, 10)));
+
+    h.ui.mouse_move(cv_r.x + 40, cv_r.y + 32);
+    h.frame(|f| draw(f, &mut deltas, &mut dropped, &mut measured_w));
+    assert_eq!(deltas.last().copied(), Some((5, 2, 20, 12)));
+
+    h.ui.mouse_button(cv_r.x + 40, cv_r.y + 32, BTN_LEFT, false);
+    h.ui.drop_files(cv_r.x + 10, cv_r.y + 10, "file:///tmp/a%20b.png");
+    h.frame(|f| draw(f, &mut deltas, &mut dropped, &mut measured_w));
+    assert_eq!(dropped.as_deref(), Some("file:///tmp/a%20b.png"));
+    assert_eq!(
+        kbit_core::decode_uri(dropped.as_deref().unwrap()).as_deref(),
+        Some("/tmp/a b.png")
+    );
 }

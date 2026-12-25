@@ -15,7 +15,6 @@ const fn clamp_i32(v: i64) -> i32 {
     }
 }
 
-#[inline(always)]
 fn fill_rect_raw(px: &mut [u32], stride: i32, d: Rect, col: u32) {
     if d.w <= 0 || d.h <= 0 {
         return;
@@ -743,19 +742,6 @@ fn blend_xrgb_chunk8(dst: &mut [u32; 8], src: &[u32; 8], a: u16, inv: u16) {
     }
 }
 
-#[cfg(target_feature = "avx2")]
-#[inline(always)]
-const fn blend_argb_swar_avx2(d: u32, s_rb: u32, s_g: u32, a: u32) -> u32 {
-    let inv = 255 - a;
-    let rb = s_rb * a + (d & 0x00FF_00FF) * inv;
-    let rb = ((rb + 0x0001_0001 + ((rb >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF;
-    let g = s_g * a + ((d >> 8) & 0xFF) * inv;
-    let g = (g + 1 + (g >> 8)) & 0xFF00;
-    let out_a = if a != 0 { 0xFF00_0000 } else { d & 0xFF00_0000 };
-    out_a | rb | g
-}
-
-#[cfg(not(target_feature = "avx2"))]
 #[inline(always)]
 fn blend_alpha_chunk8<const IS_RGBA: bool, const HAS_GA: bool>(
     dst: &mut [u32; 8],
@@ -792,8 +778,9 @@ fn blend_alpha_chunk8<const IS_RGBA: bool, const HAS_GA: bool>(
             s_lo[i * 2 + 1] = sw[i * 2] & 0x00FF;
         }
     } else {
-        for j in 0..16 {
-            s_lo[j] = sw[j] & 0x00FF;
+        for i in 0..8 {
+            s_lo[i * 2] = sw[i * 2] & 0x00FF;
+            s_lo[i * 2 + 1] = sw[i * 2 + 1] & 0x00FF;
         }
     }
     let mut ow = [0u16; 16];
@@ -876,14 +863,6 @@ fn blend_row(dst: &mut [u32], src: &[u32], fmt: ImgFmt, ga: u8) {
         (ImgFmt::Argb8888, 255) => {
             let (dc, dr) = dst.as_chunks_mut::<8>();
             let (sc, sr) = src.as_chunks::<8>();
-            #[cfg(target_feature = "avx2")]
-            for (d, s) in dc.iter_mut().zip(sc.iter()) {
-                for i in 0..8 {
-                    let sp = s[i];
-                    d[i] = blend_argb_swar_avx2(d[i], sp & 0x00FF_00FF, (sp >> 8) & 0xFF, sp >> 24);
-                }
-            }
-            #[cfg(not(target_feature = "avx2"))]
             for (d, s) in dc.iter_mut().zip(sc.iter()) {
                 blend_alpha_chunk8::<false, false>(d, s, 255);
             }
@@ -895,19 +874,6 @@ fn blend_row(dst: &mut [u32], src: &[u32], fmt: ImgFmt, ga: u8) {
             let g16 = a8 as u16;
             let (dc, dr) = dst.as_chunks_mut::<8>();
             let (sc, sr) = src.as_chunks::<8>();
-            #[cfg(target_feature = "avx2")]
-            {
-                let g32 = a8 as u32;
-                for (d, s) in dc.iter_mut().zip(sc.iter()) {
-                    for i in 0..8 {
-                        let sp = s[i];
-                        let v = (sp >> 24) * g32;
-                        let a = (v + 1 + (v >> 8)) >> 8;
-                        d[i] = blend_argb_swar_avx2(d[i], sp & 0x00FF_00FF, (sp >> 8) & 0xFF, a);
-                    }
-                }
-            }
-            #[cfg(not(target_feature = "avx2"))]
             for (d, s) in dc.iter_mut().zip(sc.iter()) {
                 blend_alpha_chunk8::<false, true>(d, s, g16);
             }
@@ -918,15 +884,6 @@ fn blend_row(dst: &mut [u32], src: &[u32], fmt: ImgFmt, ga: u8) {
         (ImgFmt::Rgba8888, 255) => {
             let (dc, dr) = dst.as_chunks_mut::<8>();
             let (sc, sr) = src.as_chunks::<8>();
-            #[cfg(target_feature = "avx2")]
-            for (d, s) in dc.iter_mut().zip(sc.iter()) {
-                for i in 0..8 {
-                    let sp = s[i];
-                    let s_rb = ((sp & 0xFF) << 16) | ((sp >> 16) & 0xFF);
-                    d[i] = blend_argb_swar_avx2(d[i], s_rb, (sp >> 8) & 0xFF, sp >> 24);
-                }
-            }
-            #[cfg(not(target_feature = "avx2"))]
             for (d, s) in dc.iter_mut().zip(sc.iter()) {
                 blend_alpha_chunk8::<true, false>(d, s, 255);
             }
@@ -938,20 +895,6 @@ fn blend_row(dst: &mut [u32], src: &[u32], fmt: ImgFmt, ga: u8) {
             let g16 = a8 as u16;
             let (dc, dr) = dst.as_chunks_mut::<8>();
             let (sc, sr) = src.as_chunks::<8>();
-            #[cfg(target_feature = "avx2")]
-            {
-                let g32 = a8 as u32;
-                for (d, s) in dc.iter_mut().zip(sc.iter()) {
-                    for i in 0..8 {
-                        let sp = s[i];
-                        let v = (sp >> 24) * g32;
-                        let a = (v + 1 + (v >> 8)) >> 8;
-                        let s_rb = ((sp & 0xFF) << 16) | ((sp >> 16) & 0xFF);
-                        d[i] = blend_argb_swar_avx2(d[i], s_rb, (sp >> 8) & 0xFF, a);
-                    }
-                }
-            }
-            #[cfg(not(target_feature = "avx2"))]
             for (d, s) in dc.iter_mut().zip(sc.iter()) {
                 blend_alpha_chunk8::<true, true>(d, s, g16);
             }

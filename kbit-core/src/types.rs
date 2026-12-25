@@ -932,6 +932,12 @@ pub struct PopoverOutcome {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModalOutcome {
+    pub open: bool,
+    pub dismissed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MenuState {
     pub open: bool,
     pub ax: i32,
@@ -1012,6 +1018,8 @@ pub struct CanvasState {
     pub rect: Rect,
     pub local_mx: i32,
     pub local_my: i32,
+    pub delta_x: i32,
+    pub delta_y: i32,
     pub drag_dx: i32,
     pub drag_dy: i32,
     pub hovered: bool,

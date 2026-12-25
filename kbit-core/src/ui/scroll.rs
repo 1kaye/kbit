@@ -557,7 +557,16 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         };
         *scroll_io = ns;
         self.ui.wants_redraw = true;
-        ns != sp
+        if ns != sp {
+            if horiz {
+                self.ui.scroll_delta_x = 0.0;
+            } else {
+                self.ui.scroll_delta = 0.0;
+            }
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn list_nav(
@@ -927,13 +936,13 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
     pub fn scroll_list(
         &mut self,
         id: &str,
-        st: &mut ScrollState,
+        mut st: ScrollState,
         count: usize,
         item_h: i32,
         h: i32,
         mut draw_item: impl FnMut(&mut Self, usize, ListItem),
-    ) {
-        self.scroll_list_begin_internal(id, st, count, item_h, h);
+    ) -> ScrollState {
+        self.scroll_list_begin_internal(id, &mut st, count, item_h, h);
         let base = if !id.is_empty() { id } else { "li" };
         let mut n = base.len().min(42);
         while n > 0 && !base.is_char_boundary(n) {
@@ -946,11 +955,12 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             iid.push_str(prefix);
             iid.push_str("_");
             push_u64(&mut iid, idx as u64);
-            if let Some(item) = self.scroll_list_emit_item(st, idx, iid.as_str(), "") {
+            if let Some(item) = self.scroll_list_emit_item(&mut st, idx, iid.as_str(), "") {
                 draw_item(self, idx, item);
             }
         }
-        self.scroll_list_end_internal(st);
+        self.scroll_list_end_internal(&mut st);
+        st
     }
 
     #[inline]
@@ -1048,7 +1058,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         };
         let mut sx64 = clamp_i64(st.scroll_x as i64, 0, mx);
         let mut sy64 = clamp_i64(st.scroll_y as i64, 0, my);
-        let (vh, vd) = self.sb_drive(
+        let (vh, _vd) = self.sb_drive(
             nid.as_str(),
             "#vsb",
             sbl.vtrack,
@@ -1059,7 +1069,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             &mut sy64,
             layer,
         );
-        let (hh, hd) = self.sb_drive(
+        let (hh, _hd) = self.sb_drive(
             nid.as_str(),
             "#hsb",
             sbl.htrack,
@@ -1070,15 +1080,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             &mut sx64,
             layer,
         );
-        if !vd && !hd {
-            let step = (self.sc_px(28) as f64) * 1.5;
-            if sbl.show_v {
-                let _ = self.apply_wheel(r, false, step, my, &mut sy64, layer);
-            }
-            if sbl.show_h {
-                let _ = self.apply_wheel(r, true, step, mx, &mut sx64, layer);
-            }
-        }
         st.scroll_x = i64_to_int_pos(clamp_i64(sx64, 0, mx));
         st.scroll_y = i64_to_int_pos(clamp_i64(sy64, 0, my));
         if let Some(i) = idx {
@@ -1144,6 +1145,31 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let nid = node_id_at(&self.ui.nodes, st.start_node);
         let sbl = sb_rects(st.rect, self.scale(), st.show_vbar, st.show_hbar);
         let layer = self.layer();
+        if !self.sb_is_dragging(nid.as_str(), "#vsb") && !self.sb_is_dragging(nid.as_str(), "#hsb") {
+            let step = (self.sc_px(28) as f64) * 1.5;
+            let my = if st.content_h > st.view_rect.h {
+                (st.content_h as i64) - (st.view_rect.h as i64)
+            } else {
+                0
+            };
+            let mx = if st.content_w > st.view_rect.w {
+                (st.content_w as i64) - (st.view_rect.w as i64)
+            } else {
+                0
+            };
+            if sbl.show_v && my > 0 {
+                let mut sy64 = clamp_i64(st.scroll_y as i64, 0, my);
+                if self.apply_wheel(st.rect, false, step, my, &mut sy64, layer) {
+                    st.scroll_y = i64_to_int_pos(clamp_i64(sy64, 0, my));
+                }
+            }
+            if sbl.show_h && mx > 0 {
+                let mut sx64 = clamp_i64(st.scroll_x as i64, 0, mx);
+                if self.apply_wheel(st.rect, true, step, mx, &mut sx64, layer) {
+                    st.scroll_x = i64_to_int_pos(clamp_i64(sx64, 0, mx));
+                }
+            }
+        }
         self.sb_draw_pair(
             nid.as_str(),
             "#vsb",
@@ -1167,17 +1193,18 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
     pub fn scroll_area(
         &mut self,
         id: &str,
-        st: &mut ScrollAreaState,
+        mut st: ScrollAreaState,
         w: i32,
         h: i32,
         content_w: i32,
         content_h: i32,
         body: impl FnOnce(&mut Self),
-    ) {
-        if self.scroll_area_begin_internal(id, st, w, h, content_w, content_h) {
+    ) -> ScrollAreaState {
+        if self.scroll_area_begin_internal(id, &mut st, w, h, content_w, content_h) {
             body(self);
-            self.scroll_area_end_internal(st);
+            self.scroll_area_end_internal(&mut st);
         }
+        st
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1836,7 +1863,7 @@ mod tests {
         let depth_before = f.ui.stack.len();
         let clip_before = f.canvas_meta().clip;
         let mut ran = false;
-        f.scroll_area("sa", &mut sa, 4, 4, 100, 100, |_f| {
+        sa = f.scroll_area("sa", sa, 4, 4, 100, 100, |_f| {
             ran = true;
         });
         assert!(!ran);

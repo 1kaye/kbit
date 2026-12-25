@@ -347,6 +347,16 @@ impl TestHarness {
         })
     }
 
+    pub fn new_logical(w: i32, h: i32, scale: i32) -> Option<Self> {
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let sc = clamp_font_scale(scale);
+        let pw = w.checked_mul(sc)?;
+        let ph = h.checked_mul(sc)?;
+        Self::new(pw, ph, sc)
+    }
+
     pub fn resize(&mut self, w: i32, h: i32, scale: i32) -> bool {
         if w <= 0 || h <= 0 || w > PNG_MAX_DIM || h > PNG_MAX_DIM {
             return false;

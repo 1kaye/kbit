@@ -1,15 +1,17 @@
 use crate::draw;
 use crate::font;
 use crate::types::{
-    BTN_LEFT, BTN_RIGHT, Canvas, CanvasMeta, Cursor, FONT_H, FONT_W, IdStr, KEY_DOWN, KEY_ESCAPE,
-    KEY_SPACE, KEY_UP, LabelStr, LayoutDir, Rect, SmallStr, UI_MAX_STACK, UI_OVERLAY_STACK_MAX,
-    WidgetKind, fnv1a, is_enter_key,
+    BTN_LEFT, BTN_RIGHT, Canvas, CanvasMeta, Cursor, FONT_H, FONT_W, IdStr, KEY_DOWN, KEY_END,
+    KEY_ESCAPE, KEY_HOME, KEY_PAGE_DOWN, KEY_PAGE_UP, KEY_SPACE, KEY_UP, LabelStr, LayoutDir,
+    ModalOutcome, Rect, SmallStr, UI_MAX_STACK, UI_OVERLAY_STACK_MAX, WidgetKind, fnv1a,
+    is_enter_key,
 };
 use crate::ui::UiFrame;
 use core::fmt::Write as _;
 
 const MENU_MAX_ITEMS: usize = 32;
-const DD_MAX_OPTS: usize = 64;
+const DD_VISIBLE_MAX: usize = 16;
+const DD_MAX_ROWS: usize = 10;
 const DD_MAX_DEFERRED: usize = 4;
 const POP_SCRATCH_MAX_PX: usize = 480 * 360;
 const POP_MAX_DEFERRED: usize = 4;
@@ -54,8 +56,10 @@ struct DefDd {
     item_h: i32,
     cur_idx: i32,
     kb_idx: i32,
-    opt_count: usize,
-    opts: [LabelStr; DD_MAX_OPTS],
+    scroll_idx: usize,
+    total_count: usize,
+    vis_count: usize,
+    opts: [LabelStr; DD_VISIBLE_MAX],
 }
 
 impl Default for DefDd {
@@ -71,8 +75,10 @@ impl Default for DefDd {
             item_h: 0,
             cur_idx: 0,
             kb_idx: 0,
-            opt_count: 0,
-            opts: [LabelStr::new(); DD_MAX_OPTS],
+            scroll_idx: 0,
+            total_count: 0,
+            vis_count: 0,
+            opts: [LabelStr::new(); DD_VISIBLE_MAX],
         }
     }
 }
@@ -139,8 +145,8 @@ pub(crate) struct OverlayRuntime {
     def_pop_count: usize,
     pop_rec: [PopRec; POP_STACK_MAX],
     pop_rec_depth: usize,
-    pop_off_x: i32,
-    pop_off_y: i32,
+    pub(crate) pop_off_x: i32,
+    pub(crate) pop_off_y: i32,
 
     def_menu: Vec<DefMenu>,
     def_dd: Vec<DefDd>,
@@ -149,18 +155,19 @@ pub(crate) struct OverlayRuntime {
 
     cur_ov_rects: [Rect; UI_OVERLAY_STACK_MAX],
     cur_ov_base_layer: [i32; UI_OVERLAY_STACK_MAX],
+    cur_ov_layers: [i32; UI_OVERLAY_STACK_MAX],
+    cur_ov_anchors: [Rect; UI_OVERLAY_STACK_MAX],
     cur_ov_count: usize,
-
-    last_dd_open_prev: bool,
-    last_dd_open_cur: bool,
-    last_dd_layer: i32,
-    last_dd_win_pop: Rect,
+    pub(crate) prev_ov_layers: [i32; UI_OVERLAY_STACK_MAX],
+    pub(crate) prev_ov_anchors: [Rect; UI_OVERLAY_STACK_MAX],
+    pub(crate) block_below_layer: i32,
 
     ctx: CtxState,
 
-    dd_has_state: bool,
-    dd_id: IdStr,
+    dd_open_id: IdStr,
+    dd_scroll_idx: usize,
     dd_kb_idx: i32,
+    dd_seen_this_frame: bool,
 
     tt_last_valid: bool,
     tt_last_target: Rect,
@@ -202,6 +209,8 @@ impl OverlayRuntime {
         self.pop_off_x = 0;
         self.pop_off_y = 0;
         self.cur_ov_count = 0;
+        self.block_below_layer = 0;
+        self.dd_seen_this_frame = false;
     }
 
     #[inline(always)]
@@ -259,22 +268,40 @@ impl OverlayRuntime {
         }
     }
 
-    fn record_rect(&mut self, win_r: Rect, base_layer: i32) {
+    fn record_rect(&mut self, win_r: Rect, anc_win_r: Rect, base_layer: i32, layer: i32) {
         if self.cur_ov_count < UI_OVERLAY_STACK_MAX {
             self.cur_ov_rects[self.cur_ov_count] = win_r;
             self.cur_ov_base_layer[self.cur_ov_count] = base_layer;
+            self.cur_ov_layers[self.cur_ov_count] = layer.max(1);
+            self.cur_ov_anchors[self.cur_ov_count] = anc_win_r;
             self.cur_ov_count += 1;
         }
     }
 
-    fn dd_is_state(&self, nid: &str) -> bool {
-        self.dd_has_state && self.dd_id.eq_str(nid)
+    #[inline(always)]
+    fn block_below(&mut self, layer: i32) {
+        if layer > self.block_below_layer {
+            self.block_below_layer = layer;
+        }
     }
 
-    fn dd_set_state(&mut self, nid: &str, kb: i32) {
-        self.dd_has_state = true;
-        self.dd_id.set(nid);
-        self.dd_kb_idx = kb;
+    #[inline(always)]
+    fn dd_is_open(&self, nid: &str) -> bool {
+        !nid.is_empty() && !self.dd_open_id.is_empty() && self.dd_open_id.eq_str(nid)
+    }
+
+    fn dd_open(&mut self, nid: &str, kb: usize, vis_rows: usize, total: usize) {
+        self.dd_open_id.set(nid);
+        self.dd_kb_idx = kb as i32;
+        let max_scroll = total.saturating_sub(vis_rows);
+        self.dd_scroll_idx = kb.saturating_sub(vis_rows / 2).min(max_scroll);
+    }
+
+    #[inline(always)]
+    fn dd_close(&mut self) {
+        self.dd_open_id.clear();
+        self.dd_scroll_idx = 0;
+        self.dd_kb_idx = 0;
     }
 }
 
@@ -621,23 +648,29 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let accent = self.ui.theme.accent;
         let text_pri = self.ui.theme.text_pri;
         let text_sec = self.ui.theme.text_sec;
+        let scroll_trk = self.ui.theme.scroll_trk;
+        let scroll_thm = self.ui.theme.scroll_thm;
         let mx = self.ui.mouse_x;
         let my = self.ui.mouse_y;
         let mouse_in = self.ui.mouse_in;
+        let scrollable = dd.total_count > dd.vis_count && dd.vis_count > 0;
+        let sb_w = if scrollable { 6 * sc } else { 0 };
+        let item_w = (pop.w - sc * 2 - sb_w).max(0);
 
-        for i in 0..dd.opt_count {
+        for i in 0..dd.vis_count {
+            let abs_i = dd.scroll_idx + i;
             let ir = Rect::new(
                 pop.x + sc,
                 pop.y + dd.item_pad_y + (i as i32) * dd.item_h,
-                pop.w - sc * 2,
+                item_w,
                 dd.item_h,
             );
             if ir.y + ir.h > pop.y + pop.h - sc {
                 break;
             }
             let ih = mouse_in && ir.contains(mx, my);
-            let cur = i as i32 == dd.cur_idx;
-            let kb = i as i32 == dd.kb_idx;
+            let cur = abs_i as i32 == dd.cur_idx;
+            let kb = abs_i as i32 == dd.kb_idx;
             if ih || kb {
                 draw::rect(&mut self.canvas, ir, if kb { row_sel } else { row_hover });
             }
@@ -655,14 +688,32 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                 &mut self.canvas,
                 ir.x + dd.pad_x,
                 ir.y + (ir.h - FONT_H * sc) / 2,
-                ir.w - dd.pad_x * 2,
+                (ir.w - dd.pad_x * 2).max(0),
                 dd.opts[i].as_str(),
                 fg,
+            );
+        }
+        if scrollable {
+            let sb_r = Rect::new(
+                pop.x + pop.w - sc - 4 * sc,
+                pop.y + dd.item_pad_y,
+                3 * sc,
+                (dd.vis_count as i32) * dd.item_h,
+            );
+            draw::scrollbar(
+                &mut self.canvas,
+                sb_r,
+                dd.total_count.min(i32::MAX as usize) as i32,
+                dd.vis_count as i32,
+                dd.scroll_idx.min(i32::MAX as usize) as i32,
+                scroll_trk,
+                scroll_thm,
             );
         }
         self.canvas.clip = prev;
     }
 
+    #[inline(never)]
     pub(crate) fn overlay_draw_deferred(&mut self) {
         while self.ui.overlay_rt.pop_rec_depth > 0 {
             self.popover_end_internal();
@@ -718,10 +769,13 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             }
             let out_i = self.ui.prev_overlay_count;
             self.ui.prev_overlay_rects[out_i] = self.ui.overlay_rt.cur_ov_rects[i];
+            self.ui.overlay_rt.prev_ov_layers[out_i] = self.ui.overlay_rt.cur_ov_layers[i];
+            self.ui.overlay_rt.prev_ov_anchors[out_i] = self.ui.overlay_rt.cur_ov_anchors[i];
             self.ui.prev_overlay_count += 1;
         }
-        self.ui.overlay_rt.last_dd_open_prev = self.ui.overlay_rt.last_dd_open_cur;
-        self.ui.overlay_rt.last_dd_open_cur = false;
+        if !self.ui.overlay_rt.dd_seen_this_frame {
+            self.ui.overlay_rt.dd_close();
+        }
         self.ui.overlay_rt.clear_deferred();
     }
 
@@ -733,6 +787,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         self.ui.modal_active = true;
         self.ui.modal_depth += 1;
         self.ui.overlay_hit_block = false;
+        self.ui.overlay_rt.block_below_layer = 0;
         if self.ui.modal_input_stashed {
             self.ui.mouse_pressed = self.ui.stash_mouse_pressed;
             self.ui.mouse_pressed_mask = self.ui.stash_mouse_pressed_mask;
@@ -740,6 +795,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             self.ui.has_key = self.ui.stash_has_key;
             self.ui.scroll_delta = self.ui.stash_scroll_delta;
             self.ui.scroll_delta_x = self.ui.stash_scroll_delta_x;
+            self.ui.ime_commit = self.ui.core_rt.stash_ime_commit;
+            self.ui.core_rt.stash_ime_commit.clear();
             self.ui.modal_input_stashed = false;
         }
 
@@ -848,13 +905,34 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         h: i32,
         open: bool,
         body: impl FnOnce(&mut Self),
-    ) {
+    ) -> ModalOutcome {
         if !open {
-            return;
+            return ModalOutcome {
+                open: false,
+                dismissed: false,
+            };
         }
         self.modal_begin_internal(id, title, w, h);
         body(self);
+        let dismissed = if self.ui.has_key
+            && !self.ui.key_consumed
+            && self.ui.key_sym == KEY_ESCAPE
+        {
+            self.ui.has_key = false;
+            self.ui.key_consumed = true;
+            self.ui.wants_redraw = true;
+            if self.ui.modal_depth == 1 {
+                self.ui.modal_active = false;
+            }
+            true
+        } else {
+            false
+        };
         self.modal_end_internal();
+        ModalOutcome {
+            open: !dismissed,
+            dismissed,
+        }
     }
 
     fn popover_begin_internal(
@@ -880,10 +958,28 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let off_x = self.ui.overlay_rt.pop_off_x;
         let off_y = self.ui.overlay_rt.pop_off_y;
         let win_r = Rect::new(r.x.saturating_add(off_x), r.y.saturating_add(off_y), r.w, r.h);
-        let child_dd = self.ui.overlay_rt.last_dd_open_prev
-            && self.ui.overlay_rt.last_dd_layer > self.layer();
+        let anc_win_r = Rect::new(
+            anchor.x.saturating_add(off_x),
+            anchor.y.saturating_add(off_y),
+            anchor.w,
+            anchor.h,
+        );
+        let my_layer = self.layer() + 1;
+        let n_prev_ov = self.ui.prev_overlay_count.min(UI_OVERLAY_STACK_MAX);
+        let mut child_ov = false;
+        let mut in_child_ov = false;
+        let wmx = self.ui.mouse_x.saturating_add(off_x);
+        let wmy = self.ui.mouse_y.saturating_add(off_y);
+        for i in 0..n_prev_ov {
+            if self.ui.overlay_rt.prev_ov_layers[i].max(1) > my_layer {
+                child_ov = true;
+                if self.ui.mouse_in && self.ui.prev_overlay_rects[i].contains(wmx, wmy) {
+                    in_child_ov = true;
+                }
+            }
+        }
 
-        if self.ui.has_key && self.ui.key_sym == KEY_ESCAPE && !child_dd {
+        if self.ui.has_key && self.ui.key_sym == KEY_ESCAPE && !child_ov {
             *open = false;
             self.ui.has_key = false;
             self.ui.key_consumed = true;
@@ -893,15 +989,10 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let press = self.ui.mouse_pressed(BTN_LEFT) || self.ui.mouse_pressed(BTN_RIGHT);
         let in_pop = self.ui.mouse_in && r.contains(self.ui.mouse_x, self.ui.mouse_y);
         let in_anc = self.ui.mouse_in && anchor.contains(self.ui.mouse_x, self.ui.mouse_y);
-        let in_dd = child_dd
-            && self.ui.mouse_in
-            && self.ui.overlay_rt.last_dd_win_pop.contains(
-                self.ui.mouse_x.saturating_add(off_x),
-                self.ui.mouse_y.saturating_add(off_y),
-            );
-        if press && !in_pop && !in_anc && !in_dd {
+        if press && !in_pop && !in_anc && !in_child_ov {
             *open = false;
             self.ui.overlay_hit_block = true;
+            self.ui.overlay_rt.block_below(my_layer);
             self.ui.wants_redraw = true;
             return false;
         }
@@ -909,9 +1000,11 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let nid = self.ui.make_id(id);
         self.overlay_push_layer(nid.as_str(), r);
         let modal_d = self.ui.modal_depth;
-        self.ui.overlay_rt.record_rect(win_r, modal_d);
+        let cur_layer = self.layer();
+        self.ui.overlay_rt.record_rect(win_r, anc_win_r, modal_d, cur_layer);
         if in_pop {
             self.ui.overlay_hit_block = true;
+            self.ui.overlay_rt.block_below(cur_layer);
         }
 
         let pixels = if r.w > 0 && r.h > 0 {
@@ -1136,6 +1229,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                 self.ui.overlay_rt.ctx.has_state = false;
                 self.ui.overlay_rt.ctx.kb_idx = -1;
                 self.ui.overlay_hit_block = true;
+                let my_layer = self.layer() + 1;
+                self.ui.overlay_rt.block_below(my_layer);
                 self.ui.wants_redraw = true;
                 return false;
             }
@@ -1181,6 +1276,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         );
         if in_last || fresh {
             self.ui.overlay_hit_block = true;
+            let cur_layer = self.layer();
+            self.ui.overlay_rt.block_below(cur_layer);
         }
         true
     }
@@ -1231,6 +1328,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             self.ui.overlay_rt.ctx.kb_idx = -1;
             self.ui.overlay_rt.ctx.dismissed_by_item = true;
             self.ui.overlay_hit_block = true;
+            let cur_layer = self.layer();
+            self.ui.overlay_rt.block_below(cur_layer);
             self.ui.wants_redraw = true;
             return true;
         }
@@ -1319,12 +1418,13 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         }
         self.overlay_set_public(cur_id.as_str(), r);
         let modal_d = self.ui.modal_depth;
-        self.ui.overlay_rt.record_rect(win_r, modal_d);
+        let layer = self.layer();
+        self.ui.overlay_rt.record_rect(win_r, Rect::ZERO, modal_d, layer);
         if self.ui.mouse_in && r.contains(self.ui.mouse_x, self.ui.mouse_y) {
             self.ui.overlay_hit_block = true;
+            self.ui.overlay_rt.block_below(layer);
         }
 
-        let layer = self.layer();
         let mouse_in = self.ui.mouse_in;
         let mx = self.ui.mouse_x;
         let my = self.ui.mouse_y;
@@ -1385,12 +1485,11 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         label: &str,
         options: &[&str],
         idx: &mut usize,
-        open: &mut bool,
     ) -> bool {
         if options.is_empty() {
             return false;
         }
-        let count = options.len().min(DD_MAX_OPTS);
+        let count = options.len();
         if *idx >= count {
             *idx = count - 1;
         }
@@ -1398,7 +1497,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let sc = self.scale();
         let px = self.sc_px(10);
         let mut max_ow = 0;
-        for &opt in &options[..count] {
+        for &opt in options {
             let ow = font::text_width(opt, sc);
             if ow > max_ow {
                 max_ow = ow;
@@ -1412,49 +1511,67 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
 
         let nidx = self.add_node(id, label, WidgetKind::Dropdown, box_r, true);
         let nid = nidx.map_or(IdStr::new(), |i| self.ui.nodes[i].id);
+        let clip_vis = !box_r.intersect(self.canvas_meta().clip).is_empty();
+        let mut is_open = self.ui.overlay_rt.dd_is_open(nid.as_str());
+        if is_open && !clip_vis {
+            self.ui.overlay_rt.dd_close();
+            is_open = false;
+        }
+
+        let ipy = self.sc_px(4);
+        let ih = FONT_H * sc + self.sc_px(8);
+        let avail_h = (self.canvas.h - self.sc_px(8)).max(ih + ipy * 2);
+        let max_fit = (((avail_h - ipy * 2).max(ih)) / ih).max(1) as usize;
+        let vis_rows = count.min(DD_MAX_ROWS).min(DD_VISIBLE_MAX).min(max_fit);
+
         let hov = self.hit_visible(box_r);
         let mut foc = self.ui.is_focused(nid.as_str());
         let mut changed = false;
         let mut just_opened = false;
+        let parent_layer = self.layer();
 
         if hov {
             self.ui.cursor = Cursor::Pointer;
             if self.ui.mouse_pressed(BTN_LEFT) {
-                *open = !*open;
                 self.ui.set_focus_id(nid.as_str());
                 foc = true;
                 self.ui.wants_redraw = true;
-                if *open {
+                if is_open {
+                    self.ui.overlay_rt.dd_close();
+                    is_open = false;
+                    self.ui.overlay_hit_block = true;
+                    self.ui.overlay_rt.block_below(parent_layer + 1);
+                } else {
+                    self.ui.overlay_rt.dd_open(nid.as_str(), *idx, vis_rows, count);
+                    is_open = true;
                     just_opened = true;
-                    self.ui.overlay_rt.dd_set_state(nid.as_str(), *idx as i32);
-                } else if self.ui.overlay_rt.dd_is_state(nid.as_str()) {
-                    self.ui.overlay_rt.dd_has_state = false;
                 }
             }
         }
         if foc
-            && !*open
+            && !is_open
+            && clip_vis
             && self.ui.has_key
             && (is_enter_key(self.ui.key_sym)
                 || self.ui.key_sym == KEY_SPACE
                 || self.ui.key_sym == KEY_DOWN
                 || self.ui.key_sym == KEY_UP)
         {
-            *open = true;
+            self.ui.overlay_rt.dd_open(nid.as_str(), *idx, vis_rows, count);
+            is_open = true;
             just_opened = true;
-            self.ui.overlay_rt.dd_set_state(nid.as_str(), *idx as i32);
             self.ui.has_key = false;
             self.ui.key_consumed = true;
             self.ui.wants_redraw = true;
         }
 
         let cur = options[*idx];
-        let bg = if hov || *open {
+        let bg = if hov || is_open {
             self.ui.theme.pill_hover
         } else {
             self.ui.theme.pill_bg
         };
-        let bdr = if foc || *open {
+        let bdr = if foc || is_open {
             self.ui.theme.accent
         } else {
             self.ui.theme.pill_bdr
@@ -1465,7 +1582,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let cx = box_r.x + box_r.w - px - FONT_W * sc;
         let ow = cx - (box_r.x + px) - FONT_W * sc;
         let cur_tw = font::text_width(cur, sc);
-        let arrow = if *open { "^" } else { "v" };
+        let arrow = if is_open { "^" } else { "v" };
         self.with_canvas(|c| {
             draw::rect(c, box_r, bg);
             draw::rect_outline(c, box_r, bdr, sc);
@@ -1475,131 +1592,196 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             }
         });
 
-        if *open {
-            let ipy = self.sc_px(4);
-            let ih = FONT_H * sc + self.sc_px(8);
-            let ph64 = (ipy as i64) * 2 + (count as i64) * (ih as i64);
+        if is_open {
+            let ph64 = (ipy as i64) * 2 + (vis_rows as i64) * (ih as i64);
             let ph = ph64.min((i32::MAX / 2) as i64) as i32;
             let pop = self.anchor_popup_rect(box_r, box_r.w, ph);
+            let actual_vis = ((((pop.h - ipy * 2).max(ih)) / ih).max(1) as usize)
+                .min(vis_rows)
+                .min(count);
+            let max_scroll = count.saturating_sub(actual_vis);
             let in_pop = self.ui.mouse_in && pop.contains(self.ui.mouse_x, self.ui.mouse_y);
             let in_btn = self.ui.mouse_in && box_r.contains(self.ui.mouse_x, self.ui.mouse_y);
             let lp = self.ui.mouse_pressed(BTN_LEFT);
             let rp = self.ui.mouse_pressed(BTN_RIGHT);
 
-            if !self.ui.overlay_rt.dd_is_state(nid.as_str()) {
-                self.ui.overlay_rt.dd_set_state(nid.as_str(), *idx as i32);
-            }
             if self.ui.overlay_rt.dd_kb_idx < 0 {
                 self.ui.overlay_rt.dd_kb_idx = 0;
             }
             if self.ui.overlay_rt.dd_kb_idx >= count as i32 {
                 self.ui.overlay_rt.dd_kb_idx = (count as i32) - 1;
             }
+            if self.ui.overlay_rt.dd_scroll_idx > max_scroll {
+                self.ui.overlay_rt.dd_scroll_idx = max_scroll;
+            }
 
-            let ka = if !just_opened {
-                self.popup_poll_list_key(true)
-            } else {
-                0
-            };
-            if ka == 3 {
-                *open = false;
-                self.ui.overlay_rt.dd_has_state = false;
-            } else if !just_opened && (lp || rp) && !in_pop && !in_btn {
-                *open = false;
-                self.ui.overlay_rt.dd_has_state = false;
-                self.ui.overlay_hit_block = true;
-                self.ui.wants_redraw = true;
-            } else {
-                if ka == 1 || ka == -1 {
-                    let c_i32 = count as i32;
-                    self.ui.overlay_rt.dd_kb_idx =
-                        (self.ui.overlay_rt.dd_kb_idx + ka + c_i32) % c_i32;
-                } else if ka == 2 {
-                    *idx = self.ui.overlay_rt.dd_kb_idx as usize;
+            let mut dismissed = false;
+            if !just_opened && self.ui.has_key {
+                let sym = self.ui.key_sym;
+                let mut kb = self.ui.overlay_rt.dd_kb_idx as usize;
+                let mut key_used = true;
+                if sym == KEY_ESCAPE {
+                    self.ui.overlay_rt.dd_close();
+                    is_open = false;
+                    dismissed = true;
+                } else if sym == KEY_DOWN {
+                    kb = (kb + 1) % count;
+                } else if sym == KEY_UP {
+                    kb = (kb + count - 1) % count;
+                } else if sym == KEY_PAGE_DOWN {
+                    kb = (kb + actual_vis).min(count - 1);
+                } else if sym == KEY_PAGE_UP {
+                    kb = kb.saturating_sub(actual_vis);
+                } else if sym == KEY_HOME {
+                    kb = 0;
+                } else if sym == KEY_END {
+                    kb = count - 1;
+                } else if is_enter_key(sym) || sym == KEY_SPACE {
+                    *idx = kb;
                     changed = *idx != old_idx;
-                    *open = false;
-                    self.ui.overlay_rt.dd_has_state = false;
+                    self.ui.overlay_rt.dd_close();
+                    is_open = false;
+                    dismissed = true;
+                } else {
+                    key_used = false;
                 }
-
-                if *open {
-                    for i in 0..count {
-                        let ir = Rect::new(
-                            pop.x + sc,
-                            pop.y + ipy + (i as i32) * ih,
-                            pop.w - sc * 2,
-                            ih,
-                        );
-                        if ir.y + ir.h > pop.y + pop.h - sc {
-                            break;
+                if key_used {
+                    self.ui.has_key = false;
+                    self.ui.key_consumed = true;
+                    self.ui.wants_redraw = true;
+                    if is_open {
+                        self.ui.overlay_rt.dd_kb_idx = kb as i32;
+                        let mut sc_i = self.ui.overlay_rt.dd_scroll_idx;
+                        if kb < sc_i {
+                            sc_i = kb;
+                        } else if kb >= sc_i + actual_vis {
+                            sc_i = kb + 1 - actual_vis;
                         }
-                        if self.ui.mouse_in && ir.contains(self.ui.mouse_x, self.ui.mouse_y) {
-                            self.ui.cursor = Cursor::Pointer;
-                            self.ui.overlay_rt.dd_kb_idx = i as i32;
-                            if !just_opened && lp {
-                                *idx = i;
-                                changed = *idx != old_idx;
-                                *open = false;
-                                self.ui.overlay_rt.dd_has_state = false;
-                                self.ui.overlay_hit_block = true;
-                                self.ui.wants_redraw = true;
-                            }
-                            break;
-                        }
+                        self.ui.overlay_rt.dd_scroll_idx = sc_i.min(max_scroll);
                     }
                 }
+            }
 
-                if *open {
-                    let mid = crate::ui::scroll::make_suffixed_id(nid.as_str(), "_menu");
-                    let pushed = self.ui.overlay_depth >= 0
-                        && (self.ui.overlay_depth as usize) < UI_OVERLAY_STACK_MAX;
-                    if pushed {
-                        self.overlay_push_layer(mid.as_str(), pop);
+            if is_open && !dismissed && !just_opened && (lp || rp) && !in_pop && !in_btn {
+                self.ui.overlay_rt.dd_close();
+                is_open = false;
+                self.ui.overlay_hit_block = true;
+                self.ui.overlay_rt.block_below(parent_layer + 1);
+                self.ui.wants_redraw = true;
+            }
+
+            if is_open && in_pop && self.ui.scroll_delta != 0.0 && self.ui.scroll_delta.is_finite() {
+                if max_scroll > 0 {
+                    let d = self.ui.scroll_delta.clamp(-1e4, 1e4);
+                    let mut step = (d * 2.0).round() as isize;
+                    if step == 0 {
+                        step = if d > 0.0 { 1 } else { -1 };
                     }
-                    if in_pop {
-                        self.ui.overlay_hit_block = true;
-                    }
-                    let wp = Rect::new(
-                        pop.x.saturating_add(self.ui.overlay_rt.pop_off_x),
-                        pop.y.saturating_add(self.ui.overlay_rt.pop_off_y),
-                        pop.w,
-                        pop.h,
+                    let ns = (self.ui.overlay_rt.dd_scroll_idx as isize + step)
+                        .clamp(0, max_scroll as isize) as usize;
+                    self.ui.overlay_rt.dd_scroll_idx = ns;
+                }
+                self.ui.scroll_delta = 0.0;
+                self.ui.wants_redraw = true;
+            }
+
+            if is_open {
+                let sc_i = self.ui.overlay_rt.dd_scroll_idx;
+                let scrollable = count > actual_vis;
+                let sb_w = if scrollable { 6 * sc } else { 0 };
+                let item_w = (pop.w - sc * 2 - sb_w).max(0);
+                for i in 0..actual_vis {
+                    let ir = Rect::new(
+                        pop.x + sc,
+                        pop.y + ipy + (i as i32) * ih,
+                        item_w,
+                        ih,
                     );
-                    let modal_d = self.ui.modal_depth;
-                    let cur_layer = self.layer();
-                    let kb_idx = self.ui.overlay_rt.dd_kb_idx;
-                    {
-                        let rt = &mut self.ui.overlay_rt;
-                        rt.record_rect(wp, modal_d);
-                        rt.last_dd_open_cur = true;
-                        rt.last_dd_layer = cur_layer;
-                        rt.last_dd_win_pop = wp;
+                    if ir.y + ir.h > pop.y + pop.h - sc {
+                        break;
+                    }
+                    if self.ui.mouse_in && ir.contains(self.ui.mouse_x, self.ui.mouse_y) {
+                        self.ui.cursor = Cursor::Pointer;
+                        let abs_i = sc_i + i;
+                        self.ui.overlay_rt.dd_kb_idx = abs_i as i32;
+                        if !just_opened && lp {
+                            *idx = abs_i;
+                            changed = *idx != old_idx;
+                            self.ui.overlay_rt.dd_close();
+                            is_open = false;
+                            self.ui.overlay_hit_block = true;
+                            self.ui.overlay_rt.block_below(parent_layer + 1);
+                            self.ui.wants_redraw = true;
+                        }
+                        break;
+                    }
+                }
+            }
 
-                        if rt.def_dd_count < DD_MAX_DEFERRED {
-                            let slot = rt.def_dd_count;
-                            rt.def_dd_count += 1;
-                            if rt.def_dd.len() <= slot {
-                                rt.def_dd.push(DefDd::default());
-                            }
-                            let dd = &mut rt.def_dd[slot];
-                            dd.active = true;
-                            dd.menu_id = mid;
-                            dd.pop = wp;
-                            dd.base_layer = modal_d;
-                            dd.layer = cur_layer;
-                            dd.pad_x = px;
-                            dd.item_pad_y = ipy;
-                            dd.item_h = ih;
-                            dd.cur_idx = *idx as i32;
-                            dd.kb_idx = kb_idx;
-                            dd.opt_count = count;
-                            for (dst, &src) in dd.opts[..count].iter_mut().zip(&options[..count]) {
-                                dst.set(src);
-                            }
+            if is_open {
+                self.ui.overlay_rt.dd_seen_this_frame = true;
+                let mid = crate::ui::scroll::make_suffixed_id(nid.as_str(), "_menu");
+                let pushed = self.ui.overlay_depth >= 0
+                    && (self.ui.overlay_depth as usize) < UI_OVERLAY_STACK_MAX;
+                if pushed {
+                    self.overlay_push_layer(mid.as_str(), pop);
+                }
+                let cur_layer = self.layer();
+                if in_pop {
+                    self.ui.overlay_hit_block = true;
+                    self.ui.overlay_rt.block_below(cur_layer);
+                }
+                let off_x = self.ui.overlay_rt.pop_off_x;
+                let off_y = self.ui.overlay_rt.pop_off_y;
+                let wp = Rect::new(
+                    pop.x.saturating_add(off_x),
+                    pop.y.saturating_add(off_y),
+                    pop.w,
+                    pop.h,
+                );
+                let box_wp = Rect::new(
+                    box_r.x.saturating_add(off_x),
+                    box_r.y.saturating_add(off_y),
+                    box_r.w,
+                    box_r.h,
+                );
+                let modal_d = self.ui.modal_depth;
+                let kb_idx = self.ui.overlay_rt.dd_kb_idx;
+                let sc_i = self.ui.overlay_rt.dd_scroll_idx;
+                {
+                    let rt = &mut self.ui.overlay_rt;
+                    rt.record_rect(wp, box_wp, modal_d, cur_layer);
+
+                    if rt.def_dd_count < DD_MAX_DEFERRED {
+                        let slot = rt.def_dd_count;
+                        rt.def_dd_count += 1;
+                        if rt.def_dd.len() <= slot {
+                            rt.def_dd.push(DefDd::default());
+                        }
+                        let dd = &mut rt.def_dd[slot];
+                        dd.active = true;
+                        dd.menu_id = mid;
+                        dd.pop = wp;
+                        dd.base_layer = modal_d;
+                        dd.layer = cur_layer;
+                        dd.pad_x = px;
+                        dd.item_pad_y = ipy;
+                        dd.item_h = ih;
+                        dd.cur_idx = *idx as i32;
+                        dd.kb_idx = kb_idx;
+                        dd.scroll_idx = sc_i;
+                        dd.total_count = count;
+                        dd.vis_count = actual_vis;
+                        for (dst, &src) in dd.opts[..actual_vis]
+                            .iter_mut()
+                            .zip(&options[sc_i..sc_i + actual_vis])
+                        {
+                            dst.set(src);
                         }
                     }
-                    if pushed {
-                        self.overlay_pop_layer();
-                    }
+                }
+                if pushed {
+                    self.overlay_pop_layer();
                 }
             }
         }
@@ -1608,7 +1790,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             let cur_val = options[*idx];
             self.ui.nodes[i].hovered = hov;
             self.ui.nodes[i].focused = foc;
-            self.ui.nodes[i].active = *open || changed;
+            self.ui.nodes[i].active = is_open || changed;
             self.ui.nodes[i].clipped_label = ow > 0 && cur_tw > ow;
             self.ui.nodes[i].value.set(cur_val);
         }
@@ -1649,11 +1831,15 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             self.ui.tooltip_y = self.ui.mouse_y;
             self.ui.overlay_rt.tt_last_valid = true;
             self.ui.overlay_rt.tt_last_target = target;
+            self.ui.schedule_timer(TOOLTIP_DELAY_MS as i32);
             return;
         }
-        if self.ui.now_ms.saturating_sub(self.ui.tooltip_hover_ms) < TOOLTIP_DELAY_MS {
+        let elapsed = self.ui.now_ms.saturating_sub(self.ui.tooltip_hover_ms);
+        if elapsed < TOOLTIP_DELAY_MS {
             self.ui.tooltip_x = self.ui.mouse_x;
             self.ui.tooltip_y = self.ui.mouse_y;
+            let rem = (TOOLTIP_DELAY_MS - elapsed).clamp(1, i32::MAX as i64) as i32;
+            self.ui.schedule_timer(rem);
             return;
         }
 
@@ -1775,15 +1961,17 @@ mod tests {
     }
 
     #[test]
-    fn dropdown_clamps_to_max_opts() {
+    fn dropdown_supports_arbitrary_option_count() {
         let mut ui = Ui::new();
         let mut px = vec![0u32; 200 * 200];
         let opts = ["opt"; 80];
         let mut idx = 75usize;
-        let mut open = false;
         let mut f = ui.begin(Canvas::new(&mut px, 200, 200, 200, 1), 0);
-        let _ = f.dropdown("dd", "Pick", &opts, &mut idx, &mut open);
-        assert_eq!(idx, DD_MAX_OPTS - 1);
+        let _ = f.dropdown("dd", "Pick", &opts, &mut idx);
+        assert_eq!(idx, 75);
+        idx = 120;
+        let _ = f.dropdown("dd2", "Pick", &opts, &mut idx);
+        assert_eq!(idx, 79);
     }
 
     #[test]

@@ -504,6 +504,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             rect: r,
             local_mx: self.ui.mouse_x.saturating_sub(r.x),
             local_my: self.ui.mouse_y.saturating_sub(r.y),
+            delta_x: self.ui.mouse_x.saturating_sub(self.ui.mouse_prev_x),
+            delta_y: self.ui.mouse_y.saturating_sub(self.ui.mouse_prev_y),
             drag_dx: if drag { self.ui.drag_dx() } else { 0 },
             drag_dy: if drag { self.ui.drag_dy() } else { 0 },
             hovered: hov,
@@ -652,6 +654,13 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
     }
 
     #[inline]
+    pub fn right_label(&mut self, id: &str, text: &str, color: u32) {
+        let w = self.measure_text_w(text);
+        self.spacer_flex(w);
+        self.label(id, text, color);
+    }
+
+    #[inline]
     pub fn cell_text(&mut self, r: Rect, text: &str, color: u32) {
         let sc = self.scale();
         let fg = if color != 0 {
@@ -662,6 +671,22 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let ty = r.y + (r.h - FONT_H * sc) / 2;
         self.with_canvas(|c| {
             draw::text_clipped(c, r.x, ty, r.w, text, fg);
+        });
+    }
+
+    #[inline]
+    pub fn cell_text_right(&mut self, r: Rect, text: &str, color: u32) {
+        let sc = self.scale();
+        let fg = if color != 0 {
+            color
+        } else {
+            self.ui.theme.text_pri
+        };
+        let tw = font::text_width(text, sc);
+        let x = if tw < r.w { r.x + r.w - tw } else { r.x };
+        let ty = r.y + (r.h - FONT_H * sc) / 2;
+        self.with_canvas(|c| {
+            draw::text_clipped(c, x, ty, r.w, text, fg);
         });
     }
 
@@ -712,6 +737,11 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             }
         });
         let _ = self.add_node("", "", WidgetKind::Divider, r, false);
+    }
+
+    pub fn measure_text_w(&self, text: &str) -> i32 {
+        let sc = self.scale();
+        (font::text_width(text, sc) + sc - 1) / sc
     }
 
     pub fn measure_button_w(&self, label: &str) -> i32 {
@@ -1142,7 +1172,7 @@ mod tests {
                         f.image("img", &img, 24, 16, true, 255);
                     });
                     f.scroll_section("Items");
-                    f.scroll_list("sl", &mut list_st, 6, 22, 66, |f, idx, item| {
+                    list_st = f.scroll_list("sl", list_st, 6, 22, 66, |f, idx, item| {
                         let lbl = crate::kfmt!("Item {idx}");
                         f.list_item_text(&item, lbl.as_str(), th.text_pri);
                     });

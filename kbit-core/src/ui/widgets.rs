@@ -3,8 +3,8 @@ use crate::font;
 use crate::types::{
     BtnStyle, ChipOutcome, CsdAction, Cursor, FONT_H, FONT_W, IdStr, Image, KEY_BACKSPACE,
     KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_LEFT, KEY_RIGHT, KEY_SPACE, KEY_UP,
-    LayoutDir, MOD_CTRL, MOD_SHIFT, Rect, SmallStr, UI_MAX_STACK, ValueStr, WidgetKind,
-    is_enter_key,
+    LayoutDir, MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT, Rect, SmallStr, UI_MAX_STACK, ValueStr,
+    WidgetKind, is_enter_key,
 };
 use crate::ui::UiFrame;
 use crate::ui::core::{fmt_f32_2, fmt_i32, fmt_id_trunc_suffix, push_i32, push_u64};
@@ -425,6 +425,14 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             let take = ins.len().min(room);
             out.push_str(&ins[..take]);
             out.push_str(&s[hi..]);
+            let valid = out
+                .as_bytes()
+                .iter()
+                .enumerate()
+                .all(|(i, &b)| b.is_ascii_digit() || (i == 0 && b == b'-' && min_v < 0));
+            if !valid {
+                return;
+            }
             *buf = out;
             let npos = lo + take;
             *cur = npos;
@@ -539,7 +547,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             commit_edit(self.ui, &mut next_v, &mut editing);
         }
 
-        if foc && self.ui.has_key {
+        if foc && self.ui.has_key && (self.ui.key_mods & (MOD_ALT | MOD_LOGO)) == 0 {
             let k = self.ui.key_sym;
             let ctrl_mod = (self.ui.key_mods & MOD_CTRL) != 0;
             let shift_mod = (self.ui.key_mods & MOD_SHIFT) != 0;
@@ -606,9 +614,25 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                         self.ui.core_rt.stepper_edit_cur = len;
                         editing = true;
                     }
+                    let cur_len = self.ui.core_rt.stepper_edit_buf.len();
+                    let cur_lo = self
+                        .ui
+                        .core_rt
+                        .stepper_edit_cur
+                        .min(self.ui.core_rt.stepper_edit_sel)
+                        .min(cur_len);
+                    let cur_hi = self
+                        .ui
+                        .core_rt
+                        .stepper_edit_cur
+                        .max(self.ui.core_rt.stepper_edit_sel)
+                        .min(cur_len);
+                    let allow_lead_minus = min_v < 0
+                        && cur_lo == 0
+                        && !self.ui.core_rt.stepper_edit_buf.as_bytes()[cur_hi..].contains(&b'-');
                     let mut filtered = SmallStr::<24>::new();
                     for (ci, b) in clip.trim().bytes().enumerate() {
-                        if b.is_ascii_digit() || (ci == 0 && b == b'-' && min_v < 0) {
+                        if b.is_ascii_digit() || (ci == 0 && b == b'-' && allow_lead_minus) {
                             let arr = [b];
                             if let Ok(ch_str) = core::str::from_utf8(&arr) {
                                 filtered.push_str(ch_str);
@@ -648,12 +672,20 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                     self.ui.core_rt.stepper_edit_sel = sel;
                 }
             } else if editing && is_minus_sign {
+                let len = self.ui.core_rt.stepper_edit_buf.len();
                 let lo = self
                     .ui
                     .core_rt
                     .stepper_edit_cur
-                    .min(self.ui.core_rt.stepper_edit_sel);
-                if lo == 0 {
+                    .min(self.ui.core_rt.stepper_edit_sel)
+                    .min(len);
+                let hi = self
+                    .ui
+                    .core_rt
+                    .stepper_edit_cur
+                    .max(self.ui.core_rt.stepper_edit_sel)
+                    .min(len);
+                if lo == 0 && !self.ui.core_rt.stepper_edit_buf.as_bytes()[hi..].contains(&b'-') {
                     let mut buf = self.ui.core_rt.stepper_edit_buf;
                     let mut cur = self.ui.core_rt.stepper_edit_cur;
                     let mut sel = self.ui.core_rt.stepper_edit_sel;

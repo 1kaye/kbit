@@ -15,9 +15,12 @@ pub enum PaperSize {
     #[default]
     A4,
     A5,
+    A6,
     A3,
+    B5,
     Letter,
     Legal,
+    Tabloid,
     Photo4x6,
     Photo5x7,
     F4,
@@ -25,24 +28,69 @@ pub enum PaperSize {
 }
 
 impl PaperSize {
-    pub const ALL_PRESETS: [Self; 8] = [
+    pub const ALL_PRESETS: [Self; 11] = [
         Self::A4,
         Self::A5,
+        Self::A6,
         Self::A3,
+        Self::B5,
         Self::Letter,
         Self::Legal,
+        Self::Tabloid,
         Self::Photo4x6,
         Self::Photo5x7,
         Self::F4,
     ];
 
+    pub const LABELS: [&'static str; 11] = [
+        "A4",
+        "A5",
+        "A6",
+        "A3",
+        "B5",
+        "Letter",
+        "Legal",
+        "Tabloid",
+        "4x6 Photo",
+        "5x7 Photo",
+        "F4",
+    ];
+
+    pub const fn index(self) -> Option<usize> {
+        match self {
+            Self::A4 => Some(0),
+            Self::A5 => Some(1),
+            Self::A6 => Some(2),
+            Self::A3 => Some(3),
+            Self::B5 => Some(4),
+            Self::Letter => Some(5),
+            Self::Legal => Some(6),
+            Self::Tabloid => Some(7),
+            Self::Photo4x6 => Some(8),
+            Self::Photo5x7 => Some(9),
+            Self::F4 => Some(10),
+            Self::Custom(_, _) => None,
+        }
+    }
+
+    pub const fn from_index(idx: usize) -> Option<Self> {
+        if idx < Self::ALL_PRESETS.len() {
+            Some(Self::ALL_PRESETS[idx])
+        } else {
+            None
+        }
+    }
+
     pub const fn width_mm(self) -> f32 {
         match self {
             Self::A4 => 210.0,
             Self::A5 => 148.0,
+            Self::A6 => 105.0,
             Self::A3 => 297.0,
+            Self::B5 => 176.0,
             Self::Letter => 215.9,
             Self::Legal => 215.9,
+            Self::Tabloid => 279.4,
             Self::Photo4x6 => 101.6,
             Self::Photo5x7 => 127.0,
             Self::F4 => 210.0,
@@ -54,9 +102,12 @@ impl PaperSize {
         match self {
             Self::A4 => 297.0,
             Self::A5 => 210.0,
+            Self::A6 => 148.0,
             Self::A3 => 420.0,
+            Self::B5 => 250.0,
             Self::Letter => 279.4,
             Self::Legal => 355.6,
+            Self::Tabloid => 431.8,
             Self::Photo4x6 => 152.4,
             Self::Photo5x7 => 177.8,
             Self::F4 => 330.0,
@@ -67,7 +118,7 @@ impl PaperSize {
     pub const fn dimensions_mm(self, orientation: Orientation) -> (f32, f32) {
         let (w, h) = (self.width_mm(), self.height_mm());
         match orientation {
-            Orientation::Portrait => (w, h),
+            Orientation::Portrait | Orientation::Auto => (w, h),
             Orientation::Landscape => (h, w),
         }
     }
@@ -76,9 +127,12 @@ impl PaperSize {
         match self {
             Self::A4 => "A4",
             Self::A5 => "A5",
+            Self::A6 => "A6",
             Self::A3 => "A3",
+            Self::B5 => "B5",
             Self::Letter => "Letter",
             Self::Legal => "Legal",
+            Self::Tabloid => "Tabloid",
             Self::Photo4x6 => "4x6 Photo",
             Self::Photo5x7 => "5x7 Photo",
             Self::F4 => "F4",
@@ -90,9 +144,12 @@ impl PaperSize {
         match self {
             Self::A4 => "A4",
             Self::A5 => "A5",
+            Self::A6 => "A6",
             Self::A3 => "A3",
+            Self::B5 => "ISOB5",
             Self::Letter => "Letter",
             Self::Legal => "Legal",
+            Self::Tabloid => "Tabloid",
             Self::Photo4x6 => "4x6",
             Self::Photo5x7 => "5x7",
             Self::F4 => "Folio",
@@ -104,9 +161,12 @@ impl PaperSize {
         match self {
             Self::A4 => Some("iso_a4_210x297mm"),
             Self::A5 => Some("iso_a5_148x210mm"),
+            Self::A6 => Some("iso_a6_105x148mm"),
             Self::A3 => Some("iso_a3_297x420mm"),
+            Self::B5 => Some("iso_b5_176x250mm"),
             Self::Letter => Some("na_letter_8.5x11in"),
             Self::Legal => Some("na_legal_8.5x14in"),
+            Self::Tabloid => Some("na_ledger_11x17in"),
             Self::Photo4x6 => Some("na_index-4x6_4x6in"),
             Self::Photo5x7 => Some("na_5x7_5x7in"),
             Self::F4 => Some("om_folio_210x330mm"),
@@ -141,12 +201,17 @@ impl PaperSize {
         match base {
             "a4" | "iso_a4" | "iso_a4_210x297mm" | "iso-a4" => return Some(Self::A4),
             "a5" | "iso_a5" | "iso_a5_148x210mm" | "iso-a5" => return Some(Self::A5),
+            "a6" | "iso_a6" | "iso_a6_105x148mm" | "iso-a6" => return Some(Self::A6),
             "a3" | "iso_a3" | "iso_a3_297x420mm" | "iso-a3" => return Some(Self::A3),
+            "b5" | "iso_b5" | "iso_b5_176x250mm" | "iso-b5" | "isob5" => return Some(Self::B5),
             "letter" | "na_letter" | "na_letter_8.5x11in" | "us-letter" | "us_letter" => {
                 return Some(Self::Letter);
             }
             "legal" | "na_legal" | "na_legal_8.5x14in" | "us-legal" | "us_legal" => {
                 return Some(Self::Legal);
+            }
+            "tabloid" | "ledger" | "11x17" | "na_ledger" | "na_ledger_11x17in" => {
+                return Some(Self::Tabloid);
             }
             "4x6" | "photo4x6" | "4x6in" | "na_index-4x6_4x6in" | "na_4x6_4x6in" | "4x6 photo" => {
                 return Some(Self::Photo4x6);
@@ -195,6 +260,23 @@ pub enum PrintQuality {
 
 impl PrintQuality {
     pub const ALL: [Self; 3] = [Self::Draft, Self::Normal, Self::High];
+    pub const LABELS: [&'static str; 3] = ["Draft", "Normal", "High"];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Draft => 0,
+            Self::Normal => 1,
+            Self::High => 2,
+        }
+    }
+
+    pub const fn from_index(idx: usize) -> Option<Self> {
+        if idx < Self::ALL.len() {
+            Some(Self::ALL[idx])
+        } else {
+            None
+        }
+    }
 
     pub const fn cups_value(self) -> &'static str {
         match self {
@@ -232,6 +314,23 @@ pub enum ColorMode {
 
 impl ColorMode {
     pub const ALL: [Self; 3] = [Self::Auto, Self::Color, Self::Monochrome];
+    pub const LABELS: [&'static str; 3] = ["Auto", "Color", "Monochrome"];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Auto => 0,
+            Self::Color => 1,
+            Self::Monochrome => 2,
+        }
+    }
+
+    pub const fn from_index(idx: usize) -> Option<Self> {
+        if idx < Self::ALL.len() {
+            Some(Self::ALL[idx])
+        } else {
+            None
+        }
+    }
 
     pub const fn cups_value(self) -> Option<&'static str> {
         match self {
@@ -275,6 +374,27 @@ impl DuplexMode {
         Self::TwoSidedLongEdge,
         Self::TwoSidedShortEdge,
     ];
+    pub const LABELS: [&'static str; 3] = [
+        "One-Sided",
+        "Two-Sided (Long)",
+        "Two-Sided (Short)",
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::OneSided => 0,
+            Self::TwoSidedLongEdge => 1,
+            Self::TwoSidedShortEdge => 2,
+        }
+    }
+
+    pub const fn from_index(idx: usize) -> Option<Self> {
+        if idx < Self::ALL.len() {
+            Some(Self::ALL[idx])
+        } else {
+            None
+        }
+    }
 
     pub const fn cups_value(self) -> &'static str {
         match self {
@@ -311,15 +431,34 @@ pub enum Orientation {
     #[default]
     Portrait,
     Landscape,
+    Auto,
 }
 
 impl Orientation {
-    pub const ALL: [Self; 2] = [Self::Portrait, Self::Landscape];
+    pub const ALL: [Self; 3] = [Self::Portrait, Self::Landscape, Self::Auto];
+    pub const LABELS: [&'static str; 3] = ["Portrait", "Landscape", "Auto"];
 
-    pub const fn cups_value(self) -> &'static str {
+    pub const fn index(self) -> usize {
         match self {
-            Self::Portrait => "3",
-            Self::Landscape => "4",
+            Self::Portrait => 0,
+            Self::Landscape => 1,
+            Self::Auto => 2,
+        }
+    }
+
+    pub const fn from_index(idx: usize) -> Option<Self> {
+        if idx < Self::ALL.len() {
+            Some(Self::ALL[idx])
+        } else {
+            None
+        }
+    }
+
+    pub const fn cups_value(self) -> Option<&'static str> {
+        match self {
+            Self::Portrait => Some("3"),
+            Self::Landscape => Some("4"),
+            Self::Auto => None,
         }
     }
 
@@ -327,6 +466,7 @@ impl Orientation {
         match self {
             Self::Portrait => "Portrait",
             Self::Landscape => "Landscape",
+            Self::Auto => "Auto",
         }
     }
 
@@ -334,6 +474,7 @@ impl Orientation {
         match s.trim().to_ascii_lowercase().as_str() {
             "3" | "portrait" => Some(Self::Portrait),
             "4" | "5" | "landscape" => Some(Self::Landscape),
+            "auto" => Some(Self::Auto),
             _ => None,
         }
     }
@@ -361,6 +502,35 @@ impl AlignPreset {
         Self::BottomLeft,
         Self::BottomRight,
     ];
+    pub const LABELS: [&'static str; 7] = [
+        "Center",
+        "Fit",
+        "Fill",
+        "Top Left",
+        "Top Right",
+        "Bottom Left",
+        "Bottom Right",
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Center => 0,
+            Self::Fit => 1,
+            Self::Fill => 2,
+            Self::TopLeft => 3,
+            Self::TopRight => 4,
+            Self::BottomLeft => 5,
+            Self::BottomRight => 6,
+        }
+    }
+
+    pub const fn from_index(idx: usize) -> Option<Self> {
+        if idx < Self::ALL.len() {
+            Some(Self::ALL[idx])
+        } else {
+            None
+        }
+    }
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -828,6 +998,46 @@ pub fn parse_lpq_output(output: &str, printer: Option<&str>) -> Vec<PrintJob> {
     jobs
 }
 
+pub fn parse_lpstat_o(output: &str) -> Vec<PrintJob> {
+    let mut jobs = Vec::new();
+    for raw_line in output.lines() {
+        if raw_line.starts_with(' ') || raw_line.starts_with('\t') {
+            continue;
+        }
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(job_tok) = parts.next() else {
+            continue;
+        };
+        let Some((printer, num)) = job_tok.rsplit_once('-') else {
+            continue;
+        };
+        if printer.is_empty() || num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Some(owner) = parts.next() else {
+            continue;
+        };
+        let Some(size_tok) = parts.next() else {
+            continue;
+        };
+        let Ok(size_bytes) = size_tok.parse::<u64>() else {
+            continue;
+        };
+        jobs.push(PrintJob {
+            id: job_tok.to_string(),
+            printer: printer.to_string(),
+            title: owner.to_string(),
+            state: "queued".to_string(),
+            size_bytes,
+        });
+    }
+    jobs
+}
+
 pub fn parse_lp_job_id(output: &str) -> Option<String> {
     for raw_line in output.lines() {
         let line = raw_line.trim();
@@ -884,8 +1094,10 @@ pub fn build_lp_args(
     args.push("-o".to_string());
     args.push(format!("sides={}", opts.sides.cups_value()));
 
-    args.push("-o".to_string());
-    args.push(format!("orientation-requested={}", opts.orientation.cups_value()));
+    if let Some(ori) = opts.orientation.cups_value() {
+        args.push("-o".to_string());
+        args.push(format!("orientation-requested={ori}"));
+    }
 
     let media = match &opts.media_raw {
         Some(raw) => raw.clone(),
@@ -1324,7 +1536,7 @@ fn pdf_cm_matrix(paper_h_mm: f32, placement: PagePlacement) -> [f32; 6] {
     }
 }
 
-struct PdfImageSpec<'a> {
+struct PdfImageHeader<'a> {
     paper_w_mm: f32,
     paper_h_mm: f32,
     placement: PagePlacement,
@@ -1332,24 +1544,27 @@ struct PdfImageSpec<'a> {
     img_h: u32,
     color_space: &'a str,
     filter: Option<&'a str>,
-    stream_bytes: &'a [u8],
+    stream_len: usize,
 }
 
-fn compose_single_image_pdf(spec: &PdfImageSpec<'_>) -> Vec<u8> {
-    if !spec.paper_w_mm.is_finite()
-        || !spec.paper_h_mm.is_finite()
-        || spec.paper_w_mm <= 0.0
-        || spec.paper_h_mm <= 0.0
-        || spec.img_w == 0
-        || spec.img_h == 0
-        || spec.stream_bytes.is_empty()
+fn compose_single_image_pdf_with(
+    hdr: &PdfImageHeader<'_>,
+    write_stream: impl FnOnce(&mut [u8]),
+) -> Vec<u8> {
+    if !hdr.paper_w_mm.is_finite()
+        || !hdr.paper_h_mm.is_finite()
+        || hdr.paper_w_mm <= 0.0
+        || hdr.paper_h_mm <= 0.0
+        || hdr.img_w == 0
+        || hdr.img_h == 0
+        || hdr.stream_len == 0
     {
         return Vec::new();
     }
 
-    let page_w_pt = mm_to_pt(spec.paper_w_mm);
-    let page_h_pt = mm_to_pt(spec.paper_h_mm);
-    let cm = pdf_cm_matrix(spec.paper_h_mm, spec.placement);
+    let page_w_pt = mm_to_pt(hdr.paper_w_mm);
+    let page_h_pt = mm_to_pt(hdr.paper_h_mm);
+    let cm = pdf_cm_matrix(hdr.paper_h_mm, hdr.placement);
 
     let mut content = String::with_capacity(96);
     content.push_str("q\n");
@@ -1372,34 +1587,47 @@ fn compose_single_image_pdf(spec: &PdfImageSpec<'_>) -> Vec<u8> {
     let _ = write!(
         img_dict,
         "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent 8",
-        spec.img_w, spec.img_h, spec.color_space
+        hdr.img_w, hdr.img_h, hdr.color_space
     );
-    if let Some(f) = spec.filter {
+    if let Some(f) = hdr.filter {
         let _ = write!(img_dict, " /Filter {f}");
     }
-    let _ = write!(img_dict, " /Length {} >>", spec.stream_bytes.len());
+    let _ = write!(img_dict, " /Length {} >>", hdr.stream_len);
 
-    let mut out = Vec::with_capacity(spec.stream_bytes.len() + 1024);
-    out.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+    let mut prefix = Vec::with_capacity(512);
+    prefix.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
 
     let mut offsets = [0usize; 6];
 
-    offsets[1] = out.len();
-    out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    offsets[1] = prefix.len();
+    prefix.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
 
-    offsets[2] = out.len();
-    out.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+    offsets[2] = prefix.len();
+    prefix.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
 
-    offsets[3] = out.len();
-    out.extend_from_slice(b"3 0 obj\n");
-    out.extend_from_slice(page_dict.as_bytes());
-    out.extend_from_slice(b"\nendobj\n");
+    offsets[3] = prefix.len();
+    prefix.extend_from_slice(b"3 0 obj\n");
+    prefix.extend_from_slice(page_dict.as_bytes());
+    prefix.extend_from_slice(b"\nendobj\n");
 
-    offsets[4] = out.len();
-    out.extend_from_slice(b"4 0 obj\n");
-    out.extend_from_slice(img_dict.as_bytes());
-    out.extend_from_slice(b"\nstream\n");
-    out.extend_from_slice(spec.stream_bytes);
+    offsets[4] = prefix.len();
+    prefix.extend_from_slice(b"4 0 obj\n");
+    prefix.extend_from_slice(img_dict.as_bytes());
+    prefix.extend_from_slice(b"\nstream\n");
+
+    let stream_start = prefix.len();
+    let Some(stream_end) = stream_start.checked_add(hdr.stream_len) else {
+        return Vec::new();
+    };
+    let Some(alloc_len) = stream_end.checked_add(512) else {
+        return Vec::new();
+    };
+
+    let mut out = vec![0u8; alloc_len];
+    out[..stream_start].copy_from_slice(&prefix);
+    write_stream(&mut out[stream_start..stream_end]);
+    out.truncate(stream_end);
+
     out.extend_from_slice(b"\nendstream\nendobj\n");
 
     offsets[5] = out.len();
@@ -1432,16 +1660,19 @@ pub fn compose_jpeg_pdf(
     img_h: u32,
 ) -> Vec<u8> {
     let cs = detect_jpeg_colorspace(jpeg_bytes);
-    compose_single_image_pdf(&PdfImageSpec {
-        paper_w_mm,
-        paper_h_mm,
-        placement,
-        img_w,
-        img_h,
-        color_space: cs,
-        filter: Some("/DCTDecode"),
-        stream_bytes: jpeg_bytes,
-    })
+    compose_single_image_pdf_with(
+        &PdfImageHeader {
+            paper_w_mm,
+            paper_h_mm,
+            placement,
+            img_w,
+            img_h,
+            color_space: cs,
+            filter: Some("/DCTDecode"),
+            stream_len: jpeg_bytes.len(),
+        },
+        |dst| dst.copy_from_slice(jpeg_bytes),
+    )
 }
 
 #[inline(always)]
@@ -1449,6 +1680,107 @@ fn composite_over_white(c: u8, a: u8) -> u8 {
     let a16 = a as u16;
     let w = (c as u16) * a16 + 255 * (255 - a16);
     ((w + 1 + (w >> 8)) >> 8) as u8
+}
+
+#[inline(always)]
+fn pack_xrgb_chunk8(sc: &[u32; 8], dc: &mut [u8; 24]) {
+    let q0 = (sc[0].swap_bytes() >> 8) as u64;
+    let q1 = (sc[1].swap_bytes() >> 8) as u64;
+    let q2 = (sc[2].swap_bytes() >> 8) as u64;
+    let q3 = (sc[3].swap_bytes() >> 8) as u64;
+    let q4 = (sc[4].swap_bytes() >> 8) as u64;
+    let q5 = (sc[5].swap_bytes() >> 8) as u64;
+    let q6 = (sc[6].swap_bytes() >> 8) as u64;
+    let q7 = (sc[7].swap_bytes() >> 8) as u64;
+    let u0 = q0 | (q1 << 24) | (q2 << 48);
+    let u1 = (q2 >> 16) | (q3 << 8) | (q4 << 32) | (q5 << 56);
+    let u2 = (q5 >> 8) | (q6 << 16) | (q7 << 40);
+    dc[0..8].copy_from_slice(&u0.to_le_bytes());
+    dc[8..16].copy_from_slice(&u1.to_le_bytes());
+    dc[16..24].copy_from_slice(&u2.to_le_bytes());
+}
+
+#[inline(always)]
+fn pack_rgba_opaque_chunk8(sc: &[u32; 8], dc: &mut [u8; 24]) {
+    let q0 = (sc[0] & 0x00FF_FFFF) as u64;
+    let q1 = (sc[1] & 0x00FF_FFFF) as u64;
+    let q2 = (sc[2] & 0x00FF_FFFF) as u64;
+    let q3 = (sc[3] & 0x00FF_FFFF) as u64;
+    let q4 = (sc[4] & 0x00FF_FFFF) as u64;
+    let q5 = (sc[5] & 0x00FF_FFFF) as u64;
+    let q6 = (sc[6] & 0x00FF_FFFF) as u64;
+    let q7 = (sc[7] & 0x00FF_FFFF) as u64;
+    let u0 = q0 | (q1 << 24) | (q2 << 48);
+    let u1 = (q2 >> 16) | (q3 << 8) | (q4 << 32) | (q5 << 56);
+    let u2 = (q5 >> 8) | (q6 << 16) | (q7 << 40);
+    dc[0..8].copy_from_slice(&u0.to_le_bytes());
+    dc[8..16].copy_from_slice(&u1.to_le_bytes());
+    dc[16..24].copy_from_slice(&u2.to_le_bytes());
+}
+
+#[inline]
+fn pack_image_scanline_rgb(src: &[u32], dst: &mut [u8], fmt: ImgFmt) {
+    let (src_chunks, src_rem) = src.as_chunks::<8>();
+    let (dst_chunks, dst_rem) = dst.as_chunks_mut::<24>();
+    let (rem_dst, _) = dst_rem.as_chunks_mut::<3>();
+    match fmt {
+        ImgFmt::Xrgb8888 => {
+            for (sc, dc) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+                pack_xrgb_chunk8(sc, dc);
+            }
+            for (&p, dc) in src_rem.iter().zip(rem_dst.iter_mut()) {
+                dc[0] = (p >> 16) as u8;
+                dc[1] = (p >> 8) as u8;
+                dc[2] = p as u8;
+            }
+        }
+        ImgFmt::Argb8888 => {
+            for (sc, dc) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+                let all_opaque =
+                    (sc[0] & sc[1] & sc[2] & sc[3] & sc[4] & sc[5] & sc[6] & sc[7]) >= 0xFF00_0000;
+                if all_opaque {
+                    pack_xrgb_chunk8(sc, dc);
+                } else {
+                    let (px_dst, _) = dc.as_chunks_mut::<3>();
+                    for (&p, out) in sc.iter().zip(px_dst.iter_mut()) {
+                        let a = (p >> 24) as u8;
+                        out[0] = composite_over_white((p >> 16) as u8, a);
+                        out[1] = composite_over_white((p >> 8) as u8, a);
+                        out[2] = composite_over_white(p as u8, a);
+                    }
+                }
+            }
+            for (&p, out) in src_rem.iter().zip(rem_dst.iter_mut()) {
+                let a = (p >> 24) as u8;
+                out[0] = composite_over_white((p >> 16) as u8, a);
+                out[1] = composite_over_white((p >> 8) as u8, a);
+                out[2] = composite_over_white(p as u8, a);
+            }
+        }
+        ImgFmt::Rgba8888 => {
+            for (sc, dc) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+                let all_opaque =
+                    (sc[0] & sc[1] & sc[2] & sc[3] & sc[4] & sc[5] & sc[6] & sc[7]) >= 0xFF00_0000;
+                if all_opaque {
+                    pack_rgba_opaque_chunk8(sc, dc);
+                } else {
+                    let (px_dst, _) = dc.as_chunks_mut::<3>();
+                    for (&p, out) in sc.iter().zip(px_dst.iter_mut()) {
+                        let a = (p >> 24) as u8;
+                        out[0] = composite_over_white(p as u8, a);
+                        out[1] = composite_over_white((p >> 8) as u8, a);
+                        out[2] = composite_over_white((p >> 16) as u8, a);
+                    }
+                }
+            }
+            for (&p, out) in src_rem.iter().zip(rem_dst.iter_mut()) {
+                let a = (p >> 24) as u8;
+                out[0] = composite_over_white(p as u8, a);
+                out[1] = composite_over_white((p >> 8) as u8, a);
+                out[2] = composite_over_white((p >> 16) as u8, a);
+            }
+        }
+    }
 }
 
 pub fn compose_image_pdf(
@@ -1463,54 +1795,31 @@ pub fn compose_image_pdf(
     let w = img.w as usize;
     let h = img.h as usize;
     let stride = img.stride as usize;
-    let Some(byte_len) = w.checked_mul(h).and_then(|n| n.checked_mul(3)) else {
+    let Some(row_bytes) = w.checked_mul(3) else {
         return Vec::new();
     };
-    let mut rgb = Vec::with_capacity(byte_len);
-    for y in 0..h {
-        let row = &img.px[y * stride..y * stride + w];
-        match img.fmt {
-            ImgFmt::Xrgb8888 => {
-                for &p in row {
-                    rgb.push(((p >> 16) & 0xFF) as u8);
-                    rgb.push(((p >> 8) & 0xFF) as u8);
-                    rgb.push((p & 0xFF) as u8);
-                }
+    let Some(byte_len) = row_bytes.checked_mul(h) else {
+        return Vec::new();
+    };
+    compose_single_image_pdf_with(
+        &PdfImageHeader {
+            paper_w_mm,
+            paper_h_mm,
+            placement,
+            img_w: img.w as u32,
+            img_h: img.h as u32,
+            color_space: "/DeviceRGB",
+            filter: None,
+            stream_len: byte_len,
+        },
+        |dst| {
+            for y in 0..h {
+                let src_row = &img.px[y * stride..y * stride + w];
+                let dst_row = &mut dst[y * row_bytes..(y + 1) * row_bytes];
+                pack_image_scanline_rgb(src_row, dst_row, img.fmt);
             }
-            ImgFmt::Argb8888 => {
-                for &p in row {
-                    let a = ((p >> 24) & 0xFF) as u8;
-                    let r = ((p >> 16) & 0xFF) as u8;
-                    let g = ((p >> 8) & 0xFF) as u8;
-                    let b = (p & 0xFF) as u8;
-                    rgb.push(composite_over_white(r, a));
-                    rgb.push(composite_over_white(g, a));
-                    rgb.push(composite_over_white(b, a));
-                }
-            }
-            ImgFmt::Rgba8888 => {
-                for &p in row {
-                    let a = ((p >> 24) & 0xFF) as u8;
-                    let b = ((p >> 16) & 0xFF) as u8;
-                    let g = ((p >> 8) & 0xFF) as u8;
-                    let r = (p & 0xFF) as u8;
-                    rgb.push(composite_over_white(r, a));
-                    rgb.push(composite_over_white(g, a));
-                    rgb.push(composite_over_white(b, a));
-                }
-            }
-        }
-    }
-    compose_single_image_pdf(&PdfImageSpec {
-        paper_w_mm,
-        paper_h_mm,
-        placement,
-        img_w: img.w as u32,
-        img_h: img.h as u32,
-        color_space: "/DeviceRGB",
-        filter: None,
-        stream_bytes: &rgb,
-    })
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1884,6 +2193,7 @@ no entries
             }
             let _ = parse_lpstat_p(&s);
             let _ = parse_lpstat_d(&s);
+            let _ = parse_lpstat_o(&s);
             let _ = parse_lpoptions_l(&s);
             let _ = parse_lpq_output(&s, None);
             let _ = PaperSize::parse(&s);
@@ -1909,6 +2219,143 @@ no entries
             p.clamp_to_page(pw, ph);
             let pdf = compose_jpeg_pdf(pw, ph, p, &[0xFF, 0xD8, 0xFF, 0xD9], iw, ih);
             verify_pdf_structure(&pdf);
+        }
+    }
+
+    #[test]
+    fn paper_size_new_presets_and_enum_indices() {
+        assert_eq!(PaperSize::parse("A6"), Some(PaperSize::A6));
+        assert_eq!(PaperSize::parse("iso_a6_105x148mm"), Some(PaperSize::A6));
+        assert_eq!(PaperSize::A6.dimensions_mm(Orientation::Portrait), (105.0, 148.0));
+        assert_eq!(PaperSize::A6.pwg_media_name(), Some("iso_a6_105x148mm"));
+
+        assert_eq!(PaperSize::parse("B5"), Some(PaperSize::B5));
+        assert_eq!(PaperSize::parse("iso_b5_176x250mm"), Some(PaperSize::B5));
+        assert_eq!(PaperSize::B5.dimensions_mm(Orientation::Portrait), (176.0, 250.0));
+        assert_eq!(PaperSize::B5.pwg_media_name(), Some("iso_b5_176x250mm"));
+
+        assert_eq!(PaperSize::parse("Tabloid"), Some(PaperSize::Tabloid));
+        assert_eq!(PaperSize::parse("na_ledger_11x17in"), Some(PaperSize::Tabloid));
+        assert_eq!(PaperSize::Tabloid.dimensions_mm(Orientation::Portrait), (279.4, 431.8));
+        assert_eq!(PaperSize::Tabloid.pwg_media_name(), Some("na_ledger_11x17in"));
+
+        for (i, &p) in PaperSize::ALL_PRESETS.iter().enumerate() {
+            assert_eq!(p.index(), Some(i));
+            assert_eq!(PaperSize::from_index(i), Some(p));
+            assert_eq!(PaperSize::LABELS[i], p.label());
+        }
+        assert_eq!(PaperSize::Custom(100.0, 100.0).index(), None);
+        assert_eq!(PaperSize::from_index(PaperSize::ALL_PRESETS.len()), None);
+
+        for (i, &q) in PrintQuality::ALL.iter().enumerate() {
+            assert_eq!(q.index(), i);
+            assert_eq!(PrintQuality::from_index(i), Some(q));
+            assert_eq!(PrintQuality::LABELS[i], q.label());
+        }
+        for (i, &c) in ColorMode::ALL.iter().enumerate() {
+            assert_eq!(c.index(), i);
+            assert_eq!(ColorMode::from_index(i), Some(c));
+            assert_eq!(ColorMode::LABELS[i], c.label());
+        }
+        for (i, &d) in DuplexMode::ALL.iter().enumerate() {
+            assert_eq!(d.index(), i);
+            assert_eq!(DuplexMode::from_index(i), Some(d));
+            assert_eq!(DuplexMode::LABELS[i], d.label());
+        }
+        for (i, &o) in Orientation::ALL.iter().enumerate() {
+            assert_eq!(o.index(), i);
+            assert_eq!(Orientation::from_index(i), Some(o));
+            assert_eq!(Orientation::LABELS[i], o.label());
+        }
+        for (i, &a) in AlignPreset::ALL.iter().enumerate() {
+            assert_eq!(a.index(), i);
+            assert_eq!(AlignPreset::from_index(i), Some(a));
+            assert_eq!(AlignPreset::LABELS[i], a.label());
+        }
+
+        assert_eq!(Orientation::parse("auto"), Some(Orientation::Auto));
+        assert_eq!(Orientation::Auto.cups_value(), None);
+        let opts = PrintOptions {
+            orientation: Orientation::Auto,
+            ..PrintOptions::default()
+        };
+        let args = build_lp_args(&opts, "AutoDoc", None).unwrap();
+        assert!(!args.iter().any(|a| a.starts_with("orientation-requested=")));
+    }
+
+    #[test]
+    fn parse_lpstat_o_handles_hyphenated_printers() {
+        let out = "\
+HP_LaserJet-42          ikaye             1024   Tue 24 Dec 2026 10:00:00 AM UTC
+My-Office-Printer-109   alice            24576   Tue 24 Dec 2026 10:01:00 AM UTC
+\tstatus continuation line
+badline without dash
+bad-notnum              bob               1024   Tue 24 Dec 2026
+";
+        let jobs = parse_lpstat_o(out);
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].id, "HP_LaserJet-42");
+        assert_eq!(jobs[0].printer, "HP_LaserJet");
+        assert_eq!(jobs[0].title, "ikaye");
+        assert_eq!(jobs[0].size_bytes, 1024);
+        assert_eq!(jobs[1].id, "My-Office-Printer-109");
+        assert_eq!(jobs[1].printer, "My-Office-Printer");
+        assert_eq!(jobs[1].title, "alice");
+        assert_eq!(jobs[1].size_bytes, 24576);
+    }
+
+    #[test]
+    fn compose_image_pdf_pack_matches_scalar_all_formats_and_widths() {
+        for fmt in [ImgFmt::Xrgb8888, ImgFmt::Argb8888, ImgFmt::Rgba8888] {
+            for w in [1usize, 7, 8, 9, 17] {
+                let h = 3usize;
+                let stride = w + 2;
+                let mut px = vec![0xDEAD_BEEFu32; h * stride];
+                let mut expected = Vec::with_capacity(w * h * 3);
+                for y in 0..h {
+                    for x in 0..w {
+                        let a = if y == 0 { 0xFF } else { ((x * 37 + y * 53) & 0xFF) as u8 };
+                        let r = ((x * 19 + 11) & 0xFF) as u8;
+                        let g = ((y * 71 + x * 7) & 0xFF) as u8;
+                        let b = ((x * 29 + y * 13 + 3) & 0xFF) as u8;
+                        let word = match fmt {
+                            ImgFmt::Xrgb8888 => ((r as u32) << 16) | ((g as u32) << 8) | (b as u32),
+                            ImgFmt::Argb8888 => {
+                                ((a as u32) << 24)
+                                    | ((r as u32) << 16)
+                                    | ((g as u32) << 8)
+                                    | (b as u32)
+                            }
+                            ImgFmt::Rgba8888 => {
+                                ((a as u32) << 24)
+                                    | ((b as u32) << 16)
+                                    | ((g as u32) << 8)
+                                    | (r as u32)
+                            }
+                        };
+                        px[y * stride + x] = word;
+                        if fmt == ImgFmt::Xrgb8888 {
+                            expected.push(r);
+                            expected.push(g);
+                            expected.push(b);
+                        } else {
+                            expected.push(composite_over_white(r, a));
+                            expected.push(composite_over_white(g, a));
+                            expected.push(composite_over_white(b, a));
+                        }
+                    }
+                }
+                let img = Image::new(&px, w as i32, h as i32, stride as i32, fmt);
+                let pdf = compose_image_pdf(210.0, 297.0, PagePlacement::default(), &img);
+                verify_pdf_structure(&pdf);
+                let marker = b"\nstream\n";
+                let pos = pdf
+                    .windows(marker.len())
+                    .position(|win| win == marker)
+                    .unwrap()
+                    + marker.len();
+                assert_eq!(&pdf[pos..pos + expected.len()], expected.as_slice());
+            }
         }
     }
 }

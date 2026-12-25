@@ -130,6 +130,7 @@ pub struct Ui {
     pub ime_preedit: ImeStr,
     pub ime_preedit_c0: i32,
     pub ime_preedit_c1: i32,
+    pub ime_commit: ImeStr,
     pub ime_want_active: bool,
     pub ime_rect: Rect,
 

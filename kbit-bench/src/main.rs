@@ -318,7 +318,7 @@ fn draw_complex_ui(f: &mut UiFrame<'_, '_>, st: &mut ComplexUiState<'_>) {
                     f.progress("prog", 0.68, 14, theme.prog_run, Some("68%"));
                     f.divider();
 
-                    f.scroll_list("list", &mut st.list_st, 80, 22, 0, |f, i, item| {
+                    st.list_st = f.scroll_list("list", st.list_st, 80, 22, 0, |f, i, item| {
                         lbl_buf.clear();
                         let _ = write!(lbl_buf, "List item #{i:03} - status ok");
                         f.list_item_text(&item, lbl_buf.as_str(), theme.text_pri);

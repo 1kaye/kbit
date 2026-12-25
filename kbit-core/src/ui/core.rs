@@ -60,6 +60,9 @@ pub(crate) struct CoreRuntime {
     pub(crate) stepper_edit_drag: bool,
     pub(crate) stepper_edit_drag_moved: bool,
     pub(crate) stepper_edit_drag_x0: i32,
+    pub(crate) prev_focus_kind: Option<WidgetKind>,
+    pub(crate) toast_drawn: bool,
+    pub(crate) stash_ime_commit: ImeStr,
 }
 
 impl Default for CoreRuntime {
@@ -97,11 +100,15 @@ impl CoreRuntime {
             stepper_edit_drag: false,
             stepper_edit_drag_moved: false,
             stepper_edit_drag_x0: 0,
+            prev_focus_kind: None,
+            toast_drawn: false,
+            stash_ime_commit: ImeStr::new(),
         }
     }
 
     pub(crate) fn begin_frame(&mut self, scale: i32) {
         self.last_scale = scale.max(1);
+        self.toast_drawn = false;
         self.frame_seq = self.frame_seq.wrapping_add(1);
         if self.frame_seq == 0 {
             self.frame_seq = 1;
@@ -429,6 +436,7 @@ impl Ui {
             ime_preedit: ImeStr::new(),
             ime_preedit_c0: 0,
             ime_preedit_c1: 0,
+            ime_commit: ImeStr::new(),
             ime_want_active: false,
             ime_rect: Rect::ZERO,
             dnd_type: Default::default(),
@@ -502,6 +510,13 @@ impl Ui {
         self.modal_active = false;
         self.modal_input_stashed = false;
         self.overlay_hit_block = false;
+        self.core_rt.prev_focus_kind = if self.focus_id.is_empty() {
+            None
+        } else {
+            self.find_node(self.focus_id.as_str())
+                .map(|n| n.kind)
+                .or(self.core_rt.prev_focus_kind)
+        };
         self.stack.clear();
         self.stack_overflow_depth = 0;
         self.nodes.clear();
@@ -527,12 +542,14 @@ impl Ui {
             self.stash_has_key = self.has_key;
             self.stash_scroll_delta = self.scroll_delta;
             self.stash_scroll_delta_x = self.scroll_delta_x;
+            self.core_rt.stash_ime_commit = self.ime_commit;
             self.mouse_pressed = false;
             self.has_key = false;
             self.mouse_pressed_mask = 0;
             self.mouse_released_mask = 0;
             self.scroll_delta = 0.0;
             self.scroll_delta_x = 0.0;
+            self.ime_commit.clear();
             self.modal_input_stashed = true;
         }
 
@@ -583,8 +600,10 @@ impl Ui {
         let was_in = self.mouse_in;
         let px = self.mouse_x;
         let py = self.mouse_y;
-        self.mouse_prev_x = px;
-        self.mouse_prev_y = py;
+        if !was_in {
+            self.mouse_prev_x = x;
+            self.mouse_prev_y = y;
+        }
         self.mouse_x = x;
         self.mouse_y = y;
         self.mouse_in = true;
@@ -639,8 +658,11 @@ impl Ui {
     }
 
     fn mouse_button_i64(&mut self, x: i32, y: i32, btn: u32, pressed: bool, t_ms: i64) {
-        self.mouse_prev_x = self.mouse_x;
-        self.mouse_prev_y = self.mouse_y;
+        let was_in = self.mouse_in;
+        if !was_in || pressed {
+            self.mouse_prev_x = x;
+            self.mouse_prev_y = y;
+        }
         self.mouse_x = x;
         self.mouse_y = y;
         self.mouse_in = true;
@@ -758,23 +780,64 @@ impl Ui {
             return false;
         }
 
-        if !self.focus_id.is_empty()
-            && let Some(fn_node) = self.find_node(self.focus_id.as_str())
-            && (matches!(fn_node.kind, WidgetKind::TextInput | WidgetKind::TextArea)
-                || (fn_node.kind == WidgetKind::Stepper
-                    && self.core_rt.stepper_edit_id == self.focus_id))
+        let has_cmd = (cm & (MOD_CTRL | MOD_ALT | MOD_LOGO)) != 0;
+        if !has_cmd
+            && (self.prev_overlay_count > 0 || self.prev_overlay_active || self.overlay_depth > 0)
         {
-            let has_cmd = (cm & (MOD_CTRL | MOD_ALT | MOD_LOGO)) != 0;
-            let is_fkey = (0xFFBE..=0xFFC9).contains(&keysym);
-            if !has_cmd && keysym != KEY_ESCAPE && !is_fkey {
-                return false;
+            return false;
+        }
+
+        let focus_kind = if self.focus_id.is_empty() {
+            None
+        } else {
+            self.find_node(self.focus_id.as_str())
+                .map(|n| n.kind)
+                .or(self.core_rt.prev_focus_kind)
+        };
+        let is_fkey = (0xFFBE..=0xFFC9).contains(&keysym);
+        match focus_kind {
+            Some(WidgetKind::TextInput | WidgetKind::TextArea) => {
+                if !has_cmd && keysym != KEY_ESCAPE && !is_fkey {
+                    return false;
+                }
+                if (cm & MOD_CTRL) != 0
+                    && (cm & (MOD_ALT | MOD_LOGO)) == 0
+                    && is_text_edit_ctrl_key(keysym)
+                {
+                    return false;
+                }
             }
-            if (cm & MOD_CTRL) != 0
-                && (cm & (MOD_ALT | MOD_LOGO)) == 0
-                && is_text_edit_ctrl_key(keysym)
-            {
-                return false;
+            Some(WidgetKind::Stepper) => {
+                let in_edit = self.core_rt.stepper_edit_id == self.focus_id;
+                if in_edit {
+                    if !has_cmd && keysym != KEY_ESCAPE && !is_fkey {
+                        return false;
+                    }
+                } else if !has_cmd {
+                    let is_stepper_key = (b'0' as u32..=b'9' as u32).contains(&keysym)
+                        || (0xFFB0..=0xFFB9).contains(&keysym)
+                        || keysym == b'+' as u32
+                        || keysym == b'-' as u32
+                        || keysym == KEY_BACKSPACE
+                        || keysym == KEY_DELETE
+                        || keysym == KEY_LEFT
+                        || keysym == KEY_RIGHT
+                        || keysym == KEY_HOME
+                        || keysym == KEY_END
+                        || keysym == crate::types::KEY_UP
+                        || keysym == crate::types::KEY_DOWN;
+                    if is_stepper_key {
+                        return false;
+                    }
+                }
+                if (cm & MOD_CTRL) != 0
+                    && (cm & (MOD_ALT | MOD_LOGO)) == 0
+                    && is_text_edit_ctrl_key(keysym)
+                {
+                    return false;
+                }
             }
+            _ => {}
         }
         self.key_consumed = true;
         self.dirty_hint = true;
@@ -825,6 +888,7 @@ impl Ui {
 
     pub fn clear_focus(&mut self) {
         self.focus_id.clear();
+        self.core_rt.prev_focus_kind = None;
         self.text_select_all = false;
         self.wants_redraw = true;
     }
@@ -882,13 +946,9 @@ impl Ui {
             self.wants_redraw = true;
             return;
         }
-        self.key_utf8.set(utf8);
-        self.key_sym = 0;
-        self.key_mods = 0;
-        self.has_key = true;
+        self.ime_commit.push_str(utf8);
         self.dirty_hint = true;
         self.wants_redraw = true;
-        self.key_consumed = false;
     }
 
     pub fn drop_files(&mut self, x: i32, y: i32, uri_or_paths: &str) {
@@ -1033,6 +1093,11 @@ impl Ui {
         if !self.focus_id.eq_str(id) {
             self.focus_id.set(id);
             self.text_select_all = false;
+            self.core_rt.prev_focus_kind = if id.is_empty() {
+                None
+            } else {
+                self.find_node(id).map(|n| n.kind)
+            };
         }
     }
 
@@ -1110,6 +1175,15 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             }
         }
 
+        self.ui.core_rt.prev_focus_kind = if self.ui.focus_id.is_empty() {
+            None
+        } else {
+            self.ui
+                .find_node(self.ui.focus_id.as_str())
+                .map(|n| n.kind)
+        };
+        self.ui.mouse_prev_x = self.ui.mouse_x;
+        self.ui.mouse_prev_y = self.ui.mouse_y;
         self.ui.has_drop_files = false;
         self.ui.mouse_pressed = false;
         self.ui.mouse_released = false;
@@ -1118,6 +1192,8 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         self.ui.dirty_hint = false;
         self.ui.drop_files.clear();
         self.ui.key_utf8.clear();
+        self.ui.ime_commit.clear();
+        self.ui.core_rt.stash_ime_commit.clear();
         self.ui.mouse_pressed_mask = 0;
         self.ui.mouse_released_mask = 0;
         self.ui.key_sym = 0;
@@ -1140,6 +1216,19 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         self.ui.drop_files.clear();
         self.ui.wants_redraw = true;
         true
+    }
+
+    pub fn take_drop_str(&mut self, r: Rect) -> Option<DropFilesStr> {
+        if !self.ui.has_drop_files
+            || !self.point_hit_visible_layer(r, self.layer(), self.ui.drop_x, self.ui.drop_y)
+        {
+            return None;
+        }
+        let out = self.ui.drop_files;
+        self.ui.has_drop_files = false;
+        self.ui.drop_files.clear();
+        self.ui.wants_redraw = true;
+        Some(out)
     }
 
     pub fn dnd_source(
@@ -1270,7 +1359,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
     }
 
     pub fn toast_draw(&mut self) {
-        if self.ui.toast_msg.is_empty() {
+        if self.ui.core_rt.toast_drawn || self.ui.toast_msg.is_empty() {
             return;
         }
         if self.ui.toast_until_ms > 0 && self.ui.now_ms >= self.ui.toast_until_ms {
@@ -1278,6 +1367,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             self.ui.toast_until_ms = 0;
             return;
         }
+        self.ui.core_rt.toast_drawn = true;
         let msg = self.ui.toast_msg;
         let meta = self.canvas_meta();
         let sc = meta.scale.max(1);
@@ -1370,6 +1460,9 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             }
             self.ui.core_rt.ht_node_count = self.ui.nodes.len();
         }
+        if !self.ui.focus_id.is_empty() && nid == self.ui.focus_id {
+            self.ui.core_rt.prev_focus_kind = Some(kind);
+        }
         Some(idx)
     }
 
@@ -1387,14 +1480,28 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             if top_r.w > 0 && top_r.h > 0 && !top_r.contains(px, py) {
                 return false;
             }
-        } else if layer <= ui.modal_depth && !(ui.modal_active && !ui.prev_modal_active) {
-            if ui.prev_overlay_active || ui.overlay_hit_block {
+        }
+        if !(ui.modal_active && !ui.prev_modal_active) {
+            if layer < ui.overlay_rt.block_below_layer {
                 return false;
             }
+            let wpx = px.saturating_add(ui.overlay_rt.pop_off_x);
+            let wpy = py.saturating_add(ui.overlay_rt.pop_off_y);
+            let press_any = ui.mouse_pressed(BTN_LEFT) || ui.mouse_pressed(crate::types::BTN_RIGHT);
             let n_ov = ui.prev_overlay_count.min(UI_OVERLAY_STACK_MAX);
-            for ov_rect in ui.prev_overlay_rects.iter().take(n_ov) {
-                if ov_rect.contains(px, py) {
+            for i in 0..n_ov {
+                let ov_layer = ui.overlay_rt.prev_ov_layers[i].max(1);
+                if ov_layer <= layer {
+                    continue;
+                }
+                if ui.prev_overlay_rects[i].contains(wpx, wpy) {
                     return false;
+                }
+                if press_any {
+                    let anc_r = ui.overlay_rt.prev_ov_anchors[i];
+                    if anc_r.is_empty() || !anc_r.contains(wpx, wpy) {
+                        return false;
+                    }
                 }
             }
         }
@@ -1844,8 +1951,8 @@ mod tests {
         assert_eq!(ui.ime_preedit.as_str(), "hello日本語");
         ui.ime_commit("世界");
         assert!(ui.ime_preedit.is_empty());
-        assert_eq!(ui.key_utf8.as_str(), "世界");
-        assert!(ui.has_key);
+        assert_eq!(ui.ime_commit.as_str(), "世界");
+        assert!(!ui.has_key);
 
         let nodes_cap = ui.nodes.capacity();
         let stack_cap = ui.stack.capacity();

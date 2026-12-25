@@ -2,9 +2,9 @@ use crate::draw;
 use crate::font;
 use crate::types::{
     BTN_MIDDLE, Canvas, Cursor, FONT_H, FONT_W, FontBackend, IdStr, InputOutcome, KEY_BACKSPACE,
-    KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_LEFT, KEY_PAGE_DOWN, KEY_PAGE_UP,
-    KEY_RIGHT, KEY_UP, LayoutDir, MOD_ALT, MOD_CTRL, MOD_SHIFT, Rect, TextAreaOpts, TextInputOpts,
-    TextStyle, UI_ID_MAX, WidgetKind, fnv1a, is_enter_key,
+    KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_ISO_LEFT_TAB, KEY_LEFT, KEY_PAGE_DOWN,
+    KEY_PAGE_UP, KEY_RIGHT, KEY_TAB, KEY_UP, LayoutDir, MOD_ALT, MOD_CTRL, MOD_SHIFT, Rect,
+    TextAreaOpts, TextInputOpts, TextStyle, UI_ID_MAX, WidgetKind, fnv1a, is_enter_key,
 };
 use crate::ui::scroll::{make_suffixed_id, sb_rects};
 use crate::ui::{SbLayout, Ui, UiFrame};
@@ -1657,13 +1657,75 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         mut out_sel: Option<&mut bool>,
         out_moved: Option<&mut bool>,
     ) {
-        if !*foc || !self.ui.has_key {
+        if !*foc || (!self.ui.has_key && self.ui.ime_commit.is_empty()) {
             return;
         }
         let sc = self.scale();
         self.ui.caret_pos = utf8_snap_boundary(buf.as_str(), self.ui.caret_pos) as i32;
+        let mut moved = false;
+
+        if k.edit_keys && !self.ui.ime_commit.is_empty() {
+            let commit = self.ui.ime_commit;
+            self.ui.ime_commit.clear();
+            sanitize_text(commit.as_str(), &mut self.ui.text_rt.clean_buf, 128, k.ml);
+            if !self.ui.text_rt.clean_buf.is_empty()
+                && !k.ro
+                && let TextBuf::Editable(ebuf, max_bytes) = buf
+            {
+                let sel_range = sel_get_range(self.ui, nid, ebuf.as_str());
+                let has_sel = sel_range.is_some();
+                let (slo, shi) = sel_range.unwrap_or((0, 0));
+                let now_ms = self.ui.now_ms;
+                self.ui.text_rt.undo_before_edit(
+                    nid,
+                    slot,
+                    ebuf.as_str(),
+                    self.ui.caret_pos,
+                    now_ms,
+                    UndoKind::Other,
+                    false,
+                    true,
+                );
+                if has_sel {
+                    text_delete_range(ebuf, slo, shi, Some(&mut self.ui.caret_pos));
+                    if let Some(oe) = out_edited.as_deref_mut() {
+                        *oe = true;
+                    }
+                }
+                if text_insert_utf8(
+                    ebuf,
+                    *max_bytes,
+                    &mut self.ui.caret_pos,
+                    self.ui.text_rt.clean_buf.as_str(),
+                ) && let Some(oe) = out_edited.as_deref_mut()
+                {
+                    *oe = true;
+                }
+                self.ui.text_rt.undo_reset_coalesce(slot);
+                let cp2 = self.ui.caret_pos as usize;
+                sel_collapse(self.ui, nid, cp2);
+                moved = true;
+            }
+        }
+
+        if !self.ui.has_key {
+            if moved
+                && let Some(om) = out_moved
+            {
+                *om = true;
+            }
+            return;
+        }
 
         let sym = self.ui.key_sym;
+        if sym == KEY_TAB || sym == KEY_ISO_LEFT_TAB {
+            if moved
+                && let Some(om) = out_moved
+            {
+                *om = true;
+            }
+            return;
+        }
         let ctrl = (self.ui.key_mods & MOD_CTRL) != 0;
         let alt = (self.ui.key_mods & MOD_ALT) != 0;
         let shift = (self.ui.key_mods & MOD_SHIFT) != 0;
@@ -1671,7 +1733,6 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let has_sel = sel_range.is_some();
         let (slo, shi) = sel_range.unwrap_or((0, 0));
         let mut consumed = true;
-        let mut moved = false;
 
         if k.edit_keys && is_enter_key(sym) {
             if !k.ml {
@@ -2785,7 +2846,7 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                     None,
                 );
             }
-            if foc && self.ui.has_key {
+            if foc && (self.ui.has_key || !self.ui.ime_commit.is_empty()) {
                 if slot.is_none() {
                     slot = self.ui.text_rt.slot_lookup(nid_str, true);
                 }

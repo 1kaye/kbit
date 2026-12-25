@@ -82,7 +82,6 @@ struct SceneState {
     pill: usize,
     sel: usize,
     dd_idx: usize,
-    dd_open: bool,
     tog: bool,
     chk: bool,
     rad: usize,
@@ -123,7 +122,6 @@ impl SceneState {
             pill: 1,
             sel: 0,
             dd_idx: 0,
-            dd_open: true,
             tog: true,
             chk: false,
             rad: 1,
@@ -178,6 +176,12 @@ impl SceneState {
     }
 }
 
+const DD_OPTS: [&str; 24] = [
+    "Opt 00", "Opt 01", "Opt 02", "Opt 03", "Opt 04", "Opt 05", "Opt 06", "Opt 07", "Opt 08",
+    "Opt 09", "Opt 10", "Opt 11", "Opt 12", "Opt 13", "Opt 14", "Opt 15", "Opt 16", "Opt 17",
+    "Opt 18", "Opt 19", "Opt 20", "Opt 21", "Opt 22", "Opt 23",
+];
+
 fn draw_complex_scene(
     ui: &mut Ui,
     px: &mut [u32],
@@ -224,13 +228,7 @@ fn draw_complex_scene(
                                 let _ = f.select("sel", "", &["Fast", "Accurate"], &mut st.sel);
                             });
                             let _ = f.kv_row("kv", "Status", "Ready", th.text_pri, false);
-                            let _ = f.dropdown(
-                                "dd",
-                                "Choice",
-                                &["One", "Two", "Three"],
-                                &mut st.dd_idx,
-                                &mut st.dd_open,
-                            );
+                            let _ = f.dropdown("dd", "Choice", &DD_OPTS, &mut st.dd_idx);
 
                             st.acc_open = f.accordion("acc", "Section", st.acc_open, |f| {
                                 f.label("acc_l", "Nested label", th.text_pri);
@@ -287,12 +285,13 @@ fn draw_complex_scene(
                                 &mut st.tv_scroll,
                             );
 
-                            f.scroll_list("slist", &mut st.list_st, 10, 24, 90, |f, idx, item| {
-                                let lbl = kfmt!("Row {idx}");
-                                f.list_item_text(&item, lbl.as_str(), th.text_pri);
-                            });
+                            st.list_st =
+                                f.scroll_list("slist", st.list_st, 10, 24, 90, |f, idx, item| {
+                                    let lbl = kfmt!("Row {idx}");
+                                    f.list_item_text(&item, lbl.as_str(), th.text_pri);
+                                });
 
-                            f.scroll_area("sa", &mut st.area_st, 0, 64, 0, 0, |f| {
+                            st.area_st = f.scroll_area("sa", st.area_st, 0, 64, 0, 0, |f| {
                                 f.label("sa_l0", "Area item 0", th.text_pri);
                                 f.label("sa_l1", "Area item 1", th.text_pri);
                                 f.label("sa_l2", "Area item 2", th.text_pri);
@@ -357,7 +356,7 @@ fn draw_complex_scene(
         st.ctx_y = next_ctx.ay;
         f.tooltip(anchor, "Tooltip text");
 
-        f.modal("mod", "Modal", 240, 120, st.modal_open, |f| {
+        let _ = f.modal("mod", "Modal", 240, 120, st.modal_open, |f| {
             let _ = f.button("mod_ok", "OK", BtnStyle::Primary);
         });
     });
@@ -374,12 +373,16 @@ fn zero_heap_allocations_in_steady_state_frames() {
 
     ui.set_time(1000);
     ui.toast("Hello steady state", 60_000);
-    for warm in 0..4 {
+    draw_complex_scene(&mut ui, &mut px, w, h, 1000, &mut st);
+    ui.set_focus("dd");
+    ui.key(kbit_core::KEY_SPACE, 0, " ");
+    for warm in 1..4 {
         let t = 1000 + warm * 16;
         ui.mouse_move(100 + warm as i32 * 5, 100);
         draw_complex_scene(&mut ui, &mut px, w, h, t, &mut st);
         lint_with_viewport(&ui, w, h, &mut issues, 64);
     }
+    assert!(ui.find_node("dd_menu").is_some());
 
     st.modal_open = true;
     draw_complex_scene(&mut ui, &mut px, w, h, 1080, &mut st);
@@ -421,7 +424,7 @@ fn zero_heap_allocations_in_steady_state_frames() {
     st.modal_open = false;
     st.pop_open = false;
     st.ctx_open = false;
-    st.dd_open = false;
+    ui.key(kbit_core::KEY_ESCAPE, 0, "");
     draw_complex_scene(&mut ui, &mut px, w, h, 3480, &mut st);
     ui.set_focus("ti");
     ui.key(b'x' as u32, 0, "x");
