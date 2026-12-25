@@ -3,6 +3,7 @@
 pub mod color;
 pub mod draw;
 pub mod font;
+pub mod print;
 pub mod test_harness;
 pub mod toml;
 pub mod types;

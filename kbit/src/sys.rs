@@ -663,6 +663,59 @@ pub fn kill_pid(pid: i32, sig: c_int) {
     }
 }
 
+pub fn spawn_detached(argv: &[&std::ffi::OsStr]) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    if argv.is_empty() || argv[0].is_empty() {
+        return false;
+    }
+    let mut c_args = Vec::with_capacity(argv.len());
+    for arg in argv {
+        let Ok(cs) = CString::new(arg.as_bytes()) else {
+            return false;
+        };
+        c_args.push(cs);
+    }
+    let mut ptrs: Vec<*const c_char> = Vec::with_capacity(c_args.len() + 1);
+    for cs in &c_args {
+        ptrs.push(cs.as_ptr());
+    }
+    ptrs.push(ptr::null());
+
+    let pid = fork_raw();
+    if pid < 0 {
+        return false;
+    }
+    if pid == 0 {
+        unsafe {
+            let _ = setsid();
+            let _ = signal(SIGCHLD, SIG_DFL);
+            let _ = signal(SIGPIPE, SIG_DFL);
+            let _ = signal(SIGINT, SIG_DFL);
+            let _ = signal(SIGTERM, SIG_DFL);
+            let dn = open(c"/dev/null".as_ptr(), O_RDWR);
+            if dn >= 0 {
+                let _ = dup2(dn, STDIN_FILENO);
+                let _ = dup2(dn, STDOUT_FILENO);
+                let _ = dup2(dn, STDERR_FILENO);
+                if dn > 2 {
+                    close(dn);
+                }
+            }
+            let grand = fork();
+            if grand < 0 {
+                _exit(126);
+            }
+            if grand > 0 {
+                _exit(0);
+            }
+            let _ = execvp(ptrs[0], ptrs.as_ptr());
+            _exit(127);
+        }
+    }
+    let (_, st) = waitpid_eintr(pid, 0);
+    st == 0
+}
+
 pub fn realpath_buf(path: &CStr) -> Option<CString> {
     let mut buf = [0u8; 4096];
     let p = unsafe { realpath(path.as_ptr(), buf.as_mut_ptr().cast::<c_char>()) };

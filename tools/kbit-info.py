@@ -19,6 +19,7 @@ API_MODULES = [
     ("types", "kbit-core/src/types.rs", None),
     ("draw", "kbit-core/src/draw.rs", None),
     ("font", "kbit-core/src/font.rs", None),
+    ("print (core)", "kbit-core/src/print.rs", None),
     ("toml", "kbit-core/src/toml.rs", None),
     ("test_harness", "kbit-core/src/test_harness.rs", None),
     ("App", "kbit/src/app.rs", None),
@@ -26,6 +27,7 @@ API_MODULES = [
     ("EventLoop", "kbit/src/loop_ev.rs", None),
     ("Subprocess", "kbit/src/proc_sys.rs", None),
     ("Picker", "kbit/src/picker.rs", None),
+    ("Print", "kbit/src/print.rs", None),
     ("IpcServer", "kbit/src/ipc.rs", None),
     ("FileWatch", "kbit/src/watch.rs", None),
 ]
