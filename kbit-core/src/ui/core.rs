@@ -55,7 +55,11 @@ pub(crate) struct CoreRuntime {
     pub(crate) stepper_rep_next_ms: i64,
     pub(crate) stepper_edit_id: IdStr,
     pub(crate) stepper_edit_buf: SmallStr<24>,
-    pub(crate) stepper_edit_fresh: bool,
+    pub(crate) stepper_edit_cur: usize,
+    pub(crate) stepper_edit_sel: usize,
+    pub(crate) stepper_edit_drag: bool,
+    pub(crate) stepper_edit_drag_moved: bool,
+    pub(crate) stepper_edit_drag_x0: i32,
 }
 
 impl Default for CoreRuntime {
@@ -88,7 +92,11 @@ impl CoreRuntime {
             stepper_rep_next_ms: 0,
             stepper_edit_id: IdStr::new(),
             stepper_edit_buf: SmallStr::new(),
-            stepper_edit_fresh: false,
+            stepper_edit_cur: 0,
+            stepper_edit_sel: 0,
+            stepper_edit_drag: false,
+            stepper_edit_drag_moved: false,
+            stepper_edit_drag_x0: 0,
         }
     }
 

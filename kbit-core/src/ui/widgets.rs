@@ -3,7 +3,8 @@ use crate::font;
 use crate::types::{
     BtnStyle, ChipOutcome, CsdAction, Cursor, FONT_H, FONT_W, IdStr, Image, KEY_BACKSPACE,
     KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_LEFT, KEY_RIGHT, KEY_SPACE, KEY_UP,
-    LayoutDir, Rect, UI_MAX_STACK, ValueStr, WidgetKind, is_enter_key,
+    LayoutDir, MOD_CTRL, MOD_SHIFT, Rect, SmallStr, UI_MAX_STACK, ValueStr, WidgetKind,
+    is_enter_key,
 };
 use crate::ui::UiFrame;
 use crate::ui::core::{fmt_f32_2, fmt_i32, fmt_id_trunc_suffix, push_i32, push_u64};
@@ -387,14 +388,47 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         let mut editing = !nid.is_empty() && self.ui.core_rt.stepper_edit_id == nid;
         let mut next_v = *val as i64;
 
+        let text_origin_x = |s: &str| -> i32 {
+            let vtw = font::text_width(s, sc);
+            if vtw < r_val.w {
+                r_val.x + (r_val.w - vtw) / 2
+            } else {
+                r_val.x
+            }
+        };
+
+        let clear_edit = |ui: &mut crate::ui::Ui, editing: &mut bool| {
+            ui.core_rt.stepper_edit_id.clear();
+            ui.core_rt.stepper_edit_buf.clear();
+            ui.core_rt.stepper_edit_cur = 0;
+            ui.core_rt.stepper_edit_sel = 0;
+            ui.core_rt.stepper_edit_drag = false;
+            ui.core_rt.stepper_edit_drag_moved = false;
+            *editing = false;
+        };
+
         let commit_edit = |ui: &mut crate::ui::Ui, next_v: &mut i64, editing: &mut bool| {
             if let Ok(parsed) = ui.core_rt.stepper_edit_buf.as_str().parse::<i64>() {
                 *next_v = parsed;
             }
-            ui.core_rt.stepper_edit_id.clear();
-            ui.core_rt.stepper_edit_buf.clear();
-            ui.core_rt.stepper_edit_fresh = false;
-            *editing = false;
+            clear_edit(ui, editing);
+        };
+
+        let replace_sel = |buf: &mut SmallStr<24>, cur: &mut usize, sel: &mut usize, ins: &str| {
+            let len = buf.len();
+            let lo = (*cur).min(*sel).min(len);
+            let hi = (*cur).max(*sel).min(len);
+            let s = buf.as_str();
+            let mut out = SmallStr::<24>::new();
+            out.push_str(&s[..lo]);
+            let room = 11usize.saturating_sub(lo + (len - hi));
+            let take = ins.len().min(room);
+            out.push_str(&ins[..take]);
+            out.push_str(&s[hi..]);
+            *buf = out;
+            let npos = lo + take;
+            *cur = npos;
+            *sel = npos;
         };
 
         if self.ui.mouse_pressed && hov_ctrl {
@@ -411,16 +445,59 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
                 self.ui.core_rt.stepper_rep_next_ms = self.ui.now_ms.saturating_add(400);
                 self.ui.schedule_timer(400);
             } else if hov_val && !nid.is_empty() {
-                let cur_s = fmt_i32::<24>(*val);
-                self.ui.core_rt.stepper_edit_id = nid;
-                self.ui.core_rt.stepper_edit_buf = cur_s;
-                self.ui.core_rt.stepper_edit_fresh = true;
-                editing = true;
+                let was_editing = editing;
+                if !was_editing {
+                    let cur_s = fmt_i32::<24>(*val);
+                    let len = cur_s.len();
+                    self.ui.core_rt.stepper_edit_id = nid;
+                    self.ui.core_rt.stepper_edit_buf = cur_s;
+                    self.ui.core_rt.stepper_edit_sel = 0;
+                    self.ui.core_rt.stepper_edit_cur = len;
+                    editing = true;
+                } else if self.ui.click_count >= 2 {
+                    let len = self.ui.core_rt.stepper_edit_buf.len();
+                    self.ui.core_rt.stepper_edit_sel = 0;
+                    self.ui.core_rt.stepper_edit_cur = len;
+                } else {
+                    let tx0 = text_origin_x(self.ui.core_rt.stepper_edit_buf.as_str());
+                    let pos = font::byte_for_x(
+                        self.ui.core_rt.stepper_edit_buf.as_str(),
+                        self.ui.mouse_x - tx0,
+                        sc,
+                    ) as usize;
+                    self.ui.core_rt.stepper_edit_cur = pos;
+                    self.ui.core_rt.stepper_edit_sel = pos;
+                }
+                self.ui.core_rt.stepper_edit_drag = self.ui.click_count < 2;
+                self.ui.core_rt.stepper_edit_drag_moved = was_editing;
+                self.ui.core_rt.stepper_edit_drag_x0 = self.ui.mouse_x;
                 self.ui.wants_redraw = true;
             }
         } else if self.ui.mouse_pressed && editing {
             commit_edit(self.ui, &mut next_v, &mut editing);
             self.ui.wants_redraw = true;
+        } else if editing && self.ui.core_rt.stepper_edit_drag {
+            if self.ui.mouse_down {
+                let dx = (self.ui.mouse_x - self.ui.core_rt.stepper_edit_drag_x0).abs();
+                if self.ui.core_rt.stepper_edit_drag_moved || dx >= (sc * 2).max(2) {
+                    let s = self.ui.core_rt.stepper_edit_buf;
+                    let tx0 = text_origin_x(s.as_str());
+                    if !self.ui.core_rt.stepper_edit_drag_moved {
+                        self.ui.core_rt.stepper_edit_drag_moved = true;
+                        let anchor = font::byte_for_x(
+                            s.as_str(),
+                            self.ui.core_rt.stepper_edit_drag_x0 - tx0,
+                            sc,
+                        ) as usize;
+                        self.ui.core_rt.stepper_edit_sel = anchor;
+                    }
+                    let pos = font::byte_for_x(s.as_str(), self.ui.mouse_x - tx0, sc) as usize;
+                    self.ui.core_rt.stepper_edit_cur = pos;
+                    self.ui.wants_redraw = true;
+                }
+            } else {
+                self.ui.core_rt.stepper_edit_drag = false;
+            }
         } else if self.ui.mouse_down && !self.ui.active_id.is_empty() {
             let dir = if can_dec
                 && hov_dec
@@ -464,8 +541,12 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
 
         if foc && self.ui.has_key {
             let k = self.ui.key_sym;
+            let ctrl_mod = (self.ui.key_mods & MOD_CTRL) != 0;
+            let shift_mod = (self.ui.key_mods & MOD_SHIFT) != 0;
             let utf8_byte = self.ui.key_utf8.as_str().as_bytes().first().copied();
-            let digit_ch: Option<u8> = if let Some(b) = utf8_byte
+            let digit_ch: Option<u8> = if ctrl_mod {
+                None
+            } else if let Some(b) = utf8_byte
                 && b.is_ascii_digit()
             {
                 Some(b)
@@ -476,73 +557,181 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             } else {
                 None
             };
-            let is_minus_sign = min_v < 0 && (utf8_byte == Some(b'-') || k == b'-' as u32);
+            let is_minus_sign =
+                !ctrl_mod && min_v < 0 && (utf8_byte == Some(b'-') || k == b'-' as u32);
             let mut ok = true;
 
-            if let Some(d) = digit_ch
+            if ctrl_mod && (k == b'a' as u32 || k == b'A' as u32) && !nid.is_empty() {
+                if !editing {
+                    let cur_s = fmt_i32::<24>(*val);
+                    self.ui.core_rt.stepper_edit_id = nid;
+                    self.ui.core_rt.stepper_edit_buf = cur_s;
+                    editing = true;
+                }
+                self.ui.core_rt.stepper_edit_sel = 0;
+                self.ui.core_rt.stepper_edit_cur = self.ui.core_rt.stepper_edit_buf.len();
+            } else if ctrl_mod && (k == b'c' as u32 || k == b'C' as u32 || k == b'x' as u32 || k == b'X' as u32) {
+                let is_cut = k == b'x' as u32 || k == b'X' as u32;
+                let s = if editing {
+                    self.ui.core_rt.stepper_edit_buf
+                } else {
+                    fmt_i32::<24>(*val)
+                };
+                let (lo, hi) = if editing {
+                    let a = self.ui.core_rt.stepper_edit_cur.min(s.len());
+                    let b = self.ui.core_rt.stepper_edit_sel.min(s.len());
+                    if a == b { (0, s.len()) } else { (a.min(b), a.max(b)) }
+                } else {
+                    (0, s.len())
+                };
+                let _ = self.ui.clipboard_write(&s.as_str()[lo..hi]);
+                if is_cut && editing && lo != hi {
+                    let mut buf = self.ui.core_rt.stepper_edit_buf;
+                    let mut cur = hi;
+                    let mut sel = lo;
+                    replace_sel(&mut buf, &mut cur, &mut sel, "");
+                    self.ui.core_rt.stepper_edit_buf = buf;
+                    self.ui.core_rt.stepper_edit_cur = cur;
+                    self.ui.core_rt.stepper_edit_sel = sel;
+                }
+            } else if ctrl_mod && (k == b'v' as u32 || k == b'V' as u32) && !nid.is_empty() {
+                let mut clip = String::new();
+                if self.ui.clipboard_read(&mut clip) {
+                    if !editing {
+                        let cur_s = fmt_i32::<24>(*val);
+                        let len = cur_s.len();
+                        self.ui.core_rt.stepper_edit_id = nid;
+                        self.ui.core_rt.stepper_edit_buf = cur_s;
+                        self.ui.core_rt.stepper_edit_sel = 0;
+                        self.ui.core_rt.stepper_edit_cur = len;
+                        editing = true;
+                    }
+                    let mut filtered = SmallStr::<24>::new();
+                    for (ci, b) in clip.trim().bytes().enumerate() {
+                        if b.is_ascii_digit() || (ci == 0 && b == b'-' && min_v < 0) {
+                            let arr = [b];
+                            if let Ok(ch_str) = core::str::from_utf8(&arr) {
+                                filtered.push_str(ch_str);
+                            }
+                        }
+                    }
+                    if !filtered.is_empty() {
+                        let mut buf = self.ui.core_rt.stepper_edit_buf;
+                        let mut cur = self.ui.core_rt.stepper_edit_cur;
+                        let mut sel = self.ui.core_rt.stepper_edit_sel;
+                        replace_sel(&mut buf, &mut cur, &mut sel, filtered.as_str());
+                        self.ui.core_rt.stepper_edit_buf = buf;
+                        self.ui.core_rt.stepper_edit_cur = cur;
+                        self.ui.core_rt.stepper_edit_sel = sel;
+                    }
+                }
+            } else if let Some(d) = digit_ch
                 && !nid.is_empty()
             {
                 if !editing {
+                    let cur_s = fmt_i32::<24>(*val);
+                    let len = cur_s.len();
                     self.ui.core_rt.stepper_edit_id = nid;
-                    self.ui.core_rt.stepper_edit_buf.clear();
-                    self.ui.core_rt.stepper_edit_fresh = false;
+                    self.ui.core_rt.stepper_edit_buf = cur_s;
+                    self.ui.core_rt.stepper_edit_sel = 0;
+                    self.ui.core_rt.stepper_edit_cur = len;
                     editing = true;
-                } else if self.ui.core_rt.stepper_edit_fresh {
-                    self.ui.core_rt.stepper_edit_buf.clear();
-                    self.ui.core_rt.stepper_edit_fresh = false;
                 }
-                if self.ui.core_rt.stepper_edit_buf.len() < 11 {
-                    let s = [d];
-                    if let Ok(ch_str) = core::str::from_utf8(&s) {
-                        self.ui.core_rt.stepper_edit_buf.push_str(ch_str);
-                    }
+                let arr = [d];
+                if let Ok(ch_str) = core::str::from_utf8(&arr) {
+                    let mut buf = self.ui.core_rt.stepper_edit_buf;
+                    let mut cur = self.ui.core_rt.stepper_edit_cur;
+                    let mut sel = self.ui.core_rt.stepper_edit_sel;
+                    replace_sel(&mut buf, &mut cur, &mut sel, ch_str);
+                    self.ui.core_rt.stepper_edit_buf = buf;
+                    self.ui.core_rt.stepper_edit_cur = cur;
+                    self.ui.core_rt.stepper_edit_sel = sel;
                 }
             } else if editing && is_minus_sign {
-                if self.ui.core_rt.stepper_edit_fresh || self.ui.core_rt.stepper_edit_buf.is_empty()
-                {
-                    self.ui.core_rt.stepper_edit_buf.set("-");
-                    self.ui.core_rt.stepper_edit_fresh = false;
+                let lo = self
+                    .ui
+                    .core_rt
+                    .stepper_edit_cur
+                    .min(self.ui.core_rt.stepper_edit_sel);
+                if lo == 0 {
+                    let mut buf = self.ui.core_rt.stepper_edit_buf;
+                    let mut cur = self.ui.core_rt.stepper_edit_cur;
+                    let mut sel = self.ui.core_rt.stepper_edit_sel;
+                    replace_sel(&mut buf, &mut cur, &mut sel, "-");
+                    self.ui.core_rt.stepper_edit_buf = buf;
+                    self.ui.core_rt.stepper_edit_cur = cur;
+                    self.ui.core_rt.stepper_edit_sel = sel;
                 }
             } else if (k == KEY_BACKSPACE || k == KEY_DELETE) && !nid.is_empty() {
                 if !editing {
+                    let cur_s = fmt_i32::<24>(*val);
+                    let len = cur_s.len();
                     self.ui.core_rt.stepper_edit_id = nid;
-                    self.ui.core_rt.stepper_edit_buf = fmt_i32::<24>(*val);
-                    self.ui.core_rt.stepper_edit_fresh = false;
+                    self.ui.core_rt.stepper_edit_buf = cur_s;
+                    self.ui.core_rt.stepper_edit_cur = len;
+                    self.ui.core_rt.stepper_edit_sel = len;
                     editing = true;
                 }
-                self.ui.core_rt.stepper_edit_fresh = false;
-                let cur_len = self.ui.core_rt.stepper_edit_buf.len();
-                if cur_len > 0 {
-                    let mut tmp = crate::types::SmallStr::<24>::new();
-                    tmp.set(&self.ui.core_rt.stepper_edit_buf.as_str()[..cur_len - 1]);
-                    self.ui.core_rt.stepper_edit_buf = tmp;
+                let mut buf = self.ui.core_rt.stepper_edit_buf;
+                let mut cur = self.ui.core_rt.stepper_edit_cur.min(buf.len());
+                let mut sel = self.ui.core_rt.stepper_edit_sel.min(buf.len());
+                if cur != sel {
+                    replace_sel(&mut buf, &mut cur, &mut sel, "");
+                } else if k == KEY_BACKSPACE && cur > 0 {
+                    sel = cur - 1;
+                    replace_sel(&mut buf, &mut cur, &mut sel, "");
+                } else if k == KEY_DELETE && cur < buf.len() {
+                    sel = cur + 1;
+                    replace_sel(&mut buf, &mut cur, &mut sel, "");
                 }
+                self.ui.core_rt.stepper_edit_buf = buf;
+                self.ui.core_rt.stepper_edit_cur = cur;
+                self.ui.core_rt.stepper_edit_sel = sel;
             } else if editing && is_enter_key(k) {
                 commit_edit(self.ui, &mut next_v, &mut editing);
             } else if editing && k == KEY_ESCAPE {
-                self.ui.core_rt.stepper_edit_id.clear();
-                self.ui.core_rt.stepper_edit_buf.clear();
-                self.ui.core_rt.stepper_edit_fresh = false;
-                editing = false;
-            } else if k == KEY_LEFT || k == KEY_DOWN || (!editing && k == b'-' as u32) {
+                clear_edit(self.ui, &mut editing);
+            } else if editing && (k == KEY_LEFT || k == KEY_RIGHT || k == KEY_HOME || k == KEY_END) {
+                let len = self.ui.core_rt.stepper_edit_buf.len();
+                let mut cur = self.ui.core_rt.stepper_edit_cur.min(len);
+                let mut sel = self.ui.core_rt.stepper_edit_sel.min(len);
+                let next_pos = match k {
+                    KEY_LEFT => {
+                        if !shift_mod && cur != sel {
+                            cur.min(sel)
+                        } else {
+                            cur.saturating_sub(1)
+                        }
+                    }
+                    KEY_RIGHT => {
+                        if !shift_mod && cur != sel {
+                            cur.max(sel)
+                        } else {
+                            (cur + 1).min(len)
+                        }
+                    }
+                    KEY_HOME => 0,
+                    _ => len,
+                };
+                cur = next_pos;
+                if !shift_mod {
+                    sel = next_pos;
+                }
+                self.ui.core_rt.stepper_edit_cur = cur;
+                self.ui.core_rt.stepper_edit_sel = sel;
+            } else if k == KEY_DOWN || (!editing && (k == KEY_LEFT || k == b'-' as u32)) {
                 if editing {
                     commit_edit(self.ui, &mut next_v, &mut editing);
                 }
                 next_v -= step as i64;
-            } else if k == KEY_RIGHT || k == KEY_UP || (!editing && k == b'+' as u32) {
+            } else if k == KEY_UP || (!editing && (k == KEY_RIGHT || k == b'+' as u32)) {
                 if editing {
                     commit_edit(self.ui, &mut next_v, &mut editing);
                 }
                 next_v += step as i64;
-            } else if k == KEY_HOME {
-                if editing {
-                    commit_edit(self.ui, &mut next_v, &mut editing);
-                }
+            } else if !editing && k == KEY_HOME {
                 next_v = min_v as i64;
-            } else if k == KEY_END {
-                if editing {
-                    commit_edit(self.ui, &mut next_v, &mut editing);
-                }
+            } else if !editing && k == KEY_END {
                 next_v = max_v as i64;
             } else {
                 ok = false;
@@ -564,23 +753,40 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
             cur_s.as_str()
         };
         let ty = ctrl.y + (ctrl.h - FONT_H * sc) / 2;
-        let vtw = font::text_width(disp_s, sc);
+        let tx = text_origin_x(disp_s);
+        let edit_cur = self.ui.core_rt.stepper_edit_cur.min(disp_s.len());
+        let edit_sel = self.ui.core_rt.stepper_edit_sel.min(disp_s.len());
         let t = self.ui.theme;
         self.with_canvas(|c| {
             draw::rect(c, r_val, t.input_bg);
             let vbdr = if editing { t.input_focus } else { t.pill_bdr };
             draw::hline(c, r_val.x, r_val.y, r_val.w, vbdr, sc);
             draw::hline(c, r_val.x, r_val.y + r_val.h - sc, r_val.w, vbdr, sc);
-            let tx = if vtw < r_val.w {
-                r_val.x + (r_val.w - vtw) / 2
+            let prev = c.clip;
+            c.clip = prev.intersect(r_val);
+            if editing && edit_cur != edit_sel {
+                let slo = edit_cur.min(edit_sel) as i32;
+                let shi = edit_cur.max(edit_sel) as i32;
+                draw::text_selected(
+                    c,
+                    tx,
+                    ty,
+                    disp_s,
+                    slo,
+                    shi,
+                    t.text_pri,
+                    t.pill_act_bg,
+                    t.pill_act_fg,
+                );
             } else {
-                r_val.x
-            };
-            draw::text_clipped(c, tx, ty, r_val.w, disp_s, t.text_pri);
+                draw::text_clipped(c, tx, ty, r_val.w, disp_s, t.text_pri);
+            }
             if editing {
-                let cx = (tx + vtw).min(r_val.x + r_val.w - sc * 2);
+                let cx = (tx + font::x_for_byte(disp_s, edit_cur as i32, sc))
+                    .clamp(r_val.x + sc, r_val.x + r_val.w - sc * 2);
                 draw::rect(c, Rect::new(cx, ty, sc.max(1), FONT_H * sc), t.accent);
             }
+            c.clip = prev;
         });
         self.draw_stepper_btn(r_dec, "-", *val > min_v, hov_dec, ty);
         self.draw_stepper_btn(r_inc, "+", *val < max_v, hov_inc, ty);
@@ -1728,5 +1934,36 @@ mod tests {
         });
         assert!(!changed);
         assert_eq!(qty, 999);
+
+        qty = 147;
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 140, |f| {
+            let _ = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        let drag_x0 = mid_x - 10;
+        let drag_x1 = mid_x + 4;
+        ui.mouse_move(drag_x0, mid_y);
+        ui.mouse_button_time(drag_x0, mid_y, BTN_LEFT, true, 150);
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 150, |f| {
+            let _ = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        ui.mouse_move(drag_x1, mid_y);
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 160, |f| {
+            let _ = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        ui.mouse_button_time(drag_x1, mid_y, BTN_LEFT, false, 170);
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 170, |f| {
+            let _ = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        assert_ne!(ui.core_rt.stepper_edit_cur, ui.core_rt.stepper_edit_sel);
+        ui.key(b'8' as u32, 0, "8");
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 180, |f| {
+            let _ = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        ui.key(KEY_RETURN, 0, "");
+        ui.frame(Canvas::new(&mut fb, 400, 200, 400, 1), 190, |f| {
+            changed = f.stepper_i("qty", "Qty", &mut qty, 1, 999, 1);
+        });
+        assert!(changed);
+        assert_eq!(qty, 87);
     }
 }
