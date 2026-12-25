@@ -112,10 +112,8 @@ strip = "symbols"
         dest / "src" / "lib.rs",
         f"""#![forbid(unsafe_code)]
 
-use kbit_core::kfmt;
-use kbit_core::types::{{
-    BtnStyle, InputOutcome, KEY_ESCAPE, LabelStr, Rect, ScrollState,
-}};
+use kbit_core::{{decode_uri, kfmt}};
+use kbit_core::types::{{BtnStyle, InputOutcome, LabelStr, Rect, ScrollState}};
 use kbit_core::ui::UiFrame;
 
 pub const ITEM_COUNT: usize = 48;
@@ -127,6 +125,7 @@ pub struct AppState {{
     pub enabled: bool,
     pub gain: f32,
     pub search: String,
+    pub filtered: Vec<usize>,
     pub list: ScrollState,
     pub show_modal: bool,
     pub dropped: String,
@@ -147,10 +146,26 @@ impl AppState {{
             enabled: true,
             gain: 0.5,
             search: String::with_capacity(64),
+            filtered: (0..ITEM_COUNT).collect(),
             list: ScrollState::default(),
             show_modal: false,
             dropped: String::with_capacity(128),
             status_note: LabelStr::from_str_trunc("Ready"),
+        }}
+    }}
+
+    pub fn rebuild_filter(&mut self) {{
+        self.filtered.clear();
+        let mut lbl = LabelStr::new();
+        for i in 0..ITEM_COUNT {{
+            let txt = kfmt!(&mut lbl, "Entry #{{:02}}", i + 1);
+            if eq_ignore_ascii_contains(txt, self.search.as_str()) {{
+                self.filtered.push(i);
+            }}
+        }}
+        self.list.scroll_px = 0;
+        if self.list.selected_idx >= self.filtered.len() {{
+            self.list.selected_idx = 0;
         }}
     }}
 }}
@@ -170,7 +185,15 @@ fn eq_ignore_ascii_contains(hay: &str, needle: &str) -> bool {{
 pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {{
     let t = frame.theme;
     let meta = frame.canvas_meta();
-    if frame.take_drop(Rect::new(0, 0, meta.w, meta.h), &mut app.dropped) {{
+    if let Some(raw_drop) = frame.take_drop_str(Rect::new(0, 0, meta.w, meta.h)) {{
+        app.dropped.clear();
+        if let Some(first) = raw_drop.as_str().lines().find(|l| !l.trim().is_empty()) {{
+            if let Some(decoded) = decode_uri(first) {{
+                app.dropped.push_str(&decoded);
+            }} else {{
+                app.dropped.push_str(first.trim());
+            }}
+        }}
         app.status_note.set("File dropped");
     }}
 
@@ -198,24 +221,23 @@ pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {{
         }}
     }});
 
-    frame.modal("confirm_modal", "Confirm Reset", 340, 150, app.show_modal, |f| {{
-        if f.shortcut(KEY_ESCAPE, 0) {{
-            app.show_modal = false;
-        }}
+    let mut keep_modal = app.show_modal;
+    let modal = frame.modal("confirm_modal", "Confirm Reset", 340, 150, app.show_modal, |f| {{
         f.label("modal_msg", "Reset counter to zero?", t.text_pri);
         f.spacer(6);
         f.row("modal_btns", 30, 8, |f| {{
             if f.button("modal_cancel", "Cancel", BtnStyle::Normal) {{
-                app.show_modal = false;
+                keep_modal = false;
             }}
             if f.right_button("modal_ok", "Reset", BtnStyle::Danger) {{
                 app.count = 0;
-                app.show_modal = false;
+                keep_modal = false;
                 app.status_note.set("Counter reset");
                 f.toast("Counter reset to 0", 1800);
             }}
         }});
     }});
+    app.show_modal = modal.open && keep_modal;
 
     frame.statusbar("status", 24, |f| {{
         let hint = kfmt!(
@@ -225,6 +247,10 @@ pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {{
             app.gain
         );
         f.label("hint", hint.as_str(), t.text_sec);
+        let items_info = kfmt!("{{}}/{{}} items", app.filtered.len(), ITEM_COUNT);
+        if f.remaining_w() >= f.measure_text_w(items_info.as_str()) + 12 {{
+            f.right_label("items_info", items_info.as_str(), t.text_sec);
+        }}
     }});
 }}
 
@@ -261,6 +287,9 @@ fn draw_list(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {{
     frame.form_row("filter_row", "Filter", 64, |f| {{
         let out: InputOutcome =
             f.text_input("search_input", &mut app.search, 64, Some("Filter items..."), 240);
+        if out.changed {{
+            app.rebuild_filter();
+        }}
         if out.submitted {{
             app.status_note.set("Filter applied");
             f.toast("Filter applied", 1500);
@@ -268,34 +297,24 @@ fn draw_list(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {{
     }});
     frame.scroll_section("ITEMS");
 
-    let mut matched = 0usize;
     let mut lbl = LabelStr::new();
-    for i in 0..ITEM_COUNT {{
-        let txt = kfmt!(&mut lbl, "Entry #{{:02}}", i + 1);
-        if eq_ignore_ascii_contains(txt, app.search.as_str()) {{
-            matched += 1;
-        }}
-    }}
-
-    frame.scroll_list("item_list", &mut app.list, matched, 24, 0, |f, vis_idx, item| {{
-        let mut cur = 0usize;
-        for i in 0..ITEM_COUNT {{
-            let txt = kfmt!(&mut lbl, "Entry #{{:02}}", i + 1);
-            if !eq_ignore_ascii_contains(txt, app.search.as_str()) {{
-                continue;
+    app.list = frame.scroll_list(
+        "item_list",
+        app.list,
+        app.filtered.len(),
+        24,
+        0,
+        |f, vis_idx, item| {{
+            let entry_idx = app.filtered[vis_idx];
+            let txt = kfmt!(&mut lbl, "Entry #{{:02}}", entry_idx + 1);
+            let col = if item.selected {{ t.accent }} else {{ t.text_pri }};
+            f.list_item_text(&item, txt, col);
+            if item.clicked {{
+                app.status_note = lbl;
+                f.toast(lbl.as_str(), 1500);
             }}
-            if cur == vis_idx {{
-                let col = if item.selected {{ t.accent }} else {{ t.text_pri }};
-                f.list_item_text(&item, txt, col);
-                if item.clicked {{
-                    app.status_note = lbl;
-                    f.toast(lbl.as_str(), 1500);
-                }}
-                break;
-            }}
-            cur += 1;
-        }}
-    }});
+        }},
+    );
 }}
 
 fn draw_settings(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {{
@@ -344,7 +363,7 @@ fn main() -> ExitCode {{
         dest / "tests" / "app_test.rs",
         f"""use {lib_ident}::{{AppState, draw_app}};
 use kbit_core::test_harness::TestHarness;
-use kbit_core::types::KEY_RETURN;
+use kbit_core::types::{{KEY_ESCAPE, KEY_RETURN}};
 use std::path::PathBuf;
 
 #[test]
@@ -368,6 +387,12 @@ fn app_flow_and_hidpi_lint() {{
     assert!(t.click("btn_modal", |f| draw_app(f, &mut st)));
     assert!(st.show_modal);
     t.assert_clean();
+    t.key(KEY_ESCAPE, 0, |f| draw_app(f, &mut st));
+    assert!(!st.show_modal);
+    assert_eq!(st.count, 1);
+
+    assert!(t.click("btn_modal", |f| draw_app(f, &mut st)));
+    assert!(st.show_modal);
     assert!(t.click("modal_ok", |f| draw_app(f, &mut st)));
     assert!(!st.show_modal);
     assert_eq!(st.count, 0);
@@ -379,10 +404,15 @@ fn app_flow_and_hidpi_lint() {{
     assert!(t.click("search_input", |f| draw_app(f, &mut st)));
     t.type_text("0", |f| draw_app(f, &mut st));
     assert_eq!(st.search, "0");
+    assert_eq!(st.filtered.len(), 13);
     t.key(KEY_RETURN, 0, |f| draw_app(f, &mut st));
     assert_eq!(st.status_note.as_str(), "Filter applied");
     t.scroll(Some("item_list"), 2.0, |f| draw_app(f, &mut st));
     t.assert_clean();
+
+    t.drop_files(20, 20, "file:///tmp/hello%20world.txt\\r\\n");
+    t.frame(|f| draw_app(f, &mut st));
+    assert_eq!(st.dropped, "/tmp/hello world.txt");
 
     assert!(t.click("nav_2", |f| draw_app(f, &mut st)));
     assert_eq!(st.tab, 2);
@@ -509,8 +539,8 @@ Zero-dependency Rust Wayland app built on `kbit`.
 - API lookup: `{tools_dir}/kbit-info.py --api [filter]`
 - Verify gate: `{tools_dir}/kbit-verify.py . ./target/release/{app} --tabs`
 - Keep `#![forbid(unsafe_code)]`, zero crates.io deps, zero heap allocs in `draw_app` (use `kfmt!` / `SmallStr`).
-- Use the closure-scoped 100% logical-px `UiFrame` API (`topbar`, `body`, `statusbar`, `row`, `panel`, `scroll_list`, `modal`, `form_row`, `right_button`, `frame.toast`).
-- Put pure UI in `src/lib.rs`, thin `kbit::app::run_app` wiring in `src/main.rs`.
+- Use the closure-scoped 100% logical-px `UiFrame` API (`topbar`, `body`, `statusbar`, `row`, `panel`, value-in/out `scroll_list`/`scroll_area`/`modal`, `form_row`, `right_button`, `right_label`, `measure_text_w`, `take_drop_str`, `frame.toast`).
+- Put pure UI in `src/lib.rs`, thin `kbit::app::{{run_app, run_app_with}}` wiring in `src/main.rs`.
 """,
     )
 
