@@ -391,6 +391,7 @@ pub struct PrintOptions {
     pub borderless: bool,
     pub collate: bool,
     pub scale_pct: u32,
+    pub page_margins_pt: Option<u32>,
     pub extra_opts: Vec<(String, String)>,
 }
 
@@ -411,6 +412,7 @@ impl Default for PrintOptions {
             borderless: false,
             collate: true,
             scale_pct: 100,
+            page_margins_pt: None,
             extra_opts: Vec::new(),
         }
     }
@@ -918,6 +920,12 @@ pub fn build_lp_args(
         ] {
             args.push("-o".to_string());
             args.push(margin_key.to_string());
+        }
+    } else if let Some(pt) = opts.page_margins_pt {
+        let pt_c = pt.min(500);
+        for key in ["page-left", "page-right", "page-top", "page-bottom"] {
+            args.push("-o".to_string());
+            args.push(format!("{key}={pt_c}"));
         }
     }
 
@@ -1715,6 +1723,7 @@ no entries
             borderless: true,
             collate: true,
             scale_pct: 95,
+            page_margins_pt: None,
             extra_opts: vec![("InputSlot".to_string(), "Tray2".to_string())],
         };
         let args = build_lp_args(&opts, "My Doc", Some("-leading-dash.pdf")).unwrap();
@@ -1725,6 +1734,11 @@ no entries
         assert!(args.contains(&"fit-to-page".to_string()));
         assert!(args.contains(&"media-left-margin=0".to_string()));
         assert!(args.contains(&"InputSlot=Tray2".to_string()));
+        opts.borderless = false;
+        opts.page_margins_pt = Some(28);
+        let args_m = build_lp_args(&opts, "My Doc", None).unwrap();
+        assert!(args_m.contains(&"page-left=28".to_string()));
+        assert!(args_m.contains(&"page-bottom=28".to_string()));
 
         opts.copies = 0;
         assert!(build_lp_args(&opts, "Doc", None).is_err());
