@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=print_demo
+Comment=WYSIWYG page layout, CUPS print options, PDF export, and kprint launcher showcase
+Exec=print_demo
+Icon=print_demo
+Terminal=false
+Categories=Settings;HardwareSettings;Printing;
+StartupWMClass=print_demo
