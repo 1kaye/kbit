@@ -40,7 +40,7 @@ fn main() -> ExitCode {
                 let mut u = ui.borrow_mut();
                 if sym == KEY_ESCAPE
                     && !d.pop_open
-                    && !d.menu_open
+                    && !d.menu.open
                     && !d.dd_open
                     && u.focused_id().is_empty()
                 {
@@ -72,9 +72,7 @@ fn main() -> ExitCode {
                 ui.borrow_mut().mouse_button_time(x, y, btn, pressed, time_ms);
                 if pressed && btn == BTN_RIGHT {
                     let mut d = state.borrow_mut();
-                    d.menu_open = true;
-                    d.menu_ax = x;
-                    d.menu_ay = y;
+                    d.menu.open_at(x, y);
                 }
                 ctrl.mark_dirty();
             })

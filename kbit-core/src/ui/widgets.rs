@@ -727,15 +727,14 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         &mut self,
         id: &str,
         title: &str,
-        open: &mut bool,
+        mut open: bool,
         body: impl FnOnce(&mut Self),
     ) -> bool {
-        if !self.accordion_begin_internal(id, title, open) {
-            return false;
+        if self.accordion_begin_internal(id, title, &mut open) {
+            body(self);
+            self.accordion_end_internal();
         }
-        body(self);
-        self.accordion_end_internal();
-        true
+        open
     }
 
     fn draw_choice_strip(
@@ -1380,7 +1379,7 @@ mod tests {
                 f.progress("prog", 0.5, 6, 0, Some("Loading"));
                 let _ = f.stepper_i("stp", "Qty", &mut step_v, 0, 100, 5);
                 let _ = f.chip("chp", "Tag", true, true);
-                let _ = f.accordion("acc", "Details", &mut acc_open, |f| {
+                acc_open = f.accordion("acc", "Details", acc_open, |f| {
                     f.label("acc_inner", "Inside", 0);
                 });
             });
@@ -1444,7 +1443,7 @@ mod tests {
         ui.set_focus("acc");
         ui.key(KEY_RETURN, 0, "");
         ui.frame(Canvas::new(&mut fb, 480, 800, 480, 1), 520, |f| {
-            let _ = f.accordion("acc", "Details", &mut acc_open, |f| {
+            acc_open = f.accordion("acc", "Details", acc_open, |f| {
                 f.label("acc_inner", "Inside", 0);
             });
         });

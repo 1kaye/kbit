@@ -919,6 +919,39 @@ pub struct DndTargetOutcome {
     pub hovered: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SplitOutcome {
+    pub ratio: f32,
+    pub dragged: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PopoverOutcome {
+    pub open: bool,
+    pub dismissed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MenuState {
+    pub open: bool,
+    pub ax: i32,
+    pub ay: i32,
+}
+
+impl MenuState {
+    #[inline]
+    pub fn open_at(&mut self, x: i32, y: i32) {
+        self.open = true;
+        self.ax = x;
+        self.ay = y;
+    }
+
+    #[inline]
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ListItem {
     pub idx: usize,

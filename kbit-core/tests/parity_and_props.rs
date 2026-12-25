@@ -8,7 +8,7 @@ use kbit_core::types::{
     Anim, BTN_LEFT, BtnStyle, Canvas, Cursor, Ease, FONT_H, FONT_W, FontBackend, Image, ImgFmt,
     KEY_BACKSPACE, KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_KP_ENTER, KEY_LEFT,
     KEY_PAGE_DOWN, KEY_PAGE_UP, KEY_RETURN, KEY_RIGHT, KEY_TAB, KEY_UP, LintIssue, LintKind,
-    MOD_CTRL, MOD_SHIFT, MemoryClipboard, Rect, ScrollAreaState, ScrollState, TableCol, TableSort,
+    MOD_CTRL, MOD_SHIFT, MemoryClipboard, MenuState, Rect, ScrollAreaState, ScrollState, TableCol, TableSort,
     TextAreaOpts, TextInputOpts, TextStyle, UI_MAX_NODES, UI_OVERLAY_STACK_MAX, WidgetKind,
 };
 use kbit_core::{Ui, UiFrame, VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, VERSION_STR, version_string};
@@ -662,48 +662,43 @@ fn parity_scroll_table_split_grid_canvas() {
                       cv_hscroll: &mut f64| {
         let th = f.ui.theme;
         f.col("root", 640, 420, 8, 6, |f| {
-            let _ = f.split_drag(
-                "sp",
-                false,
-                ratio,
-                0.2,
-                0.8,
-                6,
-                |f| {
-                    f.table("tbl", cols, tbl_scroll, None, 240, Some(sort), 180, |f, tb| {
-                        for r in 0..10usize {
-                            if f.table_row(tb, r, 24, r == *sel_row, |f, row| {
-                                f.cell_text(row.cell(0), "Row", th.text_pri);
-                            }) {
-                                *sel_row = r;
+            *ratio = f
+                .split_drag("sp", false, *ratio, 0.2, 0.8, 6, |f, pane| {
+                    if pane == 0 {
+                        f.table("tbl", cols, tbl_scroll, None, 240, Some(sort), 180, |f, tb| {
+                            for r in 0..10usize {
+                                if f.table_row(tb, r, 24, r == *sel_row, |f, row| {
+                                    f.cell_text(row.cell(0), "Row", th.text_pri);
+                                }) {
+                                    *sel_row = r;
+                                }
                             }
-                        }
-                    });
-                },
-                |f| {
-                    f.col("rhs", 0, 0, 0, 6, |f| {
-                        f.grid("grid", 3, 4, 24, |_f, g| {
-                            let g0 = g.cell(2);
-                            let g1 = g.cell(1);
-                            assert!(g0.w > g1.w);
                         });
-                        f.canvas("cv", 200, 120, |f, cs| {
-                            if cs.right_clicked {
-                                *cv_rclick = true;
-                            }
-                            if cs.double_clicked {
-                                *cv_dbl = true;
-                            }
-                            if cs.scroll_x != 0.0 {
-                                *cv_hscroll = cs.scroll_x;
-                            }
-                            f.with_canvas(|c| {
-                                draw::rect(c, cs.rect, 0x22_33_44);
+                    } else {
+                        f.col("rhs", 0, 0, 0, 6, |f| {
+                            f.grid("grid", 3, 4, 24, |_f, g| {
+                                let g0 = g.cell(2);
+                                let g1 = g.cell(1);
+                                assert!(g0.w > g1.w);
+                            });
+                            f.canvas("cv", 200, 120, |f, cs| {
+                                if cs.right_clicked {
+                                    *cv_rclick = true;
+                                }
+                                if cs.double_clicked {
+                                    *cv_dbl = true;
+                                }
+                                if cs.scroll_x != 0.0 {
+                                    *cv_hscroll = cs.scroll_x;
+                                }
+                                f.with_canvas(|c| {
+                                    draw::rect(c, cs.rect, 0x22_33_44);
+                                });
                             });
                         });
-                    });
-                },
-            );
+                    }
+                })
+                .ratio;
         });
     };
 
@@ -838,7 +833,7 @@ fn parity_widgets_and_overlays() {
             if chp.removed {
                 *chip_rm = true;
             }
-            let _ = f.accordion("acc", "More", acc_open, |f| {
+            *acc_open = f.accordion("acc", "More", *acc_open, |f| {
                 f.label("acc_in", "Inside", th.text_pri);
             });
             if f.button("bg_b", "Bg", BtnStyle::Normal) {
@@ -848,21 +843,37 @@ fn parity_widgets_and_overlays() {
         });
 
         let anchor = Rect::new(200, 40, 80, 24);
-        let _ = f.popover("pop", anchor, 140, 72, pop_open, |f| {
+        if f.popover("pop", anchor, 140, 72, *pop_open, |f| {
             let _ = f.button("pop_b", "Act", BtnStyle::Primary);
-        });
-        let _ = f.context_menu("ctx", ctx_open, ctx_x, ctx_y, 140, |f| {
-            if f.context_menu_item("First", None, false) {
-                *ctx_picked = 0;
-            }
-            f.context_menu_sep();
-            if f.context_menu_item("Disabled", None, true) {
-                *ctx_picked = 1;
-            }
-            if f.context_menu_item("Second", None, false) {
-                *ctx_picked = 2;
-            }
-        });
+        })
+        .dismissed
+        {
+            *pop_open = false;
+        }
+        let next_ctx = f.context_menu(
+            "ctx",
+            MenuState {
+                open: *ctx_open,
+                ax: *ctx_x,
+                ay: *ctx_y,
+            },
+            140,
+            |f| {
+                if f.context_menu_item("First", None, false) {
+                    *ctx_picked = 0;
+                }
+                f.context_menu_sep();
+                if f.context_menu_item("Disabled", None, true) {
+                    *ctx_picked = 1;
+                }
+                if f.context_menu_item("Second", None, false) {
+                    *ctx_picked = 2;
+                }
+            },
+        );
+        *ctx_open = next_ctx.open;
+        *ctx_x = next_ctx.ax;
+        *ctx_y = next_ctx.ay;
         f.tooltip(Rect::new(400, 10, 80, 24), "Tip");
     };
 
@@ -1214,12 +1225,16 @@ fn parity_deferred_popover_and_nested_dropdown() {
                   pop_clicks: &mut i32| {
         f.col("root", 500, 320, 8, 6, |f| {
             let anchor = Rect::new(40, 20, 80, 24);
-            let _ = f.popover("pop", anchor, 200, 120, pop_open, |f| {
+            if f.popover("pop", anchor, 200, 120, *pop_open, |f| {
                 if f.button("pop_btn", "Inside", BtnStyle::Normal) {
                     *pop_clicks += 1;
                 }
                 let _ = f.dropdown("nest_dd", "Pick", &["X", "Y", "Z"], dd_idx, dd_open);
-            });
+            })
+            .dismissed
+            {
+                *pop_open = false;
+            }
             f.with_canvas(|c| {
                 draw::rect(c, Rect::new(40, 48, 200, 120), 0xFF_00_FF);
             });
@@ -1664,7 +1679,7 @@ fn parity_historical_regressions_section_a() {
             f.hbox("hb", 400, 40, 4, 8, |f| {
                 let _ = f.button("hb_b", "Btn", BtnStyle::Normal);
             });
-            let _ = f.accordion("acc", "Open", acc_open, |f| {
+            *acc_open = f.accordion("acc", "Open", *acc_open, |f| {
                 f.scroll_area("sa", sa, 240, 64, 0, 0, |f| {
                     f.label("sa0", "Row 0", th.text_pri);
                     f.label("sa1", "Row 1", th.text_pri);
@@ -1691,10 +1706,10 @@ fn parity_historical_regressions_section_a() {
     h.key(KEY_TAB, 0, |f| draw_s(f, &mut acc_open, &mut sa, modal));
     assert_eq!(h.ui.focused_id(), "m1");
 
-    let mut pop_open = true;
+    let pop_open = true;
     h.frame(|f| {
         f.col("root", 560, 380, 8, 8, |f| {
-            let _ = f.popover("pop", Rect::new(20, 20, 80, 24), 160, 100, &mut pop_open, |f| {
+            let _ = f.popover("pop", Rect::new(20, 20, 80, 24), 160, 100, pop_open, |f| {
                 f.canvas("pop_cv", 120, 60, |_f, _cs| {});
             });
         });
@@ -1729,7 +1744,7 @@ fn parity_historical_regressions_section_a() {
             let _ = f.radio("kp_rad", "R", rad, 1);
             let _ = f.select("kp_sel", "S", &["A", "B"], sel_idx);
             let _ = f.dropdown("kp_dd", "D", &["X", "Y"], dd_idx, dd_open);
-            let _ = f.accordion("kp_acc", "A", acc2, |_f| {});
+            *acc2 = f.accordion("kp_acc", "A", *acc2, |_f| {});
             if f.chip("kp_chp", "Ch", false, false).clicked {
                 *chp_hits += 1;
             }
@@ -1791,13 +1806,11 @@ fn parity_counterexamples_ui_overlay_input() {
         };
         let id = format!("p{i}");
         let mut d = 0usize;
-        if f.popover(&id, Rect::new(10 + (i as i32) * 12, 10, 60, 20), 120, 80, first, |f| {
+        let res = f.popover(&id, Rect::new(10 + (i as i32) * 12, 10, 60, 20), 120, 80, *first, |f| {
             d = 1 + nest_pops(f, rest, i + 1);
-        }) {
-            d
-        } else {
-            0
-        }
+        });
+        *first = res.open;
+        if res.open { d } else { 0 }
     }
 
     fn nest_cols(f: &mut UiFrame<'_, '_>, i: usize, max: usize) {
@@ -2208,34 +2221,33 @@ fn prop_ui_v3_fuzz() {
                   cols: &mut [TableCol<'_>; 2]| {
         let th = f.ui.theme;
         f.col("root", 640, 420, 8, 6, |f| {
-            let _ = f.split_drag(
-                "sp",
-                false,
-                ratio,
-                0.2,
-                0.8,
-                6,
-                |f| {
-                    f.col("l", 0, 0, 0, 4, |f| {
-                        let _ = f.stepper_i("st", "N", step, 0, 20, 1);
-                        let _ = f.accordion("ac", "Sec", acc, |f| {
-                            f.label("al", "In", th.text_pri);
+            *ratio = f
+                .split_drag("sp", false, *ratio, 0.2, 0.8, 6, |f, pane| {
+                    if pane == 0 {
+                        f.col("l", 0, 0, 0, 4, |f| {
+                            let _ = f.stepper_i("st", "N", step, 0, 20, 1);
+                            *acc = f.accordion("ac", "Sec", *acc, |f| {
+                                f.label("al", "In", th.text_pri);
+                            });
+                            let _ = f.dropdown("dd", "Opt", &["X", "Y", "Z"], dd_idx, dd_open);
                         });
-                        let _ = f.dropdown("dd", "Opt", &["X", "Y", "Z"], dd_idx, dd_open);
-                    });
-                },
-                |f| {
-                    f.table("tb", cols, tbl_scroll, None, 240, None, 200, |f, tb| {
-                        for r in 0..8usize {
-                            let _ = f.table_row(tb, r, 24, r == 0, |_f, _row| {});
-                        }
-                    });
-                },
-            );
+                    } else {
+                        f.table("tb", cols, tbl_scroll, None, 240, None, 200, |f, tb| {
+                            for r in 0..8usize {
+                                let _ = f.table_row(tb, r, 24, r == 0, |_f, _row| {});
+                            }
+                        });
+                    }
+                })
+                .ratio;
         });
-        let _ = f.popover("pop", Rect::new(40, 40, 80, 24), 140, 72, pop_open, |f| {
+        if f.popover("pop", Rect::new(40, 40, 80, 24), 140, 72, *pop_open, |f| {
             let _ = f.button("pb", "OK", BtnStyle::Normal);
-        });
+        })
+        .dismissed
+        {
+            *pop_open = false;
+        }
     };
 
     for _ in 0..500 {
@@ -2354,9 +2366,13 @@ fn prop_ui_v4_fuzz() {
             let _ = f.dnd_source("ds", Rect::new(10, 260, 60, 24), "t", b"123", "D");
             let _ = f.dnd_target("dt", Rect::new(90, 260, 60, 24), "t");
         });
-        let _ = f.popover("p", Rect::new(200, 20, 80, 24), 140, 72, pop, |f| {
+        if f.popover("p", Rect::new(200, 20, 80, 24), 140, 72, *pop, |f| {
             let _ = f.button("pb", "P", BtnStyle::Normal);
-        });
+        })
+        .dismissed
+        {
+            *pop = false;
+        }
     };
 
     for _ in 0..500 {
@@ -2486,20 +2502,16 @@ fn prop_stride_and_overflow_safety() {
     h.frame(|f| {
         f.col("root", 320, 240, 4, 4, |f| {
             let _ = f.slider_f("sf", "S", &mut sf, 0.0, 1.0, 100);
-            let _ = f.split_drag(
-                "sp",
-                false,
-                &mut ratio,
-                0.2,
-                0.8,
-                4,
-                |f| {
-                    f.table("tb", &mut cols, &mut tbl_scroll, None, i32::MAX, None, 100, |_f, _tb| {});
-                },
-                |f| {
-                    let _ = f.register_custom("ext", "E", Rect::new(i32::MAX - 4, i32::MIN + 4, i32::MAX, 20), true);
-                },
-            );
+            ratio = f
+                .split_drag("sp", false, ratio, 0.2, 0.8, 4, |f, pane| {
+                    if pane == 0 {
+                        f.table("tb", &mut cols, &mut tbl_scroll, None, i32::MAX, None, 100, |_f, _tb| {});
+                    } else {
+                        let _ = f.register_custom("ext", "E", Rect::new(i32::MAX - 4, i32::MIN + 4, i32::MAX, 20), true);
+                    }
+                })
+                .ratio;
+            let _ = ratio;
         });
     });
     let mut issues: Vec<LintIssue> = Vec::new();

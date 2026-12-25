@@ -111,10 +111,10 @@ fn demo_default_size_overlays_and_all_34_widgets() {
     assert!(!d.pop_open);
 
     assert!(t.click("btn_ctx", |f| draw_demo(f, &mut d)));
-    assert!(d.menu_open);
+    assert!(d.menu.open);
     t.frame(|f| draw_demo(f, &mut d));
     record(&t, &mut seen);
-    d.menu_open = false;
+    d.menu.close();
 
     assert!(t.click("btn_toast", |f| draw_demo(f, &mut d)));
     t.frame(|f| draw_demo(f, &mut d));

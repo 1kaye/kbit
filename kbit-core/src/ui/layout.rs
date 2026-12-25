@@ -374,13 +374,12 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         vertical: bool,
         mut ratio: f32,
         gap: i32,
-        first: impl FnOnce(&mut Self),
-        second: impl FnOnce(&mut Self),
+        mut body: impl FnMut(&mut Self, usize),
     ) {
         let _ = self.split_begin_impl(id, vertical, &mut ratio, false, (0.05, 0.95), gap);
-        first(self);
+        body(self, 0);
         self.split_next_internal();
-        second(self);
+        body(self, 1);
         self.pop_layout();
     }
 
@@ -390,19 +389,18 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         &mut self,
         id: &str,
         vertical: bool,
-        ratio: &mut f32,
+        mut ratio: f32,
         min: f32,
         max: f32,
         gap: i32,
-        first: impl FnOnce(&mut Self),
-        second: impl FnOnce(&mut Self),
-    ) -> bool {
-        let changed = self.split_begin_impl(id, vertical, ratio, true, (min, max), gap);
-        first(self);
+        mut body: impl FnMut(&mut Self, usize),
+    ) -> crate::types::SplitOutcome {
+        let dragged = self.split_begin_impl(id, vertical, &mut ratio, true, (min, max), gap);
+        body(self, 0);
         self.split_next_internal();
-        second(self);
+        body(self, 1);
         self.pop_layout();
-        changed
+        crate::types::SplitOutcome { ratio, dragged }
     }
 
     #[inline]
@@ -984,29 +982,24 @@ mod tests {
             });
 
             f.body("body", 24, 0, 0, |f| {
-                f.split_drag(
-                    "sp",
-                    false,
-                    &mut ratio,
-                    0.1,
-                    0.9,
-                    4,
-                    |f| {
-                        let left = f.alloc_rect(0, 0);
-                        assert_eq!(left.w, 99);
-                    },
-                    |f| {
-                        f.grid("grid", 2, 4, 20, |_f, g| {
-                            let c0 = g.cell(1);
-                            let c1 = g.cell(1);
-                            let c2 = g.cell(2);
-                            assert_eq!(c0.y, c1.y);
-                            assert!(c1.x > c0.x);
-                            assert!(c2.y > c0.y);
-                            assert_eq!(c2.w, c0.w + c1.w + 4);
-                        });
-                    },
-                );
+                ratio = f
+                    .split_drag("sp", false, ratio, 0.1, 0.9, 4, |f, pane| {
+                        if pane == 0 {
+                            let left = f.alloc_rect(0, 0);
+                            assert_eq!(left.w, 99);
+                        } else {
+                            f.grid("grid", 2, 4, 20, |_f, g| {
+                                let c0 = g.cell(1);
+                                let c1 = g.cell(1);
+                                let c2 = g.cell(2);
+                                assert_eq!(c0.y, c1.y);
+                                assert!(c1.x > c0.x);
+                                assert!(c2.y > c0.y);
+                                assert_eq!(c2.w, c0.w + c1.w + 4);
+                            });
+                        }
+                    })
+                    .ratio;
             });
 
             f.statusbar("sb", 24, |_f| {});
@@ -1030,24 +1023,26 @@ mod tests {
         ui.mouse_button_time(100, 100, BTN_LEFT, false, 20);
         let mut split_r = 0.25f32;
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 30, |f| {
-            f.split_drag("sp2", false, &mut split_r, 0.1, 0.9, 4, |_| {}, |_| {});
+            split_r = f.split_drag("sp2", false, split_r, 0.1, 0.9, 4, |_, _| {}).ratio;
         });
         let hr = ui.find_node("sp2_split").unwrap().rect;
         let hx = hr.x + hr.w / 2;
         let hy = hr.y + hr.h / 2;
         ui.mouse_button_time(hx, hy, BTN_LEFT, true, 40);
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 40, |f| {
-            let _ = f.split_drag("sp2", false, &mut split_r, 0.1, 0.9, 4, |_| {}, |_| {});
+            split_r = f.split_drag("sp2", false, split_r, 0.1, 0.9, 4, |_, _| {}).ratio;
         });
         ui.mouse_move(hx + 100, hy);
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 50, |f| {
-            assert!(f.split_drag("sp2", false, &mut split_r, 0.1, 0.9, 4, |_| {}, |_| {}));
+            let res = f.split_drag("sp2", false, split_r, 0.1, 0.9, 4, |_, _| {});
+            assert!(res.dragged);
+            split_r = res.ratio;
         });
         assert!(split_r > 0.45 && split_r < 0.55);
 
         ui.mouse_button_time(hx + 100, hy, BTN_LEFT, false, 60);
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 60, |f| {
-            let _ = f.split_drag("sp2", false, &mut split_r, 0.1, 0.9, 4, |_| {}, |_| {});
+            split_r = f.split_drag("sp2", false, split_r, 0.1, 0.9, 4, |_, _| {}).ratio;
         });
         let hr2 = ui.find_node("sp2_split").unwrap().rect;
         split_r = 0.3;
@@ -1056,7 +1051,7 @@ mod tests {
         ui.mouse_button_time(hr2.x + 1, hr2.y + 1, BTN_LEFT, true, 120);
         assert_eq!(ui.click_count(), 2);
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 120, |f| {
-            let _ = f.split_drag("sp2", false, &mut split_r, 0.1, 0.9, 4, |_| {}, |_| {});
+            split_r = f.split_drag("sp2", false, split_r, 0.1, 0.9, 4, |_, _| {}).ratio;
         });
         let hr3 = ui.find_node("sp2_split").unwrap().rect;
         ui.mouse_button_time(hr3.x + 1, hr3.y + 1, BTN_LEFT, false, 130);
@@ -1064,7 +1059,9 @@ mod tests {
         ui.mouse_button_time(hr3.x + 1, hr3.y + 1, BTN_LEFT, false, 150);
         ui.mouse_button_time(hr3.x + 1, hr3.y + 1, BTN_LEFT, true, 160);
         ui.frame(Canvas::new(&mut fb, 400, 300, 400, 1), 160, |f| {
-            assert!(f.split_drag("sp2", false, &mut split_r, 0.1, 0.9, 4, |_| {}, |_| {}));
+            let res = f.split_drag("sp2", false, split_r, 0.1, 0.9, 4, |_, _| {});
+            assert!(res.dragged);
+            split_r = res.ratio;
         });
         assert!((split_r - 0.5).abs() < 1e-5);
     }

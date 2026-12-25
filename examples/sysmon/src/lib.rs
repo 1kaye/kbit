@@ -956,103 +956,98 @@ fn draw_overview(frame: &mut UiFrame<'_, '_>, app: &mut SysmonState) {
         });
     });
 
-    frame.split_drag(
-        "ov_split",
-        false,
-        &mut app.overview_split,
-        0.34,
-        0.66,
-        10,
-        |f| {
-            f.panel("ov_cores_panel", 0, 0, 10, 5, |f| draw_core_bars(f, &app.tel));
-        },
-        |f| {
-            let (pad, gap) = if compact { (8, 3) } else { (10, 6) };
-            f.panel("ov_mem_panel", 0, 0, pad, gap, |f| {
-                if !compact {
-                    f.label("hdr_mem", "MEMORY & SUMMARY", theme.text_sec);
-                }
-                let m = app.tel.mem;
-                let bar_h = if compact { 5 } else { 8 };
-                let ram_frac = if m.total_kib > 0 {
-                    m.used_kib() as f32 / m.total_kib as f32
-                } else {
-                    0.0
-                };
-                f.progress(
-                    "prog_ram",
-                    ram_frac,
-                    bar_h,
-                    cpu_color(ram_frac * 100.0, theme),
-                    Some(&kfmt!(
-                        "RAM {} / {} ({:.0}%)",
-                        format_kib_short(m.used_kib()),
-                        format_kib_short(m.total_kib),
-                        ram_frac * 100.0
-                    )),
-                );
+    app.overview_split = frame
+        .split_drag("ov_split", false, app.overview_split, 0.34, 0.66, 10, |f, pane| {
+            if pane == 0 {
+                f.panel("ov_cores_panel", 0, 0, 10, 5, |f| draw_core_bars(f, &app.tel));
+            } else {
+                let (pad, gap) = if compact { (8, 3) } else { (10, 6) };
+                f.panel("ov_mem_panel", 0, 0, pad, gap, |f| {
+                    if !compact {
+                        f.label("hdr_mem", "MEMORY & SUMMARY", theme.text_sec);
+                    }
+                    let m = app.tel.mem;
+                    let bar_h = if compact { 5 } else { 8 };
+                    let ram_frac = if m.total_kib > 0 {
+                        m.used_kib() as f32 / m.total_kib as f32
+                    } else {
+                        0.0
+                    };
+                    f.progress(
+                        "prog_ram",
+                        ram_frac,
+                        bar_h,
+                        cpu_color(ram_frac * 100.0, theme),
+                        Some(&kfmt!(
+                            "RAM {} / {} ({:.0}%)",
+                            format_kib_short(m.used_kib()),
+                            format_kib_short(m.total_kib),
+                            ram_frac * 100.0
+                        )),
+                    );
 
-                let bc_frac = if m.total_kib > 0 {
-                    m.buf_cache_kib() as f32 / m.total_kib as f32
-                } else {
-                    0.0
-                };
-                f.progress(
-                    "prog_bc",
-                    bc_frac,
-                    bar_h,
-                    theme.prog_run,
-                    Some(&kfmt!(
-                        "Buffers+Cache {} ({:.0}%)",
-                        format_kib_short(m.buf_cache_kib()),
-                        bc_frac * 100.0
-                    )),
-                );
+                    let bc_frac = if m.total_kib > 0 {
+                        m.buf_cache_kib() as f32 / m.total_kib as f32
+                    } else {
+                        0.0
+                    };
+                    f.progress(
+                        "prog_bc",
+                        bc_frac,
+                        bar_h,
+                        theme.prog_run,
+                        Some(&kfmt!(
+                            "Buffers+Cache {} ({:.0}%)",
+                            format_kib_short(m.buf_cache_kib()),
+                            bc_frac * 100.0
+                        )),
+                    );
 
-                let sw_frac = if m.swap_total_kib > 0 {
-                    m.swap_used_kib() as f32 / m.swap_total_kib as f32
-                } else {
-                    0.0
-                };
-                let sw_lbl = if m.swap_total_kib > 0 {
-                    kfmt!(
-                        "Swap {} / {} ({:.0}%)",
-                        format_kib_short(m.swap_used_kib()),
-                        format_kib_short(m.swap_total_kib),
-                        sw_frac * 100.0
-                    )
-                } else {
-                    kfmt!("Swap (disabled)")
-                };
-                f.progress("prog_swap", sw_frac, bar_h, theme.amber, Some(&sw_lbl));
+                    let sw_frac = if m.swap_total_kib > 0 {
+                        m.swap_used_kib() as f32 / m.swap_total_kib as f32
+                    } else {
+                        0.0
+                    };
+                    let sw_lbl = if m.swap_total_kib > 0 {
+                        kfmt!(
+                            "Swap {} / {} ({:.0}%)",
+                            format_kib_short(m.swap_used_kib()),
+                            format_kib_short(m.swap_total_kib),
+                            sw_frac * 100.0
+                        )
+                    } else {
+                        kfmt!("Swap (disabled)")
+                    };
+                    f.progress("prog_swap", sw_frac, bar_h, theme.amber, Some(&sw_lbl));
 
-                f.divider();
-                f.kv_row(
-                    "kv_ov_load",
-                    "Load",
-                    &kfmt!(
-                        "{:.2} / {:.2} / {:.2}",
-                        app.tel.load.one,
-                        app.tel.load.five,
-                        app.tel.load.fifteen
-                    ),
-                    theme.text_pri,
-                    false,
-                );
-                f.kv_row(
-                    "kv_ov_up",
-                    "Uptime",
-                    &format_uptime(app.tel.uptime_secs),
-                    theme.text_pri,
-                    false,
-                );
-                if !compact {
-                    f.kv_row("kv_ov_procs", "Procs", &kfmt!("{}", app.tel.procs.len()), theme.accent, false);
-                    f.kv_row("kv_ov_kern", "Kernel", &app.tel.kernel, theme.text_sec, false);
-                }
-            });
-        },
-    );
+                    f.divider();
+                    f.kv_row(
+                        "kv_ov_load",
+                        "Load",
+                        &kfmt!(
+                            "{:.2} / {:.2} / {:.2}",
+                            app.tel.load.one,
+                            app.tel.load.five,
+                            app.tel.load.fifteen
+                        ),
+                        theme.text_pri,
+                        false,
+                    );
+                    f.kv_row(
+                        "kv_ov_up",
+                        "Uptime",
+                        &format_uptime(app.tel.uptime_secs),
+                        theme.text_pri,
+                        false,
+                    );
+                    if !compact {
+                        f.kv_row("kv_ov_procs", "Procs", &kfmt!("{}", app.tel.procs.len()), theme.accent, false);
+                        f.kv_row("kv_ov_kern", "Kernel", &app.tel.kernel, theme.text_sec, false);
+                    }
+                });
+            }
+        })
+        .ratio;
 }
 
 fn draw_processes(frame: &mut UiFrame<'_, '_>, app: &mut SysmonState) {
@@ -1169,66 +1164,61 @@ fn draw_system(frame: &mut UiFrame<'_, '_>, app: &mut SysmonState) {
     let theme = frame.theme;
     let m = app.tel.mem;
 
-    frame.split_drag(
-        "sys_split",
-        false,
-        &mut app.system_split,
-        0.36,
-        0.64,
-        10,
-        |f| {
-            f.panel("sys_left", 0, 0, 10, 4, |f| {
-                f.label("hdr_sys_info", "SYSTEM & RUNTIME", theme.text_sec);
-                f.divider();
-                f.kv_row("kv_sys_kern", "Kernel", &app.tel.kernel, theme.accent, false);
-                f.kv_row("kv_sys_up", "Uptime", &format_uptime(app.tel.uptime_secs), theme.text_pri, false);
-                f.kv_row("kv_sys_cpus", "Logical CPUs", &kfmt!("{}", app.tel.core_pcts.len()), theme.text_pri, false);
-                f.kv_row("kv_sys_pg", "Page size", &kfmt!("{} B", app.tel.page_size_bytes), theme.text_pri, false);
-                f.kv_row("kv_sys_tot", "Total RAM", &format_kib_short(m.total_kib), theme.text_pri, false);
-                f.kv_row("kv_sys_avl", "Available RAM", &format_kib_short(m.available_kib), theme.green, false);
-                f.kv_row("kv_sys_free", "Free RAM", &format_kib_short(m.free_kib), theme.text_sec, false);
-                let swap_val = if m.swap_total_kib > 0 {
-                    kfmt!(
-                        "{} / {}",
-                        format_kib_short(m.swap_used_kib()),
-                        format_kib_short(m.swap_total_kib)
-                    )
-                } else {
-                    kfmt!("disabled")
-                };
-                f.kv_row("kv_sys_swap", "Swap", &swap_val, theme.text_pri, false);
-                f.kv_row("kv_sys_samp", "Samples", &kfmt!("{}", app.tel.sample_count), theme.text_pri, false);
-                f.kv_row("kv_sys_kbit", "kbit", VERSION_STR, theme.accent, false);
-                f.kv_row("kv_sys_thr", "Runtime", "Threads=1", theme.green, false);
-                f.kv_row("kv_sys_safe", "Safety", "forbid(unsafe_code)", theme.green, false);
-            });
-        },
-        |f| {
-            f.panel("sys_right", 0, 0, 10, 6, |f| {
-                f.label("hdr_top_mem", "TOP 10 MEMORY CONSUMERS", theme.text_sec);
-                let tv_h = if f.canvas_meta().h / sc < 560 { 168 } else { 236 };
-                f.text_view("top_mem_tv", &app.tel.top_mem_text, tv_h, &mut app.top_mem_scroll);
-                f.divider();
-                f.accordion("acc_sampler", "Sampler Details", &mut app.sys_acc_open, |f| {
-                    let (state_txt, state_col) = if app.paused {
-                        ("PAUSED (0 timer wakeups)", theme.amber)
+    app.system_split = frame
+        .split_drag("sys_split", false, app.system_split, 0.36, 0.64, 10, |f, pane| {
+            if pane == 0 {
+                f.panel("sys_left", 0, 0, 10, 4, |f| {
+                    f.label("hdr_sys_info", "SYSTEM & RUNTIME", theme.text_sec);
+                    f.divider();
+                    f.kv_row("kv_sys_kern", "Kernel", &app.tel.kernel, theme.accent, false);
+                    f.kv_row("kv_sys_up", "Uptime", &format_uptime(app.tel.uptime_secs), theme.text_pri, false);
+                    f.kv_row("kv_sys_cpus", "Logical CPUs", &kfmt!("{}", app.tel.core_pcts.len()), theme.text_pri, false);
+                    f.kv_row("kv_sys_pg", "Page size", &kfmt!("{} B", app.tel.page_size_bytes), theme.text_pri, false);
+                    f.kv_row("kv_sys_tot", "Total RAM", &format_kib_short(m.total_kib), theme.text_pri, false);
+                    f.kv_row("kv_sys_avl", "Available RAM", &format_kib_short(m.available_kib), theme.green, false);
+                    f.kv_row("kv_sys_free", "Free RAM", &format_kib_short(m.free_kib), theme.text_sec, false);
+                    let swap_val = if m.swap_total_kib > 0 {
+                        kfmt!(
+                            "{} / {}",
+                            format_kib_short(m.swap_used_kib()),
+                            format_kib_short(m.swap_total_kib)
+                        )
                     } else {
-                        ("LIVE", theme.green)
+                        kfmt!("disabled")
                     };
-                    f.kv_row("kv_sm_state", "State", state_txt, state_col, false);
-                    f.kv_row(
-                        "kv_sm_int",
-                        "Interval",
-                        INTERVAL_LABELS[app.interval_idx.min(INTERVAL_LABELS.len() - 1)],
-                        theme.text_pri,
-                        false,
-                    );
-                    f.kv_row("kv_sm_procs", "Readable PIDs", &kfmt!("{}", app.tel.procs.len()), theme.text_pri, false);
-                    f.kv_row("kv_sm_snap", "Snapshot path", SNAP_PATH, theme.text_sec, false);
+                    f.kv_row("kv_sys_swap", "Swap", &swap_val, theme.text_pri, false);
+                    f.kv_row("kv_sys_samp", "Samples", &kfmt!("{}", app.tel.sample_count), theme.text_pri, false);
+                    f.kv_row("kv_sys_kbit", "kbit", VERSION_STR, theme.accent, false);
+                    f.kv_row("kv_sys_thr", "Runtime", "Threads=1", theme.green, false);
+                    f.kv_row("kv_sys_safe", "Safety", "forbid(unsafe_code)", theme.green, false);
                 });
-            });
-        },
-    );
+            } else {
+                f.panel("sys_right", 0, 0, 10, 6, |f| {
+                    f.label("hdr_top_mem", "TOP 10 MEMORY CONSUMERS", theme.text_sec);
+                    let tv_h = if f.canvas_meta().h / sc < 560 { 168 } else { 236 };
+                    f.text_view("top_mem_tv", &app.tel.top_mem_text, tv_h, &mut app.top_mem_scroll);
+                    f.divider();
+                    app.sys_acc_open = f.accordion("acc_sampler", "Sampler Details", app.sys_acc_open, |f| {
+                        let (state_txt, state_col) = if app.paused {
+                            ("PAUSED (0 timer wakeups)", theme.amber)
+                        } else {
+                            ("LIVE", theme.green)
+                        };
+                        f.kv_row("kv_sm_state", "State", state_txt, state_col, false);
+                        f.kv_row(
+                            "kv_sm_int",
+                            "Interval",
+                            INTERVAL_LABELS[app.interval_idx.min(INTERVAL_LABELS.len() - 1)],
+                            theme.text_pri,
+                            false,
+                        );
+                        f.kv_row("kv_sm_procs", "Readable PIDs", &kfmt!("{}", app.tel.procs.len()), theme.text_pri, false);
+                        f.kv_row("kv_sm_snap", "Snapshot path", SNAP_PATH, theme.text_sec, false);
+                    });
+                });
+            }
+        })
+        .ratio;
 }
 
 pub fn draw_app(frame: &mut UiFrame<'_, '_>, app: &mut SysmonState) {

@@ -1043,15 +1043,18 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
         anchor: Rect,
         w: i32,
         h: i32,
-        open: &mut bool,
+        mut open: bool,
         body: impl FnOnce(&mut Self),
-    ) -> bool {
-        if !self.popover_begin_internal(id, anchor, w, h, open) {
-            return false;
+    ) -> crate::types::PopoverOutcome {
+        let was_open = open;
+        if self.popover_begin_internal(id, anchor, w, h, &mut open) {
+            body(self);
+            self.popover_end_internal();
         }
-        body(self);
-        self.popover_end_internal();
-        true
+        crate::types::PopoverOutcome {
+            open,
+            dismissed: was_open && !open,
+        }
     }
 
     fn popup_poll_list_key(&mut self, allow_act: bool) -> i32 {
@@ -1365,18 +1368,15 @@ impl<'ui, 'fb> UiFrame<'ui, 'fb> {
     pub fn context_menu(
         &mut self,
         id: &str,
-        open: &mut bool,
-        ax: &mut i32,
-        ay: &mut i32,
+        mut state: crate::types::MenuState,
         w: i32,
         body: impl FnOnce(&mut Self),
-    ) -> bool {
-        if !self.context_menu_begin_internal(id, open, ax, ay, w) {
-            return false;
+    ) -> crate::types::MenuState {
+        if self.context_menu_begin_internal(id, &mut state.open, &mut state.ax, &mut state.ay, w) {
+            body(self);
+            self.context_menu_end_internal(&mut state.open);
         }
-        body(self);
-        self.context_menu_end_internal(open);
-        true
+        state
     }
 
     pub fn dropdown(
@@ -1749,12 +1749,14 @@ mod tests {
 
         {
             let mut f = ui.begin(Canvas::new(&mut px, 200, 200, 200, 1), 0);
-            assert!(f.popover("p1", anchor, 50, 40, &mut open, |f| {
+            let res = f.popover("p1", anchor, 50, 40, open, |f| {
                 assert!(f.ui.overlay_rt.has_active_redirect());
                 f.with_canvas(|c| {
                     c.px.fill(0xFFAA_BBCC);
                 });
-            }));
+            });
+            assert!(res.open);
+            open = res.open;
             assert!(!f.ui.overlay_rt.has_active_redirect());
             f.end();
         }
@@ -1766,7 +1768,7 @@ mod tests {
         px.fill(0xFF10_1010);
         {
             let mut f = ui.begin(Canvas::new(&mut px, 200, 200, 200, 1), 16);
-            assert!(f.popover("p1", anchor, 50, 40, &mut open, |_f| {}));
+            assert!(f.popover("p1", anchor, 50, 40, open, |_f| {}).open);
             f.end();
         }
         assert_eq!(ui.overlay_rt.pop_arena.capacity(), cap_after_frame1);
@@ -1833,13 +1835,11 @@ mod tests {
                 return 0;
             };
             let mut inner = 0usize;
-            if f.popover("p", anchor, 60, 40, first, |f| {
+            let res = f.popover("p", anchor, 60, 40, *first, |f| {
                 inner = 1 + nest(f, anchor, rest);
-            }) {
-                inner
-            } else {
-                0
-            }
+            });
+            *first = res.open;
+            if res.open { inner } else { 0 }
         }
 
         let mut ui = Ui::new();
@@ -1860,30 +1860,33 @@ mod tests {
     fn context_menu_keyboard_skips_sep_and_disabled() {
         let mut ui = Ui::new();
         let mut px = vec![0u32; 200 * 200];
-        let mut open = true;
-        let mut ax = 20;
-        let mut ay = 20;
+        let mut menu = crate::types::MenuState {
+            open: true,
+            ax: 20,
+            ay: 20,
+        };
 
         {
             let mut f = ui.begin(Canvas::new(&mut px, 200, 200, 200, 1), 0);
-            assert!(f.context_menu("cm", &mut open, &mut ax, &mut ay, 120, |f| {
+            menu = f.context_menu("cm", menu, 120, |f| {
                 assert!(!f.context_menu_item("Disabled", None, true));
                 f.context_menu_sep();
                 assert!(!f.context_menu_item("Action", Some("Ctrl+A"), false));
-            }));
+            });
             f.end();
         }
-        assert!(open);
+        assert!(menu.open);
 
         {
             let mut f = ui.begin(Canvas::new(&mut px, 200, 200, 200, 1), 16);
             f.ui.has_key = true;
             f.ui.key_sym = KEY_DOWN;
-            assert!(f.context_menu("cm", &mut open, &mut ax, &mut ay, 120, |f| {
+            menu = f.context_menu("cm", menu, 120, |f| {
                 assert!(!f.context_menu_item("Disabled", None, true));
                 f.context_menu_sep();
                 assert!(!f.context_menu_item("Action", Some("Ctrl+A"), false));
-            }));
+            });
+            assert!(menu.open);
             assert_eq!(f.ui.overlay_rt.ctx.kb_idx, 2);
             f.end();
         }
@@ -1892,13 +1895,13 @@ mod tests {
             let mut f = ui.begin(Canvas::new(&mut px, 200, 200, 200, 1), 32);
             f.ui.has_key = true;
             f.ui.key_sym = crate::types::KEY_RETURN;
-            assert!(f.context_menu("cm", &mut open, &mut ax, &mut ay, 120, |f| {
+            menu = f.context_menu("cm", menu, 120, |f| {
                 assert!(!f.context_menu_item("Disabled", None, true));
                 f.context_menu_sep();
                 assert!(f.context_menu_item("Action", Some("Ctrl+A"), false));
-            }));
+            });
             f.end();
         }
-        assert!(!open);
+        assert!(!menu.open);
     }
 }

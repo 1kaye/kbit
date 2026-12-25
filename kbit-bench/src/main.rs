@@ -286,14 +286,10 @@ fn draw_complex_ui(f: &mut UiFrame<'_, '_>, st: &mut ComplexUiState<'_>) {
     });
 
     f.body("body", 26, 8, 8, |f| {
-        f.split(
-            "main_split",
-            false,
-            0.32,
-            8,
-            |f| {
-                let mut id_buf = SmallStr::<32>::new();
-                let mut lbl_buf = SmallStr::<48>::new();
+        f.split("main_split", false, 0.32, 8, |f, pane| {
+            let mut id_buf = SmallStr::<32>::new();
+            let mut lbl_buf = SmallStr::<48>::new();
+            if pane == 0 {
                 f.col("left_col", 0, 0, 4, 6, |f| {
                     f.pills("pills", PILLS, &mut st.pill);
                     for (i, tog) in st.tog.iter_mut().enumerate() {
@@ -328,10 +324,7 @@ fn draw_complex_ui(f: &mut UiFrame<'_, '_>, st: &mut ComplexUiState<'_>) {
                         f.list_item_text(&item, lbl_buf.as_str(), theme.text_pri);
                     });
                 });
-            },
-            |f| {
-                let mut id_buf = SmallStr::<32>::new();
-                let mut lbl_buf = SmallStr::<48>::new();
+            } else {
                 let mut val_buf = SmallStr::<24>::new();
                 f.col("right_col", 0, 0, 4, 6, |f| {
                     f.row("act_row", 26, 6, |f| {
@@ -432,8 +425,8 @@ fn draw_complex_ui(f: &mut UiFrame<'_, '_>, st: &mut ComplexUiState<'_>) {
                         &ta_opts,
                     );
                 });
-            },
-        );
+            }
+        });
     });
 
     f.statusbar("status", 26, |f| {
@@ -448,11 +441,15 @@ fn draw_complex_ui(f: &mut UiFrame<'_, '_>, st: &mut ComplexUiState<'_>) {
         f.label("st_msg", "1440x900 headless benchmark", theme.text_sec);
     });
 
-    let _ = f.popover("pop_menu", pop_anchor, 180, 120, &mut st.pop_open, |f| {
+    if f.popover("pop_menu", pop_anchor, 180, 120, st.pop_open, |f| {
         f.button("pop_b1", "Refresh", BtnStyle::Normal);
         f.button("pop_b2", "Export", BtnStyle::Normal);
         f.button("pop_b3", "Reset", BtnStyle::Danger);
-    });
+    })
+    .dismissed
+    {
+        st.pop_open = false;
+    }
 }
 
 fn draw_dense_buttons(f: &mut UiFrame<'_, '_>, count: i32) {
