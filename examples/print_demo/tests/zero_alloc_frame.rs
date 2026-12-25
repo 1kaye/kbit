@@ -61,6 +61,12 @@ fn steady_state_frames_zero_alloc() {
             default_val: "Plain".to_string(),
             choices: vec!["Plain".to_string(), "Glossy".to_string()],
         },
+        PrinterOption {
+            key: "ScaleRatio".to_string(),
+            label: "Scale Ratio".to_string(),
+            default_val: "100".to_string(),
+            choices: (10..=400).map(|v| v.to_string()).collect(),
+        },
     ]);
     app.set_jobs(vec![PrintJob {
         id: "Canon_G3010-12".to_string(),

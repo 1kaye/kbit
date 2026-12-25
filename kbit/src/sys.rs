@@ -59,6 +59,10 @@ pub const STDERR_FILENO: RawFd = 2;
 pub const SIG_DFL: usize = 0;
 pub const SIG_IGN: usize = 1;
 
+const SYS_CLOSE_RANGE: c_long = 436;
+const SC_OPEN_MAX: c_int = 4;
+const MAX_CLOSE_FD_FALLBACK: c_int = 65536;
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct InotifyEvent {
@@ -151,6 +155,8 @@ unsafe extern "C" {
     fn chdir(path: *const c_char) -> c_int;
     fn execvp(file: *const c_char, argv: *const *const c_char) -> c_int;
     fn _exit(status: c_int) -> !;
+    fn syscall(number: c_long, ...) -> c_long;
+    fn sysconf(name: c_int) -> c_long;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn kill(pid: c_int, sig: c_int) -> c_int;
     fn nanosleep(req: *const Timespec, rem: *mut Timespec) -> c_int;
@@ -681,6 +687,15 @@ pub fn spawn_detached(argv: &[&std::ffi::OsStr]) -> bool {
     }
     ptrs.push(ptr::null());
 
+    let max_fd = unsafe {
+        let lim = sysconf(SC_OPEN_MAX);
+        if lim > 3 {
+            lim.min(MAX_CLOSE_FD_FALLBACK as c_long) as c_int
+        } else {
+            1024
+        }
+    };
+
     let pid = fork_raw();
     if pid < 0 {
         return false;
@@ -699,6 +714,19 @@ pub fn spawn_detached(argv: &[&std::ffi::OsStr]) -> bool {
                 let _ = dup2(dn, STDERR_FILENO);
                 if dn > 2 {
                     close(dn);
+                }
+            }
+            if syscall(
+                SYS_CLOSE_RANGE,
+                3 as c_ulong,
+                u32::MAX as c_ulong,
+                0 as c_ulong,
+            ) != 0
+            {
+                let mut fd = 3;
+                while fd < max_fd {
+                    close(fd);
+                    fd += 1;
                 }
             }
             let grand = fork();
@@ -763,5 +791,32 @@ impl Drop for DlHandle {
         unsafe {
             dlclose(self.handle.as_ptr());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn spawn_detached_closes_non_cloexec_fds() {
+        let mut fds = [-1i32; 2];
+        assert_eq!(unsafe { pipe2(fds.as_mut_ptr(), 0) }, 0);
+        let rfd = OwnedFd::from_raw(fds[0]).expect("pipe read fd");
+        let wfd = OwnedFd::from_raw(fds[1]).expect("pipe write fd");
+        set_nonblock(rfd.raw(), true);
+
+        assert!(spawn_detached(&[OsStr::new("sleep"), OsStr::new("1")]));
+        drop(wfd);
+
+        let (rc, revents) = poll_one(rfd.raw(), POLLIN, 300);
+        assert!(rc > 0, "detached child inherited non-CLOEXEC pipe fd (rc={rc})");
+        assert!(
+            (revents & POLLHUP) != 0,
+            "expected POLLHUP after parent closed write end, got {revents:#x}"
+        );
+        let mut buf = [0u8; 1];
+        assert_eq!(read_fd(rfd.raw(), &mut buf), 0);
     }
 }

@@ -535,25 +535,32 @@ fn resolve_kprint_binary() -> Option<PathBuf> {
     find_executable_in_path("kprint")
 }
 
+fn format_kprint_file_arg(p: &Path) -> Result<OsString, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let raw = p.as_os_str();
+    if raw.is_empty() {
+        return Err("file path is empty".to_string());
+    }
+    let mut out = OsString::with_capacity(raw.len() + 2);
+    if raw.as_bytes().starts_with(b"-") {
+        out.push("./");
+    }
+    out.push(raw);
+    Ok(out)
+}
+
 pub fn launch_kprint(file_path: Option<&Path>) -> Result<(), String> {
     let bin = resolve_kprint_binary()
         .ok_or_else(|| "kprint binary not found in sibling directory or PATH".to_string())?;
 
-    let mut owned_path = OsString::new();
+    let formatted = match file_path {
+        Some(p) => Some(format_kprint_file_arg(p)?),
+        None => None,
+    };
     let mut argv: Vec<&OsStr> = Vec::with_capacity(2);
     argv.push(bin.as_os_str());
-
-    if let Some(p) = file_path {
-        if p.as_os_str().is_empty() {
-            return Err("file path is empty".to_string());
-        }
-        if p.to_str().is_some_and(|s| s.starts_with('-')) {
-            owned_path.push("./");
-            owned_path.push(p.as_os_str());
-            argv.push(owned_path.as_os_str());
-        } else {
-            argv.push(p.as_os_str());
-        }
+    if let Some(ref arg) = formatted {
+        argv.push(arg.as_os_str());
     }
 
     if sys::spawn_detached(&argv) {
@@ -592,6 +599,24 @@ mod tests {
     fn detached_spawn_reaps_intermediate_child_without_zombie() {
         assert!(sys::spawn_detached(&[OsStr::new("/bin/true")]));
         let _ = cups_available();
+    }
+
+    #[test]
+    fn launch_kprint_prefixes_leading_dash_including_non_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let non_utf8_dash = Path::new(OsStr::from_bytes(b"-bad\xff.pdf"));
+        let formatted = format_kprint_file_arg(non_utf8_dash).expect("format non-utf8 dash path");
+        assert_eq!(formatted.as_bytes(), b"./-bad\xff.pdf");
+
+        let utf8_dash = Path::new("-flag.pdf");
+        let formatted_utf8 = format_kprint_file_arg(utf8_dash).expect("format utf8 dash path");
+        assert_eq!(formatted_utf8.as_bytes(), b"./-flag.pdf");
+
+        let non_utf8_safe = Path::new(OsStr::from_bytes(b"good\xff.pdf"));
+        let formatted_safe = format_kprint_file_arg(non_utf8_safe).expect("format safe non-utf8");
+        assert_eq!(formatted_safe.as_bytes(), b"good\xff.pdf");
+
+        assert!(format_kprint_file_arg(Path::new("")).is_err());
     }
 
     #[test]

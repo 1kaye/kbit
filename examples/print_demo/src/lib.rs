@@ -56,6 +56,7 @@ pub struct AppState {
 
     pub options: PrintOptions,
     pub placement: PagePlacement,
+    pub drag_origin: Option<PagePlacement>,
     pub copies_i32: i32,
     pub printer_idx: usize,
     pub quality_idx: usize,
@@ -112,6 +113,7 @@ impl AppState {
             busy: false,
             options,
             placement,
+            drag_origin: None,
             copies_i32: 1,
             printer_idx: 0,
             quality_idx: 1,
@@ -170,12 +172,14 @@ impl AppState {
         let (pw, ph) = self.paper_dimensions_mm();
         self.placement
             .apply_preset(preset, pw, ph, PAT_W as u32, PAT_H as u32);
+        self.drag_origin = None;
     }
 
     pub fn rotate_cw(&mut self) {
         let (pw, ph) = self.paper_dimensions_mm();
         self.placement.rotate_cw();
         self.placement.clamp_to_page(pw, ph);
+        self.drag_origin = None;
     }
 
     pub fn reset_layout(&mut self) {
@@ -186,6 +190,7 @@ impl AppState {
             DEFAULT_MARGIN_MM
         };
         self.placement = PagePlacement::from_fit(pw, ph, PAT_W as u32, PAT_H as u32, margin);
+        self.drag_origin = None;
     }
 
     pub fn refit_for_paper(&mut self) {
@@ -200,6 +205,7 @@ impl AppState {
         self.placement.rotation_deg = rot;
         self.placement
             .apply_preset(AlignPreset::Fit, pw, ph, PAT_W as u32, PAT_H as u32);
+        self.drag_origin = None;
     }
 
     pub fn set_printers(&mut self, printers: Vec<PrinterInfo>) {
@@ -506,20 +512,36 @@ fn draw_canvas_pane(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
             let pad = 22 * sc;
             let page_rect = PagePlacement::page_rect_in_canvas(cs.rect, paper_w, paper_h, pad);
 
-            if cs.dragging && (cs.drag_dx != 0 || cs.drag_dy != 0) {
-                app.placement.drag_by_screen_px(
-                    cs.drag_dx,
-                    cs.drag_dy,
-                    page_rect,
-                    paper_w,
-                    paper_h,
-                    app.snap_center,
-                );
+            if cs.clicked {
+                app.drag_origin = Some(app.placement);
+            }
+            if cs.dragging {
+                if let Some(origin) = app.drag_origin {
+                    if cs.drag_dx != 0 || cs.drag_dy != 0 {
+                        let mut next = origin;
+                        next.drag_by_screen_px(
+                            cs.drag_dx,
+                            cs.drag_dy,
+                            page_rect,
+                            paper_w,
+                            paper_h,
+                            app.snap_center,
+                        );
+                        app.placement = next;
+                    } else {
+                        app.placement = origin;
+                    }
+                }
+            } else {
+                app.drag_origin = None;
             }
             if cs.scroll_y != 0.0 {
                 let steps = (-cs.scroll_y as f32).clamp(-6.0, 6.0);
                 let factor = 1.10_f32.powf(steps);
                 app.placement.zoom_around_center(factor, paper_w, paper_h);
+                if cs.dragging {
+                    app.drag_origin = None;
+                }
             }
             if cs.double_clicked {
                 app.apply_preset(AlignPreset::Center);
@@ -778,6 +800,31 @@ fn draw_tab_queue_ppd(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
         .ratio;
 }
 
+fn ppd_choice_window<'a>(
+    choices: &'a [String],
+    selected: usize,
+    buf: &mut [&'a str; MAX_PPD_CHOICES],
+) -> (usize, usize, usize) {
+    let total = choices.len();
+    if total == 0 {
+        return (0, 0, 0);
+    }
+    let cur = selected.min(total - 1);
+    if total <= MAX_PPD_CHOICES {
+        for (j, ch) in choices.iter().enumerate() {
+            buf[j] = ch.as_str();
+        }
+        (total, 0, cur)
+    } else {
+        let half = MAX_PPD_CHOICES / 2;
+        let start = (cur + (total - half)) % total;
+        for (j, slot) in buf.iter_mut().enumerate() {
+            *slot = choices[(start + j) % total].as_str();
+        }
+        (MAX_PPD_CHOICES, start, half)
+    }
+}
+
 fn draw_ppd_pane(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
     let theme = frame.theme;
 
@@ -815,20 +862,22 @@ fn draw_ppd_pane(frame: &mut UiFrame<'_, '_>, app: &mut AppState) {
                 let mut choice_buf: [&str; MAX_PPD_CHOICES] = [""; MAX_PPD_CHOICES];
                 for i in 0..opt_count {
                     let opt = &app.ppd_options[i];
-                    if opt.choices.is_empty() {
+                    let total = opt.choices.len();
+                    if total == 0 {
                         continue;
                     }
-                    let n = opt.choices.len().min(MAX_PPD_CHOICES);
-                    for (j, ch) in opt.choices.iter().take(n).enumerate() {
-                        choice_buf[j] = ch.as_str();
-                    }
+                    let cur = app.ppd_selected[i].min(total - 1);
+                    app.ppd_selected[i] = cur;
+                    let (n, start, mut local_idx) =
+                        ppd_choice_window(&opt.choices, cur, &mut choice_buf);
                     let sid = kfmt!("ppd_opt_{i}");
                     if f.select(
                         sid.as_str(),
                         opt.label.as_str(),
                         &choice_buf[..n],
-                        &mut app.ppd_selected[i],
+                        &mut local_idx,
                     ) {
+                        app.ppd_selected[i] = (start + local_idx) % total;
                         changed = true;
                     }
                     f.spacer(5);

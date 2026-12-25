@@ -1,8 +1,9 @@
 use kbit_core::print::{
-    ColorMode, DuplexMode, Orientation, PaperSize, PrintJob, PrintQuality, PrinterInfo,
-    PrinterOption, PrinterState,
+    ColorMode, DuplexMode, Orientation, PagePlacement, PaperSize, PrintJob, PrintQuality,
+    PrinterInfo, PrinterOption, PrinterState,
 };
 use kbit_core::test_harness::TestHarness;
+use kbit_core::{KEY_LEFT, KEY_RIGHT};
 use print_demo::{AppAction, AppState, draw_app};
 use std::path::PathBuf;
 
@@ -104,14 +105,27 @@ fn print_demo_tabs_hidpi_interactions_and_pdf() {
     assert_eq!(app.placement.normalized_rotation(), 0);
 
     let cv = t.find("page_canvas").expect("page_canvas").rect;
+    let (pw, ph) = app.paper_dimensions_mm();
+    let page_rect = PagePlacement::page_rect_in_canvas(cv, pw, ph, 22);
     let cx = cv.x + cv.w / 2;
     let cy = cv.y + cv.h / 2;
     app.snap_center = false;
     let x_before = app.placement.x_mm;
     let y_before = app.placement.y_mm;
     t.drag_xy(cx, cy, cx + 48, cy + 36, 6, |f| draw_app(f, &mut app));
-    assert!(app.placement.x_mm > x_before + 1.0);
-    assert!(app.placement.y_mm > y_before + 1.0);
+    let expected_dx_mm = 48.0 * (pw / page_rect.w as f32);
+    let expected_dy_mm = 36.0 * (ph / page_rect.h as f32);
+    let actual_dx_mm = app.placement.x_mm - x_before;
+    let actual_dy_mm = app.placement.y_mm - y_before;
+    assert!(
+        (actual_dx_mm - expected_dx_mm).abs() < 0.05,
+        "drag dx mismatch: got {actual_dx_mm:.3}mm, expected {expected_dx_mm:.3}mm"
+    );
+    assert!(
+        (actual_dy_mm - expected_dy_mm).abs() < 0.05,
+        "drag dy mismatch: got {actual_dy_mm:.3}mm, expected {expected_dy_mm:.3}mm"
+    );
+    assert!(app.drag_origin.is_none());
 
     let w_before_zoom = app.placement.w_mm;
     assert!(t.scroll(Some("page_canvas"), -2.0, |f| draw_app(f, &mut app)));
@@ -204,4 +218,72 @@ fn print_demo_tabs_hidpi_interactions_and_pdf() {
         t.frame(|f| draw_app(f, &mut app));
         t.assert_clean();
     }
+}
+
+#[test]
+fn ppd_options_windowed_over_64_choices() {
+    let mut t = TestHarness::new(1080, 700, 1).expect("harness init");
+    let mut app = AppState::new();
+    app.cups_ready = true;
+    app.set_printers(vec![PrinterInfo {
+        name: "EPSON_L3210_Series".to_string(),
+        state: PrinterState::Idle,
+        is_default: true,
+        info: "is idle. enabled".to_string(),
+    }]);
+    let scale_choices: Vec<String> = (10..=400).map(|v| v.to_string()).collect();
+    assert_eq!(scale_choices.len(), 391);
+    assert_eq!(scale_choices[90], "100");
+    app.set_ppd_options(vec![PrinterOption {
+        key: "ScaleRatio".to_string(),
+        label: "Scale Ratio".to_string(),
+        default_val: "100".to_string(),
+        choices: scale_choices,
+    }]);
+    assert_eq!(app.ppd_selected, vec![90]);
+    assert!(app.options.extra_opts.is_empty());
+
+    app.active_tab = 1;
+    t.frame(|f| draw_app(f, &mut app));
+    t.assert_clean();
+    assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "100");
+
+    assert!(t.click("ppd_opt_0", |f| draw_app(f, &mut app)));
+    assert_eq!(app.ppd_selected[0], 91);
+    assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "101");
+    assert_eq!(
+        app.options.extra_opts,
+        vec![("ScaleRatio".to_string(), "101".to_string())]
+    );
+
+    t.key(KEY_LEFT, 0, |f| draw_app(f, &mut app));
+    assert_eq!(app.ppd_selected[0], 90);
+    assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "100");
+    assert!(app.options.extra_opts.is_empty());
+
+    t.key(KEY_RIGHT, 0, |f| draw_app(f, &mut app));
+    assert_eq!(app.ppd_selected[0], 91);
+    assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "101");
+
+    app.ppd_selected[0] = 390;
+    app.sync_extra_opts();
+    t.frame(|f| draw_app(f, &mut app));
+    assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "400");
+
+    assert!(t.click("ppd_opt_0", |f| draw_app(f, &mut app)));
+    assert_eq!(app.ppd_selected[0], 0);
+    assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "10");
+    assert_eq!(
+        app.options.extra_opts,
+        vec![("ScaleRatio".to_string(), "10".to_string())]
+    );
+
+    t.key(KEY_LEFT, 0, |f| draw_app(f, &mut app));
+    assert_eq!(app.ppd_selected[0], 390);
+    assert_eq!(t.find("ppd_opt_0").expect("ppd_opt_0").value.as_str(), "400");
+    assert_eq!(
+        app.options.extra_opts,
+        vec![("ScaleRatio".to_string(), "400".to_string())]
+    );
+    t.assert_clean();
 }
