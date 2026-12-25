@@ -121,35 +121,6 @@ pub fn query_printer_options(printer: &str) -> Result<Vec<PrinterOption>, String
     Ok(parse_lpoptions_l(&stdout))
 }
 
-fn parse_lpstat_o(output: &str) -> Vec<PrintJob> {
-    let mut jobs = Vec::new();
-    for raw_line in output.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        if tokens.len() < 3 {
-            continue;
-        }
-        let Some((printer, id)) = tokens[0].rsplit_once('-') else {
-            continue;
-        };
-        if printer.is_empty() || id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let size_bytes = tokens[2].parse::<u64>().unwrap_or(0);
-        jobs.push(PrintJob {
-            id: id.to_string(),
-            printer: printer.to_string(),
-            title: String::new(),
-            state: "queued".to_string(),
-            size_bytes,
-        });
-    }
-    jobs
-}
-
 fn enrich_jobs_from_lpstat_o(jobs: &mut [PrintJob], lpstat_out: &str) {
     let from_lpstat = parse_lpstat_o(lpstat_out);
     for job in jobs.iter_mut() {
@@ -162,7 +133,12 @@ fn enrich_jobs_from_lpstat_o(jobs: &mut [PrintJob], lpstat_out: &str) {
             job.id = id.to_string();
         }
         if job.printer.is_empty()
-            && let Some(matched) = from_lpstat.iter().find(|j| j.id == job.id)
+            && let Some(matched) = from_lpstat.iter().find(|j| {
+                j.id == job.id
+                    || j.id
+                        .rsplit_once('-')
+                        .is_some_and(|(_, num)| num == job.id)
+            })
         {
             job.printer = matched.printer.clone();
         }
@@ -924,10 +900,10 @@ Canon_TS-108            root      65536   Fri 25 Dec 2026 06:01:00 PM UTC
         let jobs = parse_lpstat_o(lpstat);
         assert_eq!(jobs.len(), 2);
         assert_eq!(jobs[0].printer, "HP-LaserJet-Pro");
-        assert_eq!(jobs[0].id, "42");
+        assert_eq!(jobs[0].id, "HP-LaserJet-Pro-42");
         assert_eq!(jobs[0].size_bytes, 102400);
         assert_eq!(jobs[1].printer, "Canon_TS");
-        assert_eq!(jobs[1].id, "108");
+        assert_eq!(jobs[1].id, "Canon_TS-108");
 
         let lpq_all = "\
 Rank    Owner   Job     File(s)                         Total Size
@@ -984,7 +960,7 @@ active  ikaye   42      report.pdf                      102400 bytes
             PrintTaskResult::Jobs(Ok(jobs)) => {
                 assert_eq!(jobs.len(), 1);
                 assert_eq!(jobs[0].printer, "HP-Office");
-                assert_eq!(jobs[0].id, "77");
+                assert_eq!(jobs[0].id, "HP-Office-77");
                 assert_eq!(jobs[0].size_bytes, 4096);
             }
             other => panic!("unexpected result: {other:?}"),

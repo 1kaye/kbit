@@ -455,7 +455,7 @@ mod tests {
         cbs.on_text_preedit.as_mut().unwrap()("pre", 0, 3);
         assert_eq!(ui.borrow().ime_preedit.as_str(), "pre");
         cbs.on_text_commit.as_mut().unwrap()("ok");
-        assert_eq!(ui.borrow().key_utf8.as_str(), "ok");
+        assert_eq!(ui.borrow().ime_commit.as_str(), "ok");
 
         cbs.on_drop.as_mut().unwrap()(b"/tmp/a.txt");
         assert!(ui.borrow().has_drop_files);

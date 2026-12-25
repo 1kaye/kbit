@@ -36,78 +36,7 @@ impl Drop for Picker {
     }
 }
 
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-pub fn decode_uri(uri: &str) -> Option<String> {
-    let bytes = uri.as_bytes();
-    let mut start = 0usize;
-    let mut end = bytes.len();
-    while start < end && bytes[start].is_ascii_whitespace() {
-        start += 1;
-    }
-    while end > start && bytes[end - 1].is_ascii_whitespace() {
-        end -= 1;
-    }
-    let trimmed = &bytes[start..end];
-    if trimmed.is_empty() || trimmed == b"-" {
-        return None;
-    }
-
-    let is_uri = trimmed.starts_with(b"file://");
-    let mut p = if is_uri {
-        let rest = &trimmed[7..];
-        let rest = if rest.starts_with(b"localhost/") {
-            &rest[9..]
-        } else {
-            rest
-        };
-        if !rest.starts_with(b"/") {
-            return None;
-        }
-        rest
-    } else {
-        trimmed
-    };
-
-    let mut out = Vec::with_capacity(p.len());
-    while !p.is_empty() {
-        if is_uri && p[0] == b'%' {
-            if p.len() < 3 {
-                return None;
-            }
-            let (Some(hi), Some(lo)) = (hex_val(p[1]), hex_val(p[2])) else {
-                return None;
-            };
-            let ch = (hi << 4) | lo;
-            if ch == 0 {
-                return None;
-            }
-            out.push(ch);
-            p = &p[3..];
-        } else {
-            if p[0] == 0 {
-                return None;
-            }
-            out.push(p[0]);
-            p = &p[1..];
-        }
-    }
-
-    while out.len() > 1 && *out.last().unwrap_or(&0) == b'/' {
-        out.pop();
-    }
-    if out.is_empty() {
-        return None;
-    }
-    String::from_utf8(out).ok()
-}
+pub use kbit_core::decode_uri;
 
 fn write_all_eintr(fd: RawFd, data: &[u8]) -> bool {
     let mut off = 0usize;
